@@ -532,7 +532,7 @@ def selection_model_targets(job):
             brand=""
         query=(brand+" "+code).strip()
         existing={o["market_id"] for o in job["offers"] if selection_model_code(o.get("title"))==code
-                  and type(o.get("delivery_days")) is int and 0<=o["delivery_days"]<=max_days and o["price"]<=reference*1.05}
+                  and type(o.get("delivery_days")) is int and 0<=o["delivery_days"]<=max_days}
         return [(shop,query,code) for shop in job["shops"] if shop not in existing]
     return []
 
@@ -543,7 +543,7 @@ async def compare_discovered_model(job):
         state=job["markets"][shop]
         previous=dict(state)
         branch={**job,"query":query,"comparison_kind":"model","offers":[],"errors":[],
-                "_shared_offers":job["offers"],"markets":{shop:{**state,"checked":0,"audit":{}}}}
+                "_shared_offers":job["offers"],"_model_comparison":True,"markets":{shop:{**state,"checked":0,"audit":{}}}}
         state.update(state="searching",phase="model_comparison",message="Сравниваем найденную модель: "+query)
         try:
             if shop=="ozon":
@@ -600,15 +600,25 @@ def selection_visible_offers(job, offers):
     policy=job.get("policy",{})
     max_days=policy.get("max_days",3)
     reference=selection_price_reference(job,max_days)
-    return [o for o in offers if type(o.get("delivery_days")) is int and
-            ((0<=o["delivery_days"]<=max_days and (not reference or o["price"]<=reference*1.05))
-             or (o["delivery_days"]>max_days and policy.get("allow_late",False)
-                 and reference and o["price"]*100<=reference*(100-policy.get("discount_percent",20))))]
+    timely=[o for o in offers if type(o.get("delivery_days")) is int and 0<=o["delivery_days"]<=max_days]
+    competitive=[o for o in timely if not reference or o["price"]<=reference*1.05]
+    codes={selection_model_code(o.get("title")) for o in competitive}-{""}
+    # Price frontier selects models, not the stores displayed for those models.
+    comparison={}
+    for o in timely:
+        code=selection_model_code(o.get("title"))
+        if code not in codes:continue
+        key=(code,o.get("market_id"))
+        if key not in comparison or o["price"]<comparison[key]["price"]:comparison[key]=o
+    keep=competitive+[o for o in comparison.values() if o not in competitive]
+    return keep+[o for o in offers if type(o.get("delivery_days")) is int
+                 and o["delivery_days"]>max_days and policy.get("allow_late",False)
+                 and reference and o["price"]*100<=reference*(100-policy.get("discount_percent",20))]
 
 
 def shared_verified_frontier(job, shop_id, max_days):
     """Live per-job price reference from other shops, never from mere tiles."""
-    if shop_id not in ("wb","ym") or selection_search(job):
+    if shop_id not in ("wb","ym") or selection_search(job) or job.get("_model_comparison"):
         return None
     references=[]
     for o in job.get("_shared_offers",job.get("offers",[])):
@@ -667,6 +677,18 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True):
         if selection_search(job):
             reference=selection_price_reference(job,max_days)
             selected=[c for c in rows if days(c.get("delivery_hint")) is not None and selection_candidate_competitive(job,c,reference)]
+            # Keep one local on-time listing for the competitive model even when
+            # this shop is more expensive; don't spend extra detail visits on it.
+            codes={selection_model_code(o.get("title")) for o in job.get("offers",[])+job.get("_shared_offers",[])
+                   if type(o.get("delivery_days")) is int and 0<=o["delivery_days"]<=max_days
+                   and (not reference or o["price"]<=reference*1.05)}-{""}
+            retained=set()
+            for c in rows:
+                code=selection_model_code(c.get("title"))
+                d=days(c.get("delivery_hint"))
+                if code in codes and code not in retained and d is not None and 0<=d<=max_days:
+                    if c not in selected:selected.append(c)
+                    retained.add(code)
         else:
             selected=timely[:1]+late[:1]
         for c in selected:
@@ -1084,8 +1106,8 @@ async def run_deep_market(job:dict,shop_id:str):
                     "title":(detail_title if detail_match
                               else candidate.get("title",""))[:240],
                     "url":link, "price":price,
-                    "brand":str(page.get("brand") or candidate.get("brand") or "")[:120],
-                    "model":str(page.get("model") or candidate.get("model") or "")[:120],
+                    "brand":str((page.get("brand") if detail_accessible else "") or candidate.get("brand") or "")[:120],
+                    "model":str((page.get("model") if detail_accessible else "") or candidate.get("model") or "")[:120],
                     "image_url":image[:900],
                     "delivery":str((page.get("detail_delivery") if detail_accessible else "") or candidate.get("delivery_hint",""))[:100],
                     "delivery_days":delivery_days({"delivery_hint":(page.get("detail_delivery") if detail_accessible else "") or candidate.get("delivery_hint","")}),

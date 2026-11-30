@@ -857,4 +857,13 @@ def test_selection_cross_shop_model_comparison():
     assert not m.selection_candidate_competitive(job,{"price":14003,"delivery_hint":"завтра"},4403)
     job["offers"].append({"market_id":"wb","title":"Polaris PWK 1725CGLD","price":3992,"delivery_days":2,"matched_selection_model":"PWK 1725CGLD"})
     assert m.selection_price_reference(job,3)==3992
-    assert [o["price"] for o in m.selection_visible_offers(job,job["offers"])]==[3992]
+    assert sorted(o["price"] for o in m.selection_visible_offers(job,job["offers"]))==[3992,4403]
+
+def test_selection_retains_three_market_prices_for_winning_model():
+    from server import mobile_cloud as m
+    title="Чайник Polaris PWK 1725CGLD Wi-Fi с Алисой"
+    offers=[{"market_id":shop,"title":title,"price":price,"delivery_days":d} for shop,price,d in
+            [("ozon",3509,0),("wb",4039,3),("ym",4403,1),("wb",14003,4),("ym",5500,2)]]
+    offers[-1]["title"]="Чайник Polaris PWK 1841CGLD Wi-Fi с Алисой"
+    job={"query":"Чайник wifi Алиса","comparison_kind":"selection","offers":offers,"policy":{"max_days":3}}
+    assert sorted(o["price"] for o in m.selection_visible_offers(job,offers))==[3509,4039,4403]

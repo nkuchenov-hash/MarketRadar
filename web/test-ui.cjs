@@ -111,3 +111,6 @@ assert.equal(JSON.stringify(selectionEligible(priceCase,{...policy,allowLate:tru
 assert.equal(JSON.stringify(selectionEligible(priceCase,policy).map(o=>o.price)),JSON.stringify([4800,4900]));
 assert.equal(JSON.stringify(selectionEligible([...priceCase,row('ozon',3000,1,'Кettle')],{...policy,allowLate:true}).map(o=>o.price)),JSON.stringify([3000]));
 console.log('Global selection frontier: expensive late listings rejected, exception and dynamic repricing passed');
+
+const sameModelComparison=polaris.map((o,i)=>({...o,price:[3509,4403,4039][i],title:o.title.replace('1716CGLD','1725CGLD')}));
+assert.equal(JSON.stringify(selectionEligible(sameModelComparison,policy).map(o=>o.price).sort((a,b)=>a-b)),JSON.stringify([3509,4039,4403]));

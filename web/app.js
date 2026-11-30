@@ -207,8 +207,12 @@ function brandGroups(all,p){
 
 let showLaterSelection=false,selectionSort='price';
 function selectionEligible(all,p){
- const best=Math.min(...all.filter(o=>days(o)<=p.maxDays).map(o=>o.price));
- return all.filter(o=>days(o)<=p.maxDays?o.price<=best*1.05:p.allowLate&&Number.isFinite(best)&&days(o)!==9999&&o.price*100<=best*(100-p.discount));
+ const timely=all.filter(o=>days(o)<=p.maxDays),best=Math.min(...timely.map(o=>o.price));
+ const competitive=timely.filter(o=>o.price<=best*1.05);
+ const codes=new Set(competitive.map(o=>modelCode(o)?.key).filter(Boolean));
+ const comparison=new Map();
+ for(const o of timely){const code=modelCode(o)?.key;if(!codes.has(code))continue;const key=code+'|'+shop(o);if(!comparison.has(key)||o.price<comparison.get(key).price)comparison.set(key,o)}
+ return [...new Set([...competitive,...comparison.values()]),...all.filter(o=>days(o)>p.maxDays&&p.allowLate&&Number.isFinite(best)&&days(o)!==9999&&o.price*100<=best*(100-p.discount))];
 }
 function selectionSections(groups,p,sort='price'){
  const timely=groups.filter(g=>g.best);
