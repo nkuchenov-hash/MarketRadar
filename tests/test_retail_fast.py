@@ -981,3 +981,23 @@ def test_missing_wb_models_are_not_limited_to_cheapest():
     targets=m.selection_model_targets(job)
     assert ("wb","Polaris PWK 1725CGLD","PWK 1725CGLD") in targets
     assert ("wb","Polaris PWK 1841CGLD","PWK 1841CGLD") in targets
+
+def test_wb_discovered_model_survives_empty_final_snapshot(monkeypatch):
+    from server import mobile_cloud as m
+    card={"url":"https://www.wildberries.ru/catalog/1179910009/detail.aspx",
+          "title":"Polaris Чайник PWK 1725CGLD Wi-Fi IQ Home",
+          "price":4039,"source":"dom","delivery_hint":"завтра"}
+    received=[]
+    class Browser:
+        async def start(self):pass
+        async def close(self):pass
+        async def snapshot(self,url):
+            self.listing_observer([card],True)
+            assert received[-1][0]["price"]==4039
+            return {"state":"partial","links":[],"audit":{}}
+    branch={"query":"Polaris PWK 1725CGLD","markets":{"wb":{}},"offers":[],
+            "policy":{"max_days":3},"_publish_model_offers":lambda offers:received.append(list(offers))}
+    monkeypatch.setattr(m,"CloudBrowser",Browser)
+    asyncio.run(m.wb_discovered_listing_search(branch,"PWK 1725CGLD","Чайник Wifi Алиса"))
+    assert branch["offers"][0]["price"]==4039
+    assert not branch["offers"][0]["verified_detail"]

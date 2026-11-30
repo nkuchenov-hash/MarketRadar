@@ -558,8 +558,11 @@ async def wb_discovered_listing_search(branch, code, original):
     engine.deep_scan=True
     max_days=branch.get("policy",{}).get("max_days",3)
     def matches(q,title):return exact_discovered_listing(original,code,title)
+    ledger={}
     def observe(cards, sorted_confirmed):
-        rows=candidates(cards,branch["query"],"Wildberries",matches)
+        for c in cards:
+            if c.get("url"):ledger[c["url"]]=c
+        rows=candidates(list(ledger.values()),branch["query"],"Wildberries",matches)
         timely=[c for c in rows if (d:=days(c.get("delivery_hint"))) is not None and 0<=d<=max_days]
         late=[c for c in rows if (d:=days(c.get("delivery_hint"))) is not None and d>max_days]
         # Preserve the cheapest listing plus genuinely faster arrivals.
@@ -568,7 +571,9 @@ async def wb_discovered_listing_search(branch, code, original):
             fastest=min(timely,key=lambda c:(days(c.get("delivery_hint")),c["price"]))
             if days(fastest.get("delivery_hint"))<days(timely[0].get("delivery_hint")):picks.append(fastest)
         branch["offers"][:]=[offer("wb",c) for c in picks]
-        state["candidates"]=len(cards)
+        state["candidates"]=len(ledger)
+        publish=branch.get("_publish_model_offers")
+        if publish:publish(branch["offers"])
         return False
     engine.listing_observer=observe
     try:
@@ -611,6 +616,12 @@ async def compare_discovered_model(job, targets=None):
         previous=dict(state)
         branch={**job,"query":query,"comparison_kind":"model","offers":[],"errors":[],
                 "_shared_offers":job["offers"],"_model_comparison":True,"markets":{shop:{**state,"checked":0,"audit":{}}}}
+        def publish(offers):
+            matched=[{**o,"matched_selection_model":code} for o in offers
+                     if o.get("market_id")==shop and exact_discovered_listing(job["query"],code,str(o.get("title","")))]
+            job["offers"].extend(matched)
+            merge_market_offers(job,shop)
+        branch["_publish_model_offers"]=publish
         state.update(state="searching",phase="model_comparison",message="Сравниваем найденную модель: "+query)
         try:
             if shop=="ozon":

@@ -153,9 +153,8 @@ async def mobile_browser_events(request:Request,job_id:str):
     async def events():
         previous=None
         last_sent=0.0
-        deadline=time.monotonic()+400
         try:
-            while time.monotonic()<deadline and not await request.is_disconnected():
+            while not await request.is_disconnected():
                 snapshot=mobile_cloud.job_status(job_id)
                 if snapshot is None:break
                 data=json.dumps(snapshot,ensure_ascii=False,separators=(',',':'))

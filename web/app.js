@@ -120,7 +120,7 @@ async function subscribe(g){
  finally{if(streamController===c)streamController=null}
  if(g===generation&&running&&!c.signal.aborted)poll(g);
 }
-async function poll(g){try{const data=await api('/api/mobile/browser/jobs/'+encodeURIComponent(jobId));if(g!==generation)return;if(applySnapshot(data,g))timer=setTimeout(()=>poll(g),1500)}catch(e){if(g!==generation)return;$('jobState').textContent=e.status===404?'Серверный поиск больше недоступен · сохранённые результаты':e.message;running=false;if(job){job.state='interrupted';render();saveHistory()}updateSearchButton();renderProgress()}}
+async function poll(g,failures=0){try{const data=await api('/api/mobile/browser/jobs/'+encodeURIComponent(jobId));if(g!==generation)return;if(applySnapshot(data,g))timer=setTimeout(()=>poll(g),1500)}catch(e){if(g!==generation||!running)return;if([401,403,404,410].includes(e.status)){running=false;if(job){job.state='interrupted';job.error='Серверный поиск недоступен · сохранённые результаты';render();saveHistory()}updateSearchButton();renderProgress();return}$('jobState').textContent='Связь прервана · переподключаемся, поиск продолжается';timer=setTimeout(()=>poll(g,failures+1),Math.min(15000,1500*Math.pow(2,Math.min(failures,4))))}}
 function link(url){try{const u=new URL(url);return u.protocol==='https:'&&markets.some(([m])=>m==='ozon'?/(^|\.)ozon\.ru$/.test(u.hostname):m==='wb'?/(^|\.)wildberries\.ru$/.test(u.hostname):u.hostname==='market.yandex.ru')?u.href:''}catch{return ''}}
 function image(url){try{const u=new URL(url);return u.protocol==='https:'?u.href:''}catch{return ''}}
 function shop(o){return o.market_id||markets.find(x=>x[1]===o.market)?.[0]||''}
@@ -244,7 +244,7 @@ function renderSelection(all,status){
  const modelsLater=groups.flatMap(g=>g.modelGroups.filter(m=>m.later&&(!m.best||m.later.price<m.best.price))).sort((a,b)=>a.later.price-b.later.price);
  const byBrand=g=>g.modelGroups.filter(m=>m.best).sort((a,b)=>selectionSort==='delivery'?days(a.best)-days(b.best)||a.best.price-b.best.price:a.best.price-b.best.price).map(m=>selectionRow(m)).join('');
  const bestName=first?markets.find(x=>x[0]===shop(first.best))?.[1]:'';
- const summary=first?'Самый дешёвый вариант в срок — '+rub(first.best.price)+' на '+bestName+'. '+deliveryText(first.best)+'.':'Пока нет предложений с доставкой в срок.';
+ const summary=first?(job.state==='finished'?'Самый дешёвый из найденных в срок — ':'Лучший найденный пока в срок — ') +''+rub(first.best.price)+' на '+bestName+'. '+deliveryText(first.best)+'.':'Пока нет предложений с доставкой в срок.';
  $('bestSummary').hidden=false;
  $('bestSummary').innerHTML='<span class="muted">Подбор по характеристикам · '+esc(deadline(activePolicy,new Date(scanDate)))+'</span><strong>'+(first?'От '+rub(first.best.price):'Пока не найдено')+'</strong><span>'+esc(summary)+'</span>'+(cheapLate&&(!first||cheapLate.price<first.best.price)?'<span class="muted">Позже можно дешевле — '+rub(cheapLate.price)+' · '+esc(deliveryText(cheapLate))+(!activePolicy.allowLate?' · вне заданного срока':'')+'</span>':'');
  const controls='<div class="compare-toolbar"><strong>В срок · '+modelsInTime.length+'</strong><select id="selectionSort" aria-label="Сортировка"><option value="price">Сначала дешевле</option><option value="delivery">Сначала быстрее</option></select></div>';

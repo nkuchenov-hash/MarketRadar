@@ -51,7 +51,7 @@ jobs:
               job=None
               try:
                   job=call("/api/mobile/browser/start","POST",{"query":query,"shops":shops,"max_days":3,"allow_late":False,"search_mode":mode})
-                  while time.monotonic()-start<420:
+                  while True:
                       status=call("/api/mobile/browser/jobs/"+job["id"])
                       if status.get("state")!="running":break
                       time.sleep(5)
@@ -63,6 +63,7 @@ jobs:
                       report["markets"][shop]={"state":m.get("state"),"candidates":m.get("candidates"),"checked":m.get("checked"),"retry":m.get("retry_attempt",0),"coverage_complete":m.get("coverage_complete",False),"offers":len(offers),"verified":len(verified),"best":{k:best.get(k) for k in ("price","title","url","delivery_days","condition")} if best else None,"audit":m.get("audit",{})}
                   report["state"]=status.get("state")
                   report["errors"]=status.get("errors",[])
+                  report["timings"]=status.get("timings",{})
                   if query==kettle:
                       report["polaris_case"]={"manual_wallet_price":3992,"manual_delivery_days":2,"offers":[o for o in status.get("offers",[]) if "1725cgld" in "".join(str(o.get("title","")).lower().split())]}
                       report["ozon_market_status"]=status.get("markets",{}).get("ozon",{})
@@ -87,9 +88,8 @@ jobs:
                   if exc.code==429:report["rate_limited"]=True
               except Exception as exc:report["error"]=str(exc)
               finally:
-                  if job and status.get("state","running")=="running":
-                      try:call("/api/mobile/browser/jobs/"+job["id"],"DELETE")
-                      except Exception:pass
+                  # A monitoring failure must not cancel an active search.
+                  report["job_still_running"]=bool(job and status.get("state","running")=="running")
               report["seconds"]=round(time.monotonic()-start,1)
               reports.append(report)
               print(json.dumps(report,ensure_ascii=False,indent=2),flush=True)
