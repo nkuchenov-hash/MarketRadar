@@ -669,3 +669,41 @@ def test_auto_listing_observer_streams_and_stops_with_reference(monkeypatch):
     shared.clear()
     assert not observer(cards,True)
     assert not observer(cards,False)
+
+
+def test_job_timings_distinguish_intent_and_independent_market_completion(monkeypatch):
+    from server import mobile_cloud
+    async def check():
+        slow=asyncio.Event()
+        async def interpret(query):
+            return query,"fixture"
+        async def run(job,shop):
+            if shop=="wb":await slow.wait()
+            else:
+                job["offers"].append({"market_id":"ozon","price":1000})
+            job["markets"][shop]["state"]="partial"
+        monkeypatch.setattr(mobile_cloud,"interpret_query",interpret)
+        monkeypatch.setattr(mobile_cloud,"run_market",run)
+        started=mobile_cloud.start_job("Fixture model",["ozon","wb"])
+        jid=started["id"]
+        task=mobile_cloud.TASKS[jid]
+        try:
+            for _ in range(50):
+                result=mobile_cloud.job_status(jid)
+                if "finish_seconds" in result["timings"].get("markets",{}).get("ozon",{}):break
+                await asyncio.sleep(.001)
+            assert result["state"]=="running"
+            assert result["offers"][0]["market_id"]=="ozon"
+            timing=result["timings"]
+            assert timing["queue_seconds"]>=0
+            assert timing["intent_seconds"]>=0
+            assert timing["markets"]["ozon"]["finish_seconds"]>=timing["markets"]["ozon"]["start_seconds"]
+            assert "finish_seconds" not in timing["markets"]["wb"]
+            slow.set()
+            await task
+            assert mobile_cloud.job_status(jid)["timings"]["finish_seconds"]>=timing["markets"]["ozon"]["finish_seconds"]
+        finally:
+            slow.set()
+            if not task.done():await task
+            mobile_cloud.JOBS.pop(jid,None)
+    asyncio.run(check())
