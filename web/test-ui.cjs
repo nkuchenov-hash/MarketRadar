@@ -5,7 +5,7 @@ const memory=new Map();
 const storage={getItem:k=>memory.get(k)??null,setItem:(k,v)=>memory.set(k,v),removeItem:k=>memory.delete(k)};
 const context={document:{getElementById:id=>{assert(elements.has(id),'Missing HTML element: '+id);return elements.get(id)},documentElement:{dataset:{}}},localStorage:storage,sessionStorage:storage,matchMedia:()=>({matches:false,addEventListener(){}}),Intl,Date,URL,console,setTimeout,clearTimeout,alert:()=>{}};
 context.globalThis=context;
-const js=fs.readFileSync('web/app.js','utf8').replace(/\}\)\(\);\s*$/, 'globalThis.testApi={chooseOffers,displayKey,days,marketStage,emptyMarket,progressInfo,shopsWithoutOffers};})();');
+const js=fs.readFileSync('web/app.js','utf8').replace(/\}\)\(\);\s*$/, 'globalThis.testApi={chooseOffers,displayKey,days,marketStage,emptyMarket,progressInfo,shopsWithoutOffers,brandGroups};})();');
 vm.createContext(context);vm.runInContext(js,context);
 const {chooseOffers}=context.testApi;
 const row=(market_id,price,delivery_days,title,verified_detail=true)=>({market_id,price,delivery_days,title,verified_detail,condition:''});
@@ -40,3 +40,20 @@ assert.equal(chooseOffers(lateListing,policy,false).outside.price,670);
 assert.equal(chooseOffers(lateListing,policy,false).best.price,1069);
 assert.equal(chooseOffers([row('wb',1200,5,'Lamp'),row('ozon',1116,3,'Lamp')],policy,false).outside,null);
 console.log('Cheaper later delivery comparison tests passed');
+
+
+const selectionOffers=[
+ {...row('ozon',2200,1,'Redmond kettle'),brand:'Redmond',model:'A'},
+ {...row('wb',2500,2,'Redmond kettle B'),brand:'Redmond',model:'B'},
+ {...row('ym',7000,2,'Polaris kettle'),brand:'Polaris',model:'P'},
+ {...row('ym',1000,9,'Redmond kettle A'),brand:'Redmond',model:'A'},
+ {...row('wb',2000,2,'Чайник работает с Алисой Яндекс'),url:'https://example.test/1'}
+];
+const groups=context.testApi.brandGroups(selectionOffers,policy);
+const red=groups.find(g=>g.brand==='Redmond'),pol=groups.find(g=>g.brand==='Polaris');
+assert.equal(red.stores.find(s=>s.id==='ozon').best.price,2200);
+assert.equal(red.stores.find(s=>s.id==='wb').best.price,2500);
+assert.equal(red.later.price,1000);
+assert.equal(pol.best.price,7000);
+assert(groups.some(g=>g.unknown));
+console.log('Brand grouping and independent delivery window passed');
