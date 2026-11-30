@@ -323,7 +323,12 @@ async def run_parallel_retail(job,shop_id,endpoint):
         timely=[o for o in tmp["offers"] if type(o.get("delivery_days")) is int and 0<=o["delivery_days"]<=max_days]
         best=min((o["price"] for o in timely),default=0)
         late=[o for o in tmp["offers"] if policy.get("allow_late",False) and best and type(o.get("delivery_days")) is int and o["delivery_days"]>max_days and o["price"]*100<=best*(100-discount)]
+        # Keep the cheapest known later observation for comparison even when
+        # the user has not enabled the late-discount exception.
+        outside=[o for o in tmp["offers"] if type(o.get("delivery_days")) is int and o["delivery_days"]>max_days]
+        cheapest_late=min(outside,key=lambda o:o["price"],default=None)
         eligible=timely+late
+        if cheapest_late and cheapest_late not in eligible:eligible.append(cheapest_late)
         job["offers"][:]=[o for o in job["offers"] if o.get("market_id")!=shop_id]+eligible
         snapshots={k:v["markets"][shop_id] for k,v in engines.items()}
         state.update(phase="done" if finished else "parallel",state=("partial" if eligible else "blocked") if finished else "searching",
@@ -605,6 +610,7 @@ async def run_deep_market(job:dict,shop_id:str):
         max_checked = min(configured_limit, len(candidates)) if configured_limit else len(candidates)
         cutoff_due_to_limit = False
         verified_urls = set()
+        attempted_urls = set()
         processed = 0
         unavailable_detail_streak = 0
         detail_pages_unavailable = False
@@ -649,6 +655,7 @@ async def run_deep_market(job:dict,shop_id:str):
             else:
                 async def inspect(card):
                     return await asyncio.wait_for(engine.snapshot(card["url"]),timeout=30)
+                attempted_urls.update(c["url"] for c in batch)
                 pages = await asyncio.gather(
                     *(inspect(c) for c in batch),
                     return_exceptions=True)
@@ -805,6 +812,24 @@ async def run_deep_market(job:dict,shop_id:str):
             state["message"] = (
                 f"Найдено {len(verified_urls)}; страниц проверено {state['checked']}; "
                 f"лучшая наблюдаемая цена {best or '—'} ₽")
+        # Preserve the cheapest exact, known-late listing that was skipped
+        # by the delivery policy. Never restore a contradicted detail page.
+        if shop_id in ("wb","ym"):
+            from .retail_fast import candidates as retail_candidates, offer as listing_offer
+            existing={o.get("url") for o in job["offers"] if o.get("market_id")==shop_id}
+            later=[c for c in retail_candidates(candidates,job["query"],market,identity_match)
+                   if c["url"] not in attempted_urls and c["url"] not in existing
+                   and (dd:=days(c.get("delivery_hint"))) is not None and dd>max_days
+                   and not semantic_identity._explicit_conflict(job["query"],str(c.get("context","")))
+                   and (not semantic or decisions.get(c["url"])=="match" or
+                        (decisions.get(c["url"])=="unclear" and strong_retail_listing_identity(job["query"],c)))]
+            if later:
+                observed=listing_offer(shop_id,later[0])
+                observed["note"]="Цена из выдачи; доставка позже заданного срока, карточка товара не проверена"
+                job["offers"].append(observed)
+                state["coverage_complete"]=False
+                state["audit"]["late_listing_preserved"]=True
+                best=min(best,observed["price"]) if best else observed["price"]
         state["detail_pruned"]=pruned
         state["verified_timely_frontier"]=verified_timely or None
         if pruned:state["coverage_complete"]=False
