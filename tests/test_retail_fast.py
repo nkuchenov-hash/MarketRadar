@@ -1078,3 +1078,29 @@ def test_model_batch_reuses_browser_context_and_compares_every_model(monkeypatch
     assert len(queries)==2
     assert len([o for o in job["offers"] if o["market_id"]=="wb"])==2
     assert len(job["markets"]["wb"]["audit"]["model_comparisons"])==2
+
+def test_targeted_market_search_uses_cached_detail_and_no_full_pipeline(monkeypatch):
+    from server import mobile_cloud as m
+    title="Чайник Polaris PWK 1725CGLD Wi-Fi с Алисой"
+    url="https://market.yandex.ru/card/example/12345678"
+    card={"url":url,"title":title,"price":4403,"source":"dom","delivery_hint":"завтра"}
+    opened=[]
+    class Browser:
+        async def start(self):pass
+        async def close(self):pass
+        async def snapshot(self,u):
+            opened.append(u)
+            assert "search" in u
+            return {"state":"ok","links":[card],"audit":{}}
+    monkeypatch.setattr(m,"CloudBrowser",Browser)
+    branch={"query":"Polaris PWK 1725CGLD","markets":{"ym":{}},"offers":[],"policy":{"max_days":3},
+            "_detail_cache":{"ym":{url:{"state":"ok","heading":title,"primary_price":4403,"detail_delivery":"завтра"}}}}
+    asyncio.run(m.retail_discovered_listing_search(branch,"ym","PWK 1725CGLD","Чайник Wifi Алиса"))
+    assert len(opened)==1
+    assert branch["offers"][0]["verified_detail"]
+    assert branch["markets"]["ym"]["audit"]["detail_reused"]==1
+    branch["offers"].clear()
+    branch["_detail_access_limited"]={"ym":True}
+    asyncio.run(m.retail_discovered_listing_search(branch,"ym","PWK 1725CGLD","Чайник Wifi Алиса"))
+    assert not branch["offers"][0]["verified_detail"]
+    assert branch["markets"]["ym"]["audit"]["detail_checked"]==0

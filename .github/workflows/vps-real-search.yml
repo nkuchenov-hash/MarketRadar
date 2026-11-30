@@ -52,8 +52,13 @@ jobs:
               job=None
               try:
                   job=call("/api/mobile/browser/start","POST",{"query":query,"shops":shops,"max_days":3,"allow_late":False,"search_mode":mode})
+                  last_progress=-60
                   while True:
                       status=call("/api/mobile/browser/jobs/"+job["id"])
+                      elapsed=time.monotonic()-start
+                      if elapsed-last_progress>=60:
+                          last_progress=elapsed
+                          print("LIVE PROGRESS "+json.dumps({"query":query,"seconds":round(elapsed,1),"state":status.get("state"),"shops":{s:{"state":m.get("state"),"phase":m.get("phase"),"checked":m.get("checked"),"message":m.get("message"),"model_comparisons":m.get("audit",{}).get("model_comparisons",[])} for s,m in status.get("markets",{}).items()}},ensure_ascii=False),flush=True)
                       timely=[o for o in status.get("offers",[]) if isinstance(o.get("delivery_days"),int) and 0<=o["delivery_days"]<=3]
                       for o in timely:
                           report["first_offer_seconds"].setdefault(o.get("market_id"),round(time.monotonic()-start,1))

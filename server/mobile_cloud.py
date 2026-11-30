@@ -613,16 +613,30 @@ async def acquire_retail_browser(job,market):
 
 
 async def wb_discovered_listing_search(branch, code, original):
-    from .retail_fast import candidates, offer, days, listing_audit
-    state=branch["markets"]["wb"]
-    engine,owned=await acquire_retail_browser(branch,"Wildberries")
+    return await retail_discovered_listing_search(branch,"wb",code,original)
+
+
+async def retail_discovered_listing_search(branch, shop, code, original):
+    from .retail_fast import candidates, offer, days, listing_audit, amount
+    state=branch["markets"][shop]
+    market=SHOP_IDS[shop]
+    engine,owned=await acquire_retail_browser(branch,market)
+    cache=branch.setdefault("_detail_cache",{}).setdefault(shop,{})
+    access_limited=bool(branch.get("_detail_access_limited",{}).get(shop))
     max_days=branch.get("policy",{}).get("max_days",3)
     def matches(q,title):return exact_discovered_listing(original,code,title)
     ledger={}
+    rejected=set()
+    confirmed={}
+    def card_match(q,c):
+        if not matches(q,c.get("title","")):return False
+        return not semantic_identity._explicit_conflict(original,str(c.get("context","")))
+    def rows_now():
+        return candidates([c for u,c in ledger.items() if u not in rejected],branch["query"],market,matches,card_matches=card_match)
     def observe(cards, sorted_confirmed):
         for c in cards:
             if c.get("url"):ledger[c["url"]]=c
-        rows=candidates(list(ledger.values()),branch["query"],"Wildberries",matches)
+        rows=rows_now()
         timely=[c for c in rows if (d:=days(c.get("delivery_hint"))) is not None and 0<=d<=max_days]
         late=[c for c in rows if (d:=days(c.get("delivery_hint"))) is not None and d>max_days]
         # Preserve the cheapest listing plus genuinely faster arrivals.
@@ -630,16 +644,46 @@ async def wb_discovered_listing_search(branch, code, original):
         if timely:
             fastest=min(timely,key=lambda c:(days(c.get("delivery_hint")),c["price"]))
             if days(fastest.get("delivery_hint"))<days(timely[0].get("delivery_hint")):picks.append(fastest)
-        branch["offers"][:]=[offer("wb",c) for c in picks]
+        branch["offers"][:]=[confirmed.get(c["url"]) or offer(shop,c) for c in picks]+[o for u,o in confirmed.items() if u not in {c["url"] for c in picks}]
         state["candidates"]=len(ledger)
         publish=branch.get("_publish_model_offers")
         if publish:publish(branch["offers"])
         return False
     engine.listing_observer=observe
     try:
-        data=await engine.snapshot(MARKETS["Wildberries"]["search"].format(q=quote(branch["query"])))
+        data=await engine.snapshot(MARKETS[market]["search"].format(q=quote(branch["query"])))
         observe(data.get("links",[]),False)
-        state["audit"]={**data.get("audit",{}),"cheapest_matching_listings":listing_audit(data.get("links",[]),branch["query"],matches,max_days)}
+        reused=0
+        checked=0
+        # The primary category crawl already attempted product pages. Do not
+        # repeat full semantic/detail scans for every independently known SKU.
+        # Inspect only candidates able to improve this model's price or arrival.
+        # When access was demonstrably unavailable, preserve listing evidence.
+        for c in rows_now() if shop=="ym" and not access_limited else []:
+            u=c["url"]
+            n=days(c.get("delivery_hint"))
+            known=[o for o in confirmed.values() if type(o.get("delivery_days")) is int]
+            if n is not None and any(o["price"]<=c["price"] and o["delivery_days"]<=n for o in known):continue
+            if u in cache:
+                page=cache[u];reused+=1
+            else:
+                try:page=await asyncio.wait_for(engine.snapshot(u),timeout=30)
+                except Exception:continue
+                if isinstance(page,dict):cache[u]=page
+                checked+=1
+            if not isinstance(page,dict) or page.get("state")!="ok":continue
+            title=page.get("heading") or page.get("title") or ""
+            if meaningful_detail_heading(title) and retail_identity_evidence(original,title)=="conflict":
+                rejected.add(u)
+                branch["offers"][:]=[o for o in branch["offers"] if o.get("url")!=u]
+                continue
+            if matches(branch["query"],title) and amount(page.get("primary_price")) and days(page.get("detail_delivery")) is not None:
+                confirmed[u]=offer(shop,c,True,page)
+                observe([],False)
+        observe([],False)
+        state["checked"]=checked
+        state["audit"]={**data.get("audit",{}),"cheapest_matching_listings":listing_audit(list(ledger.values()),branch["query"],matches,max_days),
+                        "detail_reused":reused,"detail_checked":checked,"detail_access_limited":access_limited,"targeted_model_search":True}
         state["state"]="partial" if branch["offers"] else data.get("state","partial")
     finally:
         engine.listing_observer=None
@@ -694,7 +738,7 @@ async def compare_discovered_model(job, targets=None):
             elif shop=="wb":
                 await wb_discovered_listing_search(branch,code,job["query"])
             else:
-                await run_market(branch,shop)
+                await retail_discovered_listing_search(branch,shop,code,job["query"])
         except asyncio.CancelledError:raise
         except Exception as exc:
             branch["markets"][shop]["failure_type"]=type(exc).__name__
@@ -1186,6 +1230,8 @@ async def run_deep_market(job:dict,shop_id:str):
         # context. Listing collection remains independent and progressive.
         batch_size=1 if shop_id=="wb" else 2 if shop_id=="ym" else 4
         detail_evidence=[]
+        detail_cache=job.setdefault("_detail_cache",{}).setdefault(shop_id,{})
+        reused_details=0
         for pos in range(0,len(candidates),batch_size):
             if job["state"] != "running":
                 break
@@ -1241,7 +1287,14 @@ async def run_deep_market(job:dict,shop_id:str):
                     state.get("detail_pages_not_attempted", 0) + len(batch))
             else:
                 async def inspect(card):
-                    return await asyncio.wait_for(engine.snapshot(card["url"]),timeout=30)
+                    nonlocal reused_details
+                    url=card["url"]
+                    if url in detail_cache:
+                        reused_details+=1
+                        return detail_cache[url]
+                    page=await asyncio.wait_for(engine.snapshot(url),timeout=30)
+                    if isinstance(page,dict):detail_cache[url]=page
+                    return page
                 attempted_urls.update(c["url"] for c in batch)
                 pages = await asyncio.gather(
                     *(inspect(c) for c in batch),
@@ -1410,6 +1463,7 @@ async def run_deep_market(job:dict,shop_id:str):
             if unavailable_detail_streak >= 8 and not detail_pages_unavailable:
                 detail_pages_unavailable = True
                 state["detail_access_limited"] = True
+                job.setdefault("_detail_access_limited",{})[shop_id]=True
                 state["coverage_complete"] = False
             state["message"] = (
                 f"Найдено {len(verified_urls)}; страниц проверено {state['checked']}; "
@@ -1441,6 +1495,7 @@ async def run_deep_market(job:dict,shop_id:str):
             state["audit"]["auto_listing_cutoff"]=True
             state["audit"]["auto_listing_reference"]=state.get("auto_listing_reference")
         state["audit"]["detail_seconds"]=round(time.monotonic()-detail_started,3)
+        state["audit"]["detail_reused"]=reused_details
         state["detail_pruned"]=pruned
         if shop_id in ("wb","ym"):
             state["audit"]["shared_price_frontier"]={"price":shared_last[0] if shared_last else None,
@@ -1498,6 +1553,8 @@ async def run_deep_market(job:dict,shop_id:str):
 
 async def coordinate_market_searches(job, initial_search):
     """Start independent model comparisons as soon as their shop is idle."""
+    job.setdefault("_detail_cache",{})
+    job.setdefault("_detail_access_limited",{})
     initial={shop:asyncio.create_task(initial_search(shop)) for shop in job["shops"]}
     followups={}
     attempted=set()
@@ -1589,6 +1646,8 @@ async def run_job(job: dict):
     finally:
         timings["finish_seconds"]=elapsed()
         job["finished"] = int(time.time())
+        job.pop("_detail_cache",None)
+        job.pop("_detail_access_limited",None)
         TASKS.pop(job["id"], None)
 
 def job_status(job_id: str) -> dict | None:
