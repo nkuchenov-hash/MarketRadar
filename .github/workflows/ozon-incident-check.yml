@@ -1,0 +1,41 @@
+name: Ozon production incident check
+on:
+  push:
+    branches: ['diagnostics/ozon-live-20261130']
+    paths: ['.github/workflows/ozon-incident-check.yml']
+permissions:
+  contents: read
+jobs:
+  probe:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Single Ozon-only search via existing public service
+        run: |
+          python - <<'PY'
+          import json,time,urllib.request,urllib.error,http.cookiejar
+          base="https://45-147-178-109.sslip.io"
+          client=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+          def call(path,method="GET",body=None):
+              req=urllib.request.Request(base+path,method=method,headers={"X-MarketRadar-Guest":"1","Content-Type":"application/json"},data=json.dumps(body).encode() if body is not None else None)
+              with client.open(req,timeout=20) as r:return json.load(r)
+          print("health",call("/health"),flush=True)
+          job=None
+          status={}
+          start=time.monotonic()
+          try:
+              job=call("/api/mobile/browser/start","POST",{"query":"Яндекс Лампочка 1300","shops":["ozon"],"search_mode":"auto","max_days":3})
+              while time.monotonic()-start<210:
+                  status=call("/api/mobile/browser/jobs/"+job["id"])
+                  if status.get("state")!="running":break
+                  time.sleep(3)
+              m=status.get("markets",{}).get("ozon",{})
+              offers=[x for x in status.get("offers",[]) if x.get("market_id")=="ozon"]
+              print(json.dumps({"seconds":round(time.monotonic()-start,1),"state":status.get("state"),"market":{k:m.get(k) for k in ("state","failure_type","message","retry_attempt","checked","candidates","audit")},"errors":status.get("errors"),"offers":[{k:o.get(k) for k in ("title","price","delivery_days","verified_detail")} for o in offers[:5]]},ensure_ascii=False),flush=True)
+              if not offers:raise SystemExit("No Ozon offers")
+          finally:
+              if job and status.get("state","running")=="running":
+                  try:call("/api/mobile/browser/jobs/"+job["id"],"DELETE")
+                  except Exception:pass
+          PY
