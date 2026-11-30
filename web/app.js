@@ -142,19 +142,20 @@ function renderCards(filtered){return filtered.map(o=>'<article class="offer">'+
 function brandGroups(all,p){
  const clean=s=>String(s||'').trim();
  const known=new Map();
- for(const o of all){const brand=clean(o.brand);if(brand)known.set(brand.toLowerCase(),brand)}
+ for(const o of all){const brand=clean(o.brand);if(brand&&!/^(?:нет бренда|без бренда|no brand|unknown)$/i.test(brand))known.set(brand.toLowerCase(),brand)}
  // Recognize explicit brand names in titles when a store has no brand field.
  // Unrecognized brands stay separate, not merged into a fictitious brand.
  for(const brand of ['Redmond','Polaris','Xiaomi','Viomi','Kitfort','Tefal','Bosch','Philips','Samsung','Smeg','Gorenje','Haier','Midea','DeLonghi','LG','Apple','Honor','Huawei','Яндекс','Sber','Aqara','Dreame','Roborock','Scarlett','Vitek','Bork','Maunfeld','Russell Hobbs','Beko','Hyundai','Rondell','Remez','Atvel','BBK','Sencor','Endever','Kambrook','Zigmund & Shtain','Moulinex','Rawmid','Timberk','Aceline','DEXP'])if(!known.has(brand.toLowerCase()))known.set(brand.toLowerCase(),brand);
  const groups=new Map();
  for(const o of all){
-  const title=clean(o.title).toLowerCase(),explicit=clean(o.brand);
+  const title=clean(o.title).toLowerCase(),explicit=clean(o.brand).replace(/^(?:нет бренда|без бренда|no brand|unknown)$/i,'');
   let brand=explicit;
   if(!brand){
    const hits=[...known.entries()].filter(([k])=>(' '+title.replace(/[^\p{L}\p{N}]+/gu,' ')+' ').includes(' '+k.replace(/[^\p{L}\p{N}]+/gu,' ')+' '));
-   if(hits.length===1)brand=hits[0][1];
+   const actual=hits.filter(([k])=>!(['яндекс','sber','aqara'].includes(k)&&/алис|совместим|работает с|умн\w* дом/i.test(title)));
+   if(actual.length===1)brand=actual[0][1];
   }
-  const key=brand?'brand:'+brand.toLowerCase():'unknown:'+clean(o.title).toLowerCase();
+  const key=brand?'brand:'+brand.toLowerCase():'unknown:'+shop(o)+':'+o.url;
   if(!groups.has(key))groups.set(key,{brand:brand||'Бренд не указан',unknown:!brand,offers:[]});
   groups.get(key).offers.push(o);
  }
