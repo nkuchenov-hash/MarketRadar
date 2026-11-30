@@ -500,6 +500,57 @@ def local_timely_observation(job,shop_id,max_days,attempted_urls):
                 and type(o.get("price")) in (int,float) and o["price"]>0),default=0)
 
 
+def retail_listing_observer(job,shop_id,state,provisional):
+    """Stream best on-time and cheaper late observations from the SAME crawl.
+    Bound automatic scanning only after a confirmed external price and
+    repeated observations without a new competitive candidate.
+    """
+    from .retail_fast import candidates,offer,days,publishable
+    market=SHOP_IDS[shop_id]
+    max_days=job.get("policy",{}).get("max_days",3)
+    seen=set()
+    quiet=0
+    reference_started=None
+    def observe(cards,sorted_confirmed):
+        nonlocal quiet,reference_started
+        if job["state"]!="running":return True
+        rows=candidates(cards,job["query"],market,retail_exact_product)
+        rows=[c for c in rows if strong_retail_listing_identity(job["query"],c)]
+        timely=publishable(rows,max_days,False)
+        late=[c for c in rows if (d:=days(c.get("delivery_hint"))) is not None and d>max_days]
+        selected=timely[:1]+late[:1]
+        for c in selected:
+            x=offer(shop_id,c)
+            old=provisional.get(x["url"])
+            if old is None:
+                provisional[x["url"]]=x
+                job["offers"].append(x)
+            elif not old.get("verified_detail"):
+                old.update(x)
+        state["candidates"]=len(cards)
+        state["coverage_complete"]=False
+        reference=shared_verified_frontier(job,shop_id,max_days)
+        if not reference or not sorted_confirmed or not timely:
+            quiet=0
+            reference_started=None
+            return False
+        # The observed price ceiling is not a proof of minimum: conditional
+        # prices and incomplete cards can change. Explicit deep mode remains.
+        now=time.monotonic()
+        if reference_started is None:reference_started=now
+        competitive={(c["url"],c.get("price"),c.get("delivery_hint")) for c in cards
+                     if not c.get("price") or c["price"]<=reference[0]*1.05}
+        if competitive-seen:quiet=0
+        else:quiet+=1
+        seen.update(competitive)
+        stop=quiet>=4 and now-reference_started>=6
+        if stop:
+            state["auto_listing_cutoff"]=True
+            state["auto_listing_reference"]=reference[0]
+        return stop
+    return observe
+
+
 async def run_deep_market(job:dict,shop_id:str):
     market=SHOP_IDS[shop_id]
     identity_match=retail_exact_product if shop_id in ("wb","ym") else exact_product
@@ -510,6 +561,9 @@ async def run_deep_market(job:dict,shop_id:str):
     engine = CloudBrowser()
     engine.market = market  # Keep existing test/browser adapters constructor-compatible.
     engine.deep_scan=True
+    auto_retail=shop_id in ("wb","ym") and job.get("policy",{}).get("search_mode","auto")=="auto"
+    provisional={}
+    if auto_retail:engine.listing_observer=retail_listing_observer(job,shop_id,state,provisional)
     try:
         await engine.start()
         listing = await engine.snapshot(url)
@@ -535,7 +589,7 @@ async def run_deep_market(job:dict,shop_id:str):
         # reveal offers missed by the natural-language search. Keep the
         # original query as the identity gate. Never try on an access denial.
         from .retail_fast import model_query_variants,listing_audit
-        if shop_id=="wb" and listing_state=="ok":
+        if shop_id=="wb" and listing_state=="ok" and not state.get("auto_listing_cutoff") and not (auto_retail and shared_verified_frontier(job,shop_id,job.get("policy",{}).get("max_days",3)) and provisional):
             variants=model_query_variants(job["query"],all_cards,identity_match)
             if variants:
                 state["audit"]["model_query_variants"]=variants
@@ -605,7 +659,6 @@ async def run_deep_market(job:dict,shop_id:str):
         # Do not hold useful listing results until every detail page has loaded.
         # Optional detail enrichment is separate from listing coverage.
         fast_wb = shop_id == "wb" and semantic
-        provisional = {}
         def publish_listing(card):
             link=card["url"]
             verdict=decisions.get(link)
@@ -642,6 +695,11 @@ async def run_deep_market(job:dict,shop_id:str):
                     if job["state"] != "running":
                         return
                     batch = candidates[offset:offset+24]
+                    if auto_retail:
+                        reference=shared_verified_frontier(job,shop_id,job.get("policy",{}).get("max_days",3))
+                        if reference:
+                            batch=[c for c in batch if not c.get("price") or c["price"]<=reference[0]*1.05]
+                    if not batch:continue
                     verdicts = await semantic_identity.assess(job["query"], batch)
                     if len(verdicts) != len(batch):
                         raise RuntimeError("Missing semantic decisions")
@@ -718,14 +776,14 @@ async def run_deep_market(job:dict,shop_id:str):
                 price=candidate.get("price") or 0
                 ceiling=verified_timely
                 if d is not None and d>max_days:
-                    if not allow_late:
+                    if auto_retail or not allow_late:
                         pruned+=1
                         continue
                     ceiling=verified_timely*(1-discount/100)
                 # A cross-store reference only skips expensive DETAIL visits,
                 # after at least one local on-time observation was inspected.
                 # Keep cheaper/unknown-price candidates and all late-policy checks.
-                if shared and local and (d is None or d<=max_days) and price>max(shared[0],local)*1.05:
+                if shared and (d is None or d<=max_days) and price>(shared[0] if auto_retail else max(shared[0],local))*1.05 and (auto_retail or local):
                     shared_pruned+=1
                     pruned+=1
                     continue
@@ -811,14 +869,14 @@ async def run_deep_market(job:dict,shop_id:str):
                     if verdict != "match" and not structural_listing:
                         # Explicitly contradictory detail evidence must retract
                         # the provisional offer; mere missing detail must not.
-                        if fast_wb and detail_identity_seen and verdict=="reject":
+                        if (fast_wb or auto_retail) and detail_identity_seen and verdict=="reject":
                             old=provisional.pop(candidate["url"],None)
                             if old in job["offers"]:job["offers"].remove(old)
                         state["coverage_complete"] = False
                         state["identity_ai_unconfirmed"] = state.get("identity_ai_unconfirmed",0)+1
                         continue
                 if not (detail_match or listing_only):
-                    if fast_wb and detail_identity_seen and not detail_match:
+                    if (fast_wb or auto_retail) and detail_identity_seen and not detail_match:
                         old=provisional.pop(candidate["url"],None)
                         if old in job["offers"]:job["offers"].remove(old)
                     continue
@@ -879,7 +937,7 @@ async def run_deep_market(job:dict,shop_id:str):
                         if listing_price and (not structured or listing_price<structured)
                         else "Цена из данных страницы товара"),
                 }
-                if fast_wb and link in provisional:
+                if (fast_wb or auto_retail) and link in provisional:
                     # Preserve the real listing-price condition. A different
                     # unqualified buybox amount is not proof the wallet offer
                     # has vanished. Expose both and mark the conditional
@@ -932,6 +990,10 @@ async def run_deep_market(job:dict,shop_id:str):
                 state["coverage_complete"]=False
                 state["audit"]["late_listing_preserved"]=True
                 best=min(best,observed["price"]) if best else observed["price"]
+        if auto_retail and state.get("auto_listing_cutoff"):
+            state["coverage_complete"]=False
+            state["audit"]["auto_listing_cutoff"]=True
+            state["audit"]["auto_listing_reference"]=state.get("auto_listing_reference")
         state["detail_pruned"]=pruned
         if shop_id in ("wb","ym"):
             state["audit"]["shared_price_frontier"]={"price":shared_last[0] if shared_last else None,
