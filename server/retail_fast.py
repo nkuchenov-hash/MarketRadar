@@ -115,6 +115,7 @@ def offer(shop,x,verified=False,detail=None):
     condition=str(x.get("price_condition") or "")[:100] if not verified or p==amount(x["price"]) else "Условия цены уточняются"
     return {"market_id":shop,"title":str(d.get("heading") or d.get("title") or x["title"])[:240] if verified else x["title"][:240],
             "url":x["url"],"price":p,"listing_price":amount(x["price"]),"detail_price":p if verified else None,
+            "brand":str(d.get("brand") or x.get("brand") or "")[:120],"model":str(d.get("model") or x.get("model") or "")[:120],
             "detail_price_source":str(d.get("detail_price_source") or "") if verified else "",
             "image_url":str(d.get("primary_image") or x.get("image_url") or "")[:900],
             "delivery":delivery[:100],"delivery_days":days(delivery),"delivery_city":None,
@@ -311,7 +312,9 @@ async def run_public_catalog(job,state,shop,exact_product):
         max_days=policy.get("max_days",3)
         eligible=publishable(rows,max_days,policy.get("allow_late",False),policy.get("discount_percent",20))
         later=[x for x in rows if (d:=days(x.get("delivery_hint"))) is not None and d>max_days]
-        if later and later[0] not in eligible:eligible.append(later[0])
+        if job.get("comparison_kind")=="selection":
+            eligible=[x for x in rows if days(x.get("delivery_hint")) is not None]
+        elif later and later[0] not in eligible:eligible.append(later[0])
         offers=[offer(shop,x) for x in eligible]
         job["offers"].extend(offers)
         state.update(state="partial" if rows else "blocked",candidates=len(data.get("links",[])),matching_cards=len(rows),checked=0,best_found=min((o["price"] for o in offers),default=0),best_verified=0)
@@ -345,6 +348,7 @@ async def run_specialist(job,state,shop,exact_product,endpoint):
             d=x.get("delivery_days")
             if type(d) is not int or d<0:continue
             valid.append({"market_id":shop,"title":str(x["title"])[:240],"url":x["url"],"price":amount(x["price"]),
+                          "brand":brand[:120],"model":str(x.get("model") or "")[:120],
                           "price_regular":x.get("price_regular"),"condition":str(x.get("condition",""))[:100],
                           "delivery":str(x.get("delivery",""))[:100],"delivery_days":d,
                           "delivery_fee":x.get("delivery_fee"),"total_price":x.get("total_price"),"image_url":str(x.get("image_url",""))[:900],
@@ -353,6 +357,7 @@ async def run_specialist(job,state,shop,exact_product,endpoint):
         timely=[x for x in valid if x["delivery_days"]<=max_days]
         best=min((x["price"] for x in timely),default=0)
         offers=timely+[x for x in valid if x["delivery_days"]>max_days and policy.get("allow_late",False) and best and x["price"]*100<=best*(100-policy.get("discount_percent",20))]
+        if job.get("comparison_kind")=="selection":offers=valid
         job["offers"].extend(offers)
         state.update(state="partial" if offers else "blocked",candidates=len(valid),best_found=min((x["price"] for x in offers),default=0),best_verified=0,message="Отдельный сервис: найдено "+str(len(offers)))
         state["audit"]={"source":"specialist","provider":data.get("audit",{}),"seconds":round(time.monotonic()-t,3),"coverageComplete":False}
@@ -401,6 +406,7 @@ async def run_ozon_progressive(job,state,exact_product,legacy):
         conditional=type(regular) in (int,float) and regular>p
         x={"market_id":"ozon","title":title[:240],"url":url,"price":p,
            "listing_price":o.get("listingPrice"),"detail_price":p,"detail_price_source":"ozon_mcp",
+           "brand":str(o.get("brand") or "")[:120],"model":str(o.get("model") or "")[:120],
            "image_url":str(o.get("image") or "")[:900],"delivery":str(d.get("date") or "")[:100],
            "delivery_days":n,"delivery_fee":fee,"total_price":p+fee,
            "price_regular":regular,"delivery_city":o.get("city"),"verified_detail":True,
@@ -426,7 +432,7 @@ async def run_ozon_progressive(job,state,exact_product,legacy):
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(125,connect=5),trust_env=False) as client:
             async with client.stream("POST",endpoint+"/search",headers={"Accept":"application/x-ndjson"},
-                                     json={"query":job["query"]}) as response:
+                                     json={"query":job["query"],"comparison_kind":job.get("comparison_kind","model")}) as response:
                 state["sidecar_http_status"]=response.status_code
                 response.raise_for_status()
                 if "application/x-ndjson" not in response.headers.get("content-type",""):
