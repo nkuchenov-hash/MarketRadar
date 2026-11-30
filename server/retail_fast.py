@@ -378,18 +378,23 @@ async def run_ozon_progressive(job,state,exact_product,legacy):
     import json
     import httpx
     endpoint=os.environ.get("MARKETRADAR_OZON_MCP_URL","").rstrip("/")
+    requested_kind=job.get("comparison_kind","model")
+    supported=False
     try:
         async with httpx.AsyncClient(timeout=1.5,trust_env=False) as probe:
             health=await probe.get(endpoint+"/health")
-            streaming=health.is_success and health.json().get("streaming") is True
+            capabilities=health.json() if health.is_success else {}
+            streaming=capabilities.get("streaming") is True
+            supported=requested_kind in capabilities.get("comparisonKinds",["model"])
     except Exception:
         streaming=False
     if not streaming:
         await legacy(job,state,exact_product)
+        state.setdefault("audit",{})["comparison_supported"]=requested_kind=="model"
         return
     start=time.monotonic()
     state.update(state="searching",message="Поиск Ozon",coverage_complete=False,
-                 audit={"source":"ozon_mcp","transport":"ndjson"})
+                 audit={"source":"ozon_mcp","transport":"ndjson","comparison_supported":supported})
     ledger={}
     max_days=job.get("policy",{}).get("max_days",3)
     def accept(o):
@@ -426,7 +431,7 @@ async def run_ozon_progressive(job,state,exact_product,legacy):
     def finish(result):
         for o in result.get("offers",[]):accept(o)
         audit=result.get("audit",{})
-        state.update(audit={**audit,"source":"ozon_mcp","transport":"ndjson"},
+        state.update(audit={**audit,"source":"ozon_mcp","transport":"ndjson","comparison_supported":supported and (requested_kind=="model" or audit.get("comparisonKind")==requested_kind)},
                      candidates=int(audit.get("candidates",0)),checked=int(audit.get("checked",0)),
                      state="partial",phase="done",coverage_complete=False)
     try:
