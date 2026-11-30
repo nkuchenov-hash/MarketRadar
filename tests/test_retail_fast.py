@@ -772,3 +772,25 @@ def test_product_category_required_before_global_price_cutoff():
     ]:
         assert m.retail_exact_product(query,good),query
         assert not m.retail_exact_product(query,bad),query
+
+
+def test_selection_does_not_prune_other_brands(monkeypatch):
+    from server import mobile_cloud as m
+    assert m.comparison_kind("Чайник с Wifi Алиса")=="selection"
+    assert m.comparison_kind("Чайник 1.7 л")=="selection"
+    assert m.comparison_kind("Яндекс Станция Мини 3 Про")=="model"
+    assert m.comparison_kind("Samsung SSD 990 Pro 2TB")=="model"
+    assert m.comparison_kind("YNDX-00553")=="model"
+    q="Чайник с Wifi Алиса"
+    title="Умный электрочайник с Wi-Fi, работает с Алисой"
+    cheap=row(1117208352,2200,"завтра",title+" Redmond")
+    costly=row(1117208353,7000,"завтра",title+" Polaris")
+    cheap["brand"]="Redmond";costly["brand"]="Polaris"
+    job={"state":"running","query":q,"comparison_kind":"selection","offers":[],
+         "_shared_offers":[{"market_id":"ozon","title":title,"price":2200,"delivery_days":1,"verified_detail":True}],
+         "policy":{"max_days":3}}
+    assert m.shared_verified_frontier(job,"wb",3) is None
+    state={}
+    observer=m.retail_listing_observer(job,"wb",state,{})
+    for _ in range(10):assert not observer([cheap,costly],True)
+    assert {(x["brand"],x["price"]) for x in job["offers"]}=={("Redmond",2200),("Polaris",7000)}
