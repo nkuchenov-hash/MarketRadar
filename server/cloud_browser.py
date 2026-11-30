@@ -328,7 +328,8 @@ _DOM_SNAPSHOT = r"""() => {
         })
         .slice(0,100).map(el => ({tag:el.tagName,url:el.href||'',
             label:(el.innerText||el.getAttribute('aria-label')||'').slice(0,70)}));
-    const h1=(document.querySelector('h1')?.innerText||'').trim().slice(0,300);
+    const h1=[...document.querySelectorAll('h1')].map(el=>(el.innerText||'').trim())
+        .find(t=>t.length>=8&&/[a-zа-яё]{3,}/i.test(t))?.slice(0,300)||'';
     const primaryImg=document.querySelector('meta[property="og:image"]')?.content||'';
     let primaryPrice=0;
     for(const node of document.querySelectorAll(

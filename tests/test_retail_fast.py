@@ -963,3 +963,21 @@ def test_model_comparison_starts_before_slowest_market_finishes(monkeypatch):
         await m.coordinate_market_searches(job,initial)
         assert started.is_set()
     asyncio.run(scenario())
+
+def test_wb_rating_is_not_product_identity():
+    from server import mobile_cloud as m
+    assert not m.meaningful_detail_heading("4,8")
+    assert not m.meaningful_detail_heading("4.7")
+    assert not m.meaningful_detail_heading("123456789")
+    assert m.meaningful_detail_heading("Polaris PWK 1725CGLD")
+    
+def test_missing_wb_models_are_not_limited_to_cheapest():
+    from server import mobile_cloud as m
+    a="Чайник Polaris PWK 1725CGLD Wi-Fi с Алисой"
+    b="Чайник Polaris PWK 1841CGLD Wi-Fi с Алисой"
+    job={"query":"Чайник Wifi Алиса","comparison_kind":"selection","shops":["ozon","ym","wb"],
+         "offers":[{"market_id":"ozon","title":a,"price":3509,"delivery_days":0},
+                   {"market_id":"ym","title":b,"price":4776,"delivery_days":1}],"policy":{"max_days":3}}
+    targets=m.selection_model_targets(job)
+    assert ("wb","Polaris PWK 1725CGLD","PWK 1725CGLD") in targets
+    assert ("wb","Polaris PWK 1841CGLD","PWK 1841CGLD") in targets

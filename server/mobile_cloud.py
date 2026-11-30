@@ -562,7 +562,12 @@ async def wb_discovered_listing_search(branch, code, original):
         rows=candidates(cards,branch["query"],"Wildberries",matches)
         timely=[c for c in rows if (d:=days(c.get("delivery_hint"))) is not None and 0<=d<=max_days]
         late=[c for c in rows if (d:=days(c.get("delivery_hint"))) is not None and d>max_days]
-        branch["offers"][:]=[offer("wb",c) for c in timely[:3]+late[:1]]
+        # Preserve the cheapest listing plus genuinely faster arrivals.
+        picks=timely[:1]+late[:1]
+        if timely:
+            fastest=min(timely,key=lambda c:(days(c.get("delivery_hint")),c["price"]))
+            if days(fastest.get("delivery_hint"))<days(timely[0].get("delivery_hint")):picks.append(fastest)
+        branch["offers"][:]=[offer("wb",c) for c in picks]
         state["candidates"]=len(cards)
         return False
     engine.listing_observer=observe
@@ -578,23 +583,25 @@ async def wb_discovered_listing_search(branch, code, original):
 
 
 def selection_model_targets(job):
-    """One bounded follow-up: compare cheapest identified model on missing shops."""
+    """Compare every independently identified model missing on WB, plus the cheapest model on other shops."""
     policy=job.get("policy",{})
     max_days=policy.get("max_days",3)
-    reference=selection_price_reference(job,max_days)
-    if not reference:return []
     candidates=sorted((o for o in job["offers"] if type(o.get("delivery_days")) is int
-                       and 0<=o["delivery_days"]<=max_days and o["price"]<=reference*1.05
-                       and retail_exact_product(job["query"],str(o.get("title","")))),key=lambda o:o["price"])
+                       and 0<=o["delivery_days"]<=max_days
+                       and (o.get("matched_selection_model") or retail_exact_product(job["query"],str(o.get("title",""))))),key=lambda o:o["price"])
+    targets=[]
+    seen=set()
     for seed in candidates:
         code=selection_model_code(seed.get("title"))
-        if not code:continue
+        if not code or code in seen:continue
+        seen.add(code)
         brand=selection_model_brand(seed,code,job["offers"])
         query=(brand+" "+code).strip()
         existing={o["market_id"] for o in job["offers"] if selection_model_code(o.get("title"))==code
                   and type(o.get("delivery_days")) is int and 0<=o["delivery_days"]<=max_days}
-        return [(shop,query,code) for shop in job["shops"] if shop not in existing]
-    return []
+        targets.extend((shop,query,code) for shop in job["shops"]
+                       if (shop=="wb" or len(seen)==1) and shop not in existing)
+    return targets
 
 
 async def compare_discovered_model(job, targets=None):
@@ -747,6 +754,12 @@ def local_timely_observation(job,shop_id,max_days,attempted_urls):
                 if o.get("market_id")==shop_id and o.get("url") in attempted_urls
                 and type(o.get("delivery_days")) is int and 0<=o["delivery_days"]<=max_days
                 and type(o.get("price")) in (int,float) and o["price"]>0),default=0)
+
+
+def meaningful_detail_heading(value):
+    """Ratings, numeric placeholders, and storefront shells are not product names."""
+    title=str(value or "").strip()
+    return len(title)>=8 and bool(re.search(r"[a-zа-яё]{3,}",title,re.I))
 
 
 def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True):
@@ -1131,8 +1144,8 @@ async def run_deep_market(job:dict,shop_id:str):
                     ("wildberries", "ozon", "интернет-магазин", "публичная выдача",
                      "похоже, нет соединения", "..."))
                 detail_identity_seen = detail_accessible and bool(
-                    (page.get("heading") or "").strip() or
-                    (detail_title.strip() and not generic_title and
+                    meaningful_detail_heading(page.get("heading")) or
+                    (meaningful_detail_heading(detail_title) and not generic_title and
                      (shop_id!="wb" or page.get("primary_price"))))
                 if not detail_pages_unavailable:
                     if not detail_identity_seen or (fast_wb and not page.get("primary_price")):
@@ -1165,14 +1178,16 @@ async def run_deep_market(job:dict,shop_id:str):
                     if verdict != "match" and not structural_listing:
                         # Explicitly contradictory detail evidence must retract
                         # the provisional offer; mere missing detail must not.
-                        if (fast_wb or stream_retail) and detail_identity_seen and verdict=="reject":
+                        if (fast_wb or stream_retail) and detail_identity_seen and verdict=="reject" and (
+                            shop_id!="wb" or retail_identity_evidence(job["query"],detail_title)=="conflict"):
                             old=provisional.pop(candidate["url"],None)
                             if old in job["offers"]:job["offers"].remove(old)
                         state["coverage_complete"] = False
                         state["identity_ai_unconfirmed"] = state.get("identity_ai_unconfirmed",0)+1
                         continue
                 if not (detail_match or listing_only):
-                    if (fast_wb or stream_retail) and detail_identity_seen and not detail_match:
+                    if (fast_wb or stream_retail) and detail_identity_seen and not detail_match and (
+                        shop_id!="wb" or retail_identity_evidence(job["query"],detail_title)=="conflict"):
                         old=provisional.pop(candidate["url"],None)
                         if old in job["offers"]:job["offers"].remove(old)
                     continue
