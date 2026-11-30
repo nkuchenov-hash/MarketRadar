@@ -5,7 +5,7 @@ const memory=new Map();
 const storage={getItem:k=>memory.get(k)??null,setItem:(k,v)=>memory.set(k,v),removeItem:k=>memory.delete(k)};
 const context={document:{getElementById:id=>{assert(elements.has(id),'Missing HTML element: '+id);return elements.get(id)},documentElement:{dataset:{}}},localStorage:storage,sessionStorage:storage,matchMedia:()=>({matches:false,addEventListener(){}}),Intl,Date,URL,console,setTimeout,clearTimeout,alert:()=>{}};
 context.globalThis=context;
-const js=fs.readFileSync('web/app.js','utf8').replace(/\}\)\(\);\s*$/, 'globalThis.testApi={chooseOffers,displayKey,days,marketStage,emptyMarket,progressInfo};})();');
+const js=fs.readFileSync('web/app.js','utf8').replace(/\}\)\(\);\s*$/, 'globalThis.testApi={chooseOffers,displayKey,days,marketStage,emptyMarket,progressInfo,shopsWithoutOffers};})();');
 vm.createContext(context);vm.runInContext(js,context);
 const {chooseOffers}=context.testApi;
 const row=(market_id,price,delivery_days,title,verified_detail=true)=>({market_id,price,delivery_days,title,verified_detail,condition:''});
@@ -29,3 +29,8 @@ assert(html.includes('id="searchProgress"'));
 assert(!html.includes('id="acceptSuggestion"'));assert(html.includes('id="interpretedQuery"'));
 
 assert(html.includes('id="searchMode"'));assert(html.includes('value="deep"'));assert(js.includes("search_mode:p.searchMode"));
+
+assert.equal(context.testApi.shopsWithoutOffers(['ozon','wb','ym'],[row('ozon',1116,3,'Lamp',true),row('wb',1069,3,'Lamp',false),row('ym',1170,3,'Lamp',false)],policy).length,0);
+assert.equal(JSON.stringify(context.testApi.shopsWithoutOffers(['ozon','wb','ym'],[row('ozon',1116,3,'Lamp'),row('wb',1069,5,'Lamp',false)],policy)),JSON.stringify(['wb','ym']));
+assert(!js.includes('Не удалось полностью проверить:'));
+console.log('Result status and retry eligibility tests passed');
