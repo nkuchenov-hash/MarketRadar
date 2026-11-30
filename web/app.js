@@ -18,7 +18,7 @@ function previewDeadline(){$('discount').disabled=!$('allowLate').checked;$('dea
 function updateDeadline(){$('deadlineLabel').textContent=deadline(policy);}
 function openSettings(){fillSettings();$('settings').showModal();}
 
-const states={pending:'Ожидание',searching:'Ищем',checking:'Проверяем',complete:'Завершено',partial:'Частично',blocked:'Доступ ограничен',error:'Ошибка',empty:'Нет результатов',ok:'Завершено'};
+const states={pending:'Ожидание',searching:'Ищем',checking:'Проверяем',complete:'Завершено',partial:'Поиск завершён',blocked:'Доступ ограничен',error:'Ошибка',empty:'Нет результатов',ok:'Завершено'};
 function msg(text){$('searchError').textContent=text||'';$('searchError').hidden=!text}
 async function api(path,method='GET',body){
  const r=await fetch(path,{method,credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json','X-MarketRadar-Guest':'1'},...(body?{body:JSON.stringify(body)}:{})});
@@ -109,17 +109,17 @@ function render(){
  renderProgress();
  $('interpretedQuery').hidden=!job.search_query||job.search_query===job.query;
  $('interpretedQuery').textContent=job.search_query&&job.search_query!==job.query?'Ищем: '+job.search_query:'';
- $('resultsHeading').textContent=job.query;$('jobState').textContent=job.state==='running'?'Поиск выполняется':job.state==='finished'?(Object.values(job.markets||{}).some(m=>m.coverage_complete!==true)?'Выдача проверена частично':'Поиск завершён'):job.state==='cancelled'?'Поиск остановлен':job.error||'Поиск завершён с ошибкой';
+ $('resultsHeading').textContent=job.query;$('jobState').textContent=job.state==='running'?'Поиск выполняется':job.state==='finished'?'Поиск завершён':job.state==='cancelled'?'Поиск остановлен':job.error||'Поиск завершён с ошибкой';
  const all=offersOf(job).sort((a,b)=>a.price-b.price);const status=job.markets||{};
  const summary=chooseOffers(all,activePolicy,false);
  const incomplete=activeShops.filter(id=>status[id]?.coverage_complete!==true);
  $('coverageNotice').hidden=running||!incomplete.length;
- $('coverageNotice').textContent='Не удалось полностью проверить: '+incomplete.map(id=>markets.find(x=>x[0]===id)?.[1]||id).join(', ')+'. Минимальная цена по всем магазинам не установлена.';
- $('retryResults').hidden=running||!missingShops().length;
+ $('coverageNotice').textContent=summary.best?'Показаны лучшие найденные предложения. Возможны более низкие цены.':'Полнота поиска не подтверждена; подходящие предложения могут существовать.';
+ $('retryResults').hidden=running||!missingShops().length;$('retryResults').textContent='Повторить поиск там, где нет предложений';
  $('bestSummary').hidden=false;$('bestSummary').innerHTML='<span class="muted">Лучшая найденная цена · '+esc(deadline(activePolicy,new Date(scanDate)))+'</span><strong>'+ (summary.best?rub(summary.best.price):'Пока не найдено')+'</strong>'+(summary.best?'<span class="muted">'+esc(markets.find(x=>x[0]===shop(summary.best))?.[1]||'')+' · '+esc(deliveryText(summary.best))+' · '+(summary.best.verified_detail?'Цена подтверждена':'Цена из выдачи, требует проверки')+'</span>':'');
  $('marketStatuses').innerHTML=markets.filter(([id])=>activeShops.includes(id)||id in status).map(([id,name])=>{
  const group=summary.visible.filter(o=>shop(o)===id&&days(o)<=activePolicy.maxDays),best=group[0],m=status[id]||{};
- return '<article class="market-card"><div class="market-top"><strong>'+name+'</strong><span class="muted">'+esc(marketStage(m,running))+'</span></div>'+(best?'<div class="market-product">'+(img(best,'')||'<div class="product-image blank">Фото</div>')+'<h3>'+esc(best.title)+'</h3></div><div class="market-price">'+rub(best.price)+'</div><div class="market-detail">'+esc(deliveryText(best))+'</div><div class="market-detail">'+(best.verified_detail?'Подтверждено':'Цена из выдачи')+(best.condition?' · '+esc(best.condition):'')+'</div><a href="'+esc(link(best.url))+'" target="_blank" rel="noopener noreferrer">В магазин ↗</a>':'<div class="market-price">—</div><div class="market-detail">'+esc(emptyMarket(m,running))+'</div>')+'</article>';
+ return '<article class="market-card"><div class="market-top"><strong>'+name+'</strong><span class="muted">'+esc(best&&!running?'Найдено':marketStage(m,running))+'</span></div>'+(best?'<div class="market-product">'+(img(best,'')||'<div class="product-image blank">Фото</div>')+'<h3>'+esc(best.title)+'</h3></div><div class="market-price">'+rub(best.price)+'</div><div class="market-detail">'+esc(deliveryText(best))+'</div><div class="market-detail">'+(best.verified_detail?'Подтверждено':'Цена из выдачи')+(best.condition?' · '+esc(best.condition):'')+'</div><a href="'+esc(link(best.url))+'" target="_blank" rel="noopener noreferrer">В магазин ↗</a>':'<div class="market-price">—</div><div class="market-detail">'+esc(emptyMarket(m,running))+'</div>')+'</article>';
  }).join('');
  const filtered=all.filter(o=>($('marketFilter').value==='all'||shop(o)===$('marketFilter').value)&&(!$('verifiedFilter').checked||o.verified_detail));
  const selected=chooseOffers(filtered,activePolicy,expanded,$('sortFilter').value==='delivery'),compact=chooseOffers(filtered,activePolicy,false),full=chooseOffers(filtered,activePolicy,true);
@@ -131,10 +131,11 @@ function render(){
  const extra=full.visible.filter(o=>days(o)<=activePolicy.maxDays&&!shownKeys.has(displayKey(o))).length;$('moreOffers').hidden=extra<=0;$('moreOffers').textContent=expanded?'Скрыть дополнительные предложения':'Показать выгодные варианты · '+extra;
  renderShops();
 }
-function missingShops(){return activeShops.filter(id=>!offersOf(job||{}).some(o=>shop(o)===id&&days(o)<=activePolicy.maxDays&&o.verified_detail))}
+function missingShops(){return shopsWithoutOffers(activeShops,offersOf(job||{}),activePolicy)}
+function shopsWithoutOffers(ids,offers,p){return ids.filter(id=>!offers.some(o=>shop(o)===id&&days(o)<=p.maxDays))}
 function renderShops(){const status=job?.markets||{};const homes={ozon:'https://www.ozon.ru/',wb:'https://www.wildberries.ru/',ym:'https://market.yandex.ru/'};
  $('shopDetails').innerHTML=markets.map(([id,name])=>'<article class="historyrow"><div><strong>'+name+'</strong><p class="muted">'+esc(states[status[id]?.state]||'Поиск не запускался')+' · '+esc(status[id]?.message||'Публичный поиск')+'</p></div><a href="'+homes[id]+'" target="_blank" rel="noopener noreferrer">Открыть</a></article>').join('');
- $('retryMissing').hidden=!job||running||!missingShops().length;
+ $('retryMissing').hidden=!job||running||!missingShops().length;$('retryMissing').textContent='Повторить поиск там, где нет предложений';
 }
 $('moreOffers').onclick=()=>{expanded=!expanded;render()};
 $('retryMissing').onclick=$('retryResults').onclick=()=>{if(!running&&missingShops().length)startSearch(missingShops())};
