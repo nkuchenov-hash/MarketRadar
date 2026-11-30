@@ -1,0 +1,75 @@
+name: Live streamed marketplace cards
+on:
+  push:
+    branches: ['diagnostics/stream-live-20261130']
+    paths: ['.github/workflows/stream-live.yml']
+permissions:
+  contents: read
+jobs:
+  browser:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: pip install playwright==1.56.0
+      - run: python -m playwright install --with-deps chromium
+      - name: Observe actual website results during a single all-market search
+        run: |
+          python -u - <<'PY'
+          import asyncio,time,json
+          from playwright.async_api import async_playwright
+          async def main():
+              async with async_playwright() as pw:
+                  browser=await pw.chromium.launch()
+                  page=await browser.new_page()
+                  t=None
+                  job=None
+                  async def response(r):
+                      nonlocal job
+                      if t is None or "/api/mobile/browser/" not in r.url:return
+                      if r.url.endswith("/start"):
+                          data=await r.json()
+                          job=data.get("id")
+                          print(json.dumps({"stage":"start","seconds":round(time.monotonic()-t,3),"http":r.status,"detail":data.get("detail")}))
+                      elif r.url.endswith("/events"):
+                          print(json.dumps({"stage":"stream_headers","seconds":round(time.monotonic()-t,3),"http":r.status,"content_type":r.headers.get("content-type")}))
+                  page.on("response",response)
+                  seen={}
+                  last={}
+                  try:
+                      await page.goto("https://45-147-178-109.sslip.io/?v=stream-live-test",wait_until="domcontentloaded")
+                      await page.locator("#query").fill("Яндекс Лампочка 1300")
+                      t=time.monotonic()
+                      await page.locator("#searchButton").click()
+                      while time.monotonic()-t<150:
+                          data=await page.evaluate("""() => {
+                            const row=JSON.parse(localStorage.getItem('mr_local_history_v22')||'[]')[0];
+                            return {cards:Array.from(document.querySelectorAll('.market-card')).filter(c=>c.querySelector('a')).map(c=>({name:c.querySelector('.market-top strong').textContent,price:c.querySelector('.market-price').textContent,text:c.innerText})),result:row?.result||{}};
+                          }""")
+                          elapsed=round(time.monotonic()-t,3)
+                          result=data["result"]
+                          for card in data["cards"]:
+                              name=card["name"]
+                              if name not in seen:
+                                  seen[name]=elapsed
+                                  print(json.dumps({"stage":"card_visible","seconds":elapsed,**card,"job_state":result.get("state")},ensure_ascii=False))
+                          for k,m in result.get("markets",{}).items():
+                              a=m.get("audit",{})
+                              v={"state":m.get("state"),"transport":a.get("transport"),"first_offer_seconds":m.get("first_offer_seconds"),"sidecar_response_seconds":m.get("sidecar_response_seconds"),"best":m.get("best_found")}
+                              if v!=last.get(k):
+                                  last[k]=v
+                                  print(json.dumps({"stage":"market","shop":k,"seconds":elapsed,**v},ensure_ascii=False))
+                          if job and result.get("id")==job and result.get("state")!="running":break
+                          if not job and elapsed>12:break
+                          await asyncio.sleep(.25)
+                      print(json.dumps({"stage":"summary","cards":seen,"markets":last,"timings":result.get("timings"),"job_state":result.get("state")},ensure_ascii=False))
+                      assert last.get("ozon",{}).get("transport")=="ndjson","Ozon worker stream not confirmed"
+                      assert len(seen)==3,"Not all marketplaces returned visible eligible cards"
+                  finally:
+                      if job:
+                          try:
+                              await page.evaluate("""async id => {await fetch('/api/mobile/browser/jobs/'+encodeURIComponent(id),{method:'DELETE',headers:{'X-MarketRadar-Guest':'1'}})}""",job)
+                          except Exception:pass
+                      await browser.close()
+          asyncio.run(main())
+          PY
