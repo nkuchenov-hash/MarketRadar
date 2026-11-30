@@ -509,3 +509,61 @@ def test_public_catalog_never_launches_browser(monkeypatch):
     assert [o["url"] for o in job["offers"]]==[good["url"]]
     assert not job["offers"][0]["verified_detail"]
     assert state["audit"]["source"]=="public_catalog"
+
+
+def test_shared_price_frontier_requires_verified_timely_evidence():
+    from server.mobile_cloud import shared_verified_frontier
+    rows=[
+        {"market_id":"ozon","price":1000,"delivery_days":2,"verified_detail":True,"delivery_fee":50},
+        {"market_id":"ozon","price":500,"delivery_days":7,"verified_detail":True},
+        {"market_id":"wb","price":700,"delivery_days":1,"verified_detail":False},
+        {"market_id":"wb","price":800,"delivery_days":1,"verified_detail":True},
+        {"market_id":"ym","price":100,"delivery_days":1,"verified_detail":True},
+    ]
+    job={"offers":[],"_shared_offers":rows}
+    assert shared_verified_frontier(job,"ym",3)==(1050,"ozon")
+    rows.append({"market_id":"wb","price":900,"delivery_days":1,"verified_detail":True,"delivery_verified":True})
+    assert shared_verified_frontier(job,"ym",3)==(900,"wb")
+    assert shared_verified_frontier(job,"ym",0) is None
+    assert shared_verified_frontier(job,"ozon",3) is None
+
+
+def test_dynamic_cross_shop_pruning_preserves_local_and_late_offers(monkeypatch):
+    from server import mobile_cloud,semantic_identity
+    monkeypatch.setattr(semantic_identity,"enabled",lambda shop:False)
+    for shop in ("wb","ym"):
+        prefix="https://www.wildberries.ru/catalog/" if shop=="wb" else "https://market.yandex.ru/card/example/"
+        def make(n,price,label):
+            return {"url":prefix+str(n)+("/detail.aspx" if shop=="wb" else ""),
+                    "title":Q,"price":price,"delivery_hint":label,"source":"dom"}
+        # All local listings are more expensive than Ozon; keep the local best.
+        first=make(12345678,1200,"завтра")
+        near=make(12345679,1230,"завтра")
+        expensive=[make(12345680+n,2000+n*100,"завтра") for n in range(6)]
+        unknown=make(12345690,800,"")
+        late=make(12345691,600,"через 9 дней")
+        checked=[]
+        shared=[]
+        class Engine:
+            async def start(self):pass
+            async def close(self):pass
+            async def snapshot(self,url):
+                if "search" in url:
+                    return {"state":"ok","links":[*expensive,near,first,unknown,late],"audit":{}}
+                checked.append(url)
+                # Ozon completes while the first WB/Market detail batch runs.
+                if not shared:
+                    shared.append({"market_id":"ozon","price":1000,"delivery_days":2,"verified_detail":True})
+                return {"state":"blocked"}
+        monkeypatch.setattr(mobile_cloud,"CloudBrowser",Engine)
+        job={"query":Q,"offers":[],"_shared_offers":shared,"state":"running","errors":[],
+             "markets":{shop:{"checked":0}},"policy":{"search_mode":"auto","max_days":3}}
+        asyncio.run(mobile_cloud.run_deep_market(job,shop))
+        assert set(checked)=={first["url"],near["url"],unknown["url"]}
+        found={o["url"]:o for o in job["offers"]}
+        assert found[first["url"]]["price"]==1200
+        assert found[late["url"]]["price"]==600
+        assert found[late["url"]]["delivery_days"]==9
+        assert job["markets"][shop]["audit"]["shared_price_frontier"]["pruned_details"]==6
+        assert job["markets"][shop]["audit"]["shared_price_frontier"]["source"]=="ozon"
+        assert not job["markets"][shop]["coverage_complete"]
