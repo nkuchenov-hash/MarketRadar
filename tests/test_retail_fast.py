@@ -707,3 +707,44 @@ def test_job_timings_distinguish_intent_and_independent_market_completion(monkey
             if not task.done():await task
             mobile_cloud.JOBS.pop(jid,None)
     asyncio.run(check())
+
+
+def test_ozon_progressive_offer_visible_before_final_event(monkeypatch):
+    import json,httpx
+    async def check():
+        release=asyncio.Event()
+        seen=asyncio.Event()
+        o={"name":Q,"url":"https://www.ozon.ru/product/123456789/","price":1116,"regular":1200,
+           "delivery":{"days":3,"fee":0,"date":"через 3 дня"}}
+        class Body(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield (json.dumps({"event":"offer","offer":o})+"\n").encode()
+                seen.set()
+                await release.wait()
+                yield (json.dumps({"event":"done","result":{"offers":[o],"audit":{"candidates":2,"checked":1}}})+"\n").encode()
+        def handler(req):
+            if req.url.path=="/health":return httpx.Response(200,json={"streaming":True})
+            assert req.headers["accept"]=="application/x-ndjson"
+            return httpx.Response(200,headers={"content-type":"application/x-ndjson"},stream=Body())
+        original=httpx.AsyncClient
+        monkeypatch.setattr(httpx,"AsyncClient",lambda **kw:original(transport=httpx.MockTransport(handler),**kw))
+        monkeypatch.setenv("MARKETRADAR_OZON_MCP_URL","http://worker")
+        async def legacy(*args):raise AssertionError("duplicate legacy search")
+        job={"query":Q,"state":"running","offers":[],"errors":[],"policy":{"max_days":3}}
+        state={}
+        task=asyncio.create_task(r.run_ozon_progressive(job,state,lambda q,t:q==t,legacy))
+        try:
+            await asyncio.wait_for(seen.wait(),2)
+            assert job["offers"][0]["price"]==1116
+            assert job["offers"][0]["verified_detail"]
+            assert state["state"]=="searching"
+            assert not task.done()
+            release.set()
+            await task
+            assert len(job["offers"])==1
+            assert state["state"]=="partial"
+            assert state["checked"]==1
+        finally:
+            release.set()
+            await asyncio.gather(task,return_exceptions=True)
+    asyncio.run(check())
