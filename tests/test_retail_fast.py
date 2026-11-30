@@ -794,3 +794,53 @@ def test_selection_does_not_prune_other_brands(monkeypatch):
     observer=m.retail_listing_observer(job,"wb",state,{})
     for _ in range(10):assert not observer([cheap,costly],True)
     assert {(x["brand"],x["price"]) for x in job["offers"]}=={("Redmond",2200),("Polaris",7000)}
+
+
+def test_parallel_tab_jobs_queue_only_ozon(monkeypatch):
+    from server import mobile_cloud as m
+    async def check():
+        monkeypatch.setattr(m,"JOB_LIMIT",asyncio.Semaphore(2))
+        monkeypatch.setattr(m,"OZON_LIMIT",asyncio.Semaphore(1))
+        monkeypatch.setenv("MARKETRADAR_OZON_MCP_URL","http://worker")
+        release=asyncio.Event()
+        entered=asyncio.Event()
+        second_wb=asyncio.Event()
+        ozon_order=[]
+        async def interpret(query):return query,"fixture"
+        async def market(job,shop):
+            query=job["query"]
+            if shop=="ozon":
+                ozon_order.append(query)
+                if query=="First fixture":
+                    entered.set()
+                    await release.wait()
+            job["offers"].append({"market_id":shop,"title":query,"price":1000})
+            job["markets"][shop]["state"]="partial"
+            if shop=="wb" and query=="Second fixture":second_wb.set()
+        monkeypatch.setattr(m,"interpret_query",interpret)
+        monkeypatch.setattr(m,"run_market",market)
+        a=m.start_job("First fixture",["ozon","wb"])["id"]
+        ta=m.TASKS[a]
+        b=None
+        try:
+            await asyncio.wait_for(entered.wait(),2)
+            b=m.start_job("Second fixture",["ozon","wb"])["id"]
+            tb=m.TASKS[b]
+            await asyncio.wait_for(second_wb.wait(),2)
+            assert m.job_status(b)["markets"]["ozon"]["state"]=="pending"
+            assert ozon_order==["First fixture"]
+            assert all(x["title"]=="Second fixture" for x in m.job_status(b)["offers"])
+            release.set()
+            await asyncio.wait_for(asyncio.gather(ta,tb),2)
+            assert ozon_order==["First fixture","Second fixture"]
+            assert m.job_status(a)["state"]==m.job_status(b)["state"]=="finished"
+            assert all(x["title"]=="First fixture" for x in m.job_status(a)["offers"])
+            assert all(x["title"]=="Second fixture" for x in m.job_status(b)["offers"])
+        finally:
+            release.set()
+            for jid in (a,b):
+                if jid is None:continue
+                task=m.TASKS.get(jid)
+                if task:await asyncio.gather(task,return_exceptions=True)
+                m.JOBS.pop(jid,None)
+    asyncio.run(check())
