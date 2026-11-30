@@ -1127,3 +1127,22 @@ def test_suspicious_late_unqualified_tile_is_checked_against_real_price(monkeypa
     assert len(checked)==2
     assert sorted(o["price"] for o in job["offers"])==[10470,12884]
     assert all(o["verified_detail"] for o in job["offers"])
+
+def test_listing_observer_caches_identity_until_card_changes(monkeypatch):
+    from server import mobile_cloud as m
+    title="Чайник Polaris PWK 1725CGLD Wi-Fi с Алисой"
+    card=row(1117208352,4039,"завтра",title)
+    calls=[]
+    original=m.strong_retail_listing_identity
+    def check(q,c):
+        calls.append(c["price"])
+        return original(q,c)
+    monkeypatch.setattr(m,"strong_retail_listing_identity",check)
+    job={"state":"running","query":"Чайник Wifi Алиса","comparison_kind":"selection","offers":[],"policy":{"max_days":3}}
+    observe=m.retail_listing_observer(job,"wb",{}, {})
+    observe([card],False)
+    for _ in range(10):observe([card],False)
+    assert calls==[4039]
+    observe([{**card,"price":3992}],False)
+    assert calls==[4039,3992]
+    assert job["offers"][0]["price"]==3992

@@ -9,6 +9,7 @@ import asyncio
 import os
 import re
 import shutil
+import time
 from urllib.parse import urljoin, urlparse, parse_qsl, urlencode, urlunparse
 from .core import host_allowed, market_of, is_product_link, canonical, BLOCK_WORDS
 
@@ -175,8 +176,35 @@ def network_products(payload, origin: str, max_nodes=60000, market: str | None =
 
 # Independent of site CSS frameworks. Each product link is always preserved,
 # even when price and title cannot be associated with its tile.
-_DOM_SNAPSHOT = r"""() => {
+_DOM_SNAPSHOT = r"""(incremental = false) => {
     const products = [];
+    // Only search scans keep a per-document cache; detail pages and fixture
+    // calls always read the complete document. Mutation tracking is local
+    // to this page and resets on navigation.
+    let cache=null;
+    if(incremental){
+        const id=Symbol.for('marketradar.listing.delta.v1');
+        if(!window[id]){
+            const state={records:new WeakMap(),dirty:new WeakSet(),generation:0};
+            const invalidate=changes=>{
+                for(const mutation of changes){
+                    let node=mutation.target.nodeType===1?mutation.target:mutation.target.parentElement;
+                    for(;node;node=node.parentElement)state.dirty.add(node);
+                }
+            };
+            state.observer=new MutationObserver(invalidate);
+            state.observer.observe(document.documentElement,{
+                subtree:true,childList:true,characterData:true,attributes:true,
+                attributeFilter:['href','title','aria-label','alt','src','srcset','data-src','data-srcset','data-original','data-lazy-src','class','style','hidden','data-nm-id','data-testid']
+            });
+            state.invalidate=invalidate;
+            window[id]=state;
+        }
+        cache=window[id];
+        cache.invalidate(cache.observer.takeRecords());
+        cache.generation++;
+    }
+    let unchangedAnchors=0;
     const path = /\/(?:product\/|product--|card\/|offer\/|catalog\/\d+\/detail)/i;
     const price = /(\d{1,3}(?:[\s\u00a0\u202f]\d{3})+|\d{3,6})\s*(?:₽|руб)/gi;
     // Index product cardinality bottom-up once, instead of repeatedly
@@ -205,6 +233,16 @@ _DOM_SNAPSHOT = r"""() => {
         return textCache.get(node);
     };
     for (const a of productLinks) {
+        const previous=cache?.records.get(a);
+        // Keep rechecking incomplete tiles periodically: lazy loaded images,
+        // dates and prices may become available without changing their URL.
+        if(previous && previous.key===keys.get(a) && previous.root.contains(a)
+                && uniqueProducts(previous.root)<=1
+                && !cache.dirty.has(a) && !cache.dirty.has(previous.root)
+                && cache.generation-previous.generation<(previous.complete?16:3)){
+            unchangedAnchors++;
+            continue;
+        }
         let tile = a.closest('[data-testid*="product"],[data-nm-id],article,li,.product-card');
         if(tile && uniqueProducts(tile)>1)tile=null;
         if (!tile) {
@@ -240,12 +278,18 @@ _DOM_SNAPSHOT = r"""() => {
         // Photo, title and CTA anchors often refer to the same tile. Keep
         // different tiles independent because seller/price/delivery can differ.
         const recordRoot=tile||a;
+        const cacheRoot=tile||a.parentElement||a;
+        const remember=record=>{
+            if(cache)cache.records.set(a,{key:keys.get(a),root:cacheRoot,
+                generation:cache.generation,complete:!!(record.price&&record.delivery_hint&&record.image_url)});
+        };
         let records=tileRecords.get(recordRoot);
         if(!records){records=new Map();tileRecords.set(recordRoot,records);}
         const key=keys.get(a);
         const prior=records.get(key);
         if(prior&&prior.context===context){
             if(properTitle(title)&&(!properTitle(prior.title)||title.length>prior.title.length))prior.title=title;
+            remember(prior);
             continue;
         }
         price.lastIndex = 0;
@@ -338,6 +382,7 @@ _DOM_SNAPSHOT = r"""() => {
             delivery_hint:date?date[0]:'',
             source:'dom'};
         records.set(key,record);
+        remember(record);
         products.push(record);
     }
     const body = (document.body?.innerText || '').slice(0,120000);
@@ -448,10 +493,11 @@ _DOM_SNAPSHOT = r"""() => {
         }
         if(dates.size===1)detailDelivery=[...dates][0];
     }
+    if(cache)cache.dirty=new WeakSet();
     return {title:document.title || '', heading:h1, primary_price:primaryPrice,
         primary_image:primaryImg,body,detail_price_source:detailPriceSource,
         detail_text:detailText,detail_delivery:detailDelivery,purchase_evidence:purchaseEvidence,
-        products, product_anchor_count:productLinks.length, visible_prices:[...new Set(prices)].sort((a,b)=>a-b).slice(0,100),
+        products, product_anchor_count:productLinks.length, unchanged_anchors:unchangedAnchors, visible_prices:[...new Set(prices)].sort((a,b)=>a-b).slice(0,100),
         scroll_y:scroll.scrollTop, scroll_height:scroll.scrollHeight,
         viewport:window.innerHeight, controls};
 }"""
@@ -544,9 +590,26 @@ def merge_browser_and_public_evidence(fallback: dict, browser_records: dict) -> 
     return fallback
 
 
+def browser_parallelism():
+    configured=max(1,min(int(os.getenv("CLOUD_BROWSER_PARALLEL","2")),3))
+    override=os.getenv("CLOUD_RETAIL_BROWSER_PARALLEL")
+    if override is not None:return max(1,min(int(override),3))
+    # The managed VPS originally allowed just one browser for all three
+    # stores. With the Ozon worker out-of-process and a 3 GiB backend budget,
+    # allocate two retail slots, still serializing each persistent profile.
+    if configured==1 and os.getenv("MARKETRADAR_OZON_MCP_URL","").strip():
+        for path in ("/sys/fs/cgroup/memory.max","/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+            try:
+                with open(path) as f:limit=int(f.read().strip())
+                if limit>=3*1024**3:return 2
+                break
+            except (OSError,ValueError):continue
+    return configured
+
+
 class CloudBrowser:
     """Limited parallel Chromium workers, full listing scans and evidence ledger."""
-    _slots = asyncio.Semaphore(max(1, min(int(os.getenv("CLOUD_BROWSER_PARALLEL","2")), 3)))
+    _slots = asyncio.Semaphore(browser_parallelism())
     # Persistent Chromium refuses to launch two processes using one profile.
     # Serialize only searches sharing a storefront profile; other stores remain parallel.
     _profile_locks = {key: asyncio.Lock() for key in ("wb", "ozon", "ym", "diagnostic")}
@@ -555,6 +618,8 @@ class CloudBrowser:
         self.playwright = self.browser = self.context = None
         self.acquired = False
         self.profile_lock = None
+        self.profile_wait_seconds=0
+        self.slot_wait_seconds=0
         self.display_process = None
         self.market = market
         self.headful = os.getenv("CLOUD_BROWSER_HEADFUL", "false").lower() in ("true","1","yes")
@@ -600,10 +665,14 @@ class CloudBrowser:
                 profile = {"Wildberries": "wb", "Ozon": "ozon",
                            "Яндекс Маркет": "ym"}.get(self.market, "diagnostic")
                 lock = self._profile_locks[profile]
+                started=time.monotonic()
                 await lock.acquire()
+                self.profile_wait_seconds=round(time.monotonic()-started,3)
                 self.profile_lock = lock
             # Waiting for the same shop's profile must not occupy another shop's slot.
+            started=time.monotonic()
             await self._slots.acquire()
+            self.slot_wait_seconds=round(time.monotonic()-started,3)
             self.acquired = True
             from playwright.async_api import async_playwright
             self.playwright = await async_playwright().start()
@@ -735,6 +804,9 @@ class CloudBrowser:
         ledger = {}
         raw_count = 0
         raw_dom_anchors=0
+        unchanged_dom_anchors=0
+        snapshot_seconds=0
+        observer_seconds=0
         unchanged_observations=0
         observation_signatures={}
         network_count = 0
@@ -928,7 +1000,9 @@ class CloudBrowser:
             at_end_unchanged=0
             while True:
                 try:
-                    snapshot = await page.evaluate(_DOM_SNAPSHOT)
+                    started=time.monotonic()
+                    snapshot = await page.evaluate(_DOM_SNAPSHOT,search)
+                    snapshot_seconds+=time.monotonic()-started
                 except Exception as e:
                     diagnostic = type(e).__name__
                     break
@@ -939,6 +1013,7 @@ class CloudBrowser:
                     page_text = snapshot.get("body","")
                 visual_prices.update(snapshot.get("visible_prices", []))
                 raw_dom_anchors+=snapshot.get("product_anchor_count",len(snapshot.get("products",[])))
+                unchanged_dom_anchors+=snapshot.get("unchanged_anchors",0)
                 for product in snapshot.get("products", []):
                     preserve(product)
                 # Optional consumer of the live listing ledger. The caller
@@ -946,7 +1021,10 @@ class CloudBrowser:
                 # deep search and Ozon do not install this callback.
                 observer=getattr(self,"listing_observer",None)
                 if search and observer and not blocked_http and not any(w in page_text.lower() for w in BLOCK_WORDS):
-                    if observer(list(ledger.values()),bool(navigation.get("sort_ui_selected"))):
+                    started=time.monotonic()
+                    stop=observer(list(ledger.values()),bool(navigation.get("sort_ui_selected")))
+                    observer_seconds+=time.monotonic()-started
+                    if stop:
                         diagnostic="Остановлено по общему ценовому ориентиру; охват неполный"
                         break
                 # Dynamic banners, countdowns and ads can change body text
@@ -1059,6 +1137,20 @@ class CloudBrowser:
                     scrollTarget.scrollBy(0,Math.max(700,window.innerHeight*0.85));
                     }""")
                     await page.wait_for_timeout(250)
+            # Reconcile the entire currently loaded document once on normal
+            # completion. Delta caching is an optimization, not a coverage rule.
+            if search and not blocked_http and not any(w in page_text.lower() for w in BLOCK_WORDS):
+                try:
+                    started=time.monotonic()
+                    final_snapshot=await page.evaluate(_DOM_SNAPSHOT,False)
+                    snapshot_seconds+=time.monotonic()-started
+                    for product in final_snapshot.get("products",[]):preserve(product)
+                    if getattr(self,"listing_observer",None):
+                        started=time.monotonic()
+                        self.listing_observer(list(ledger.values()),bool(navigation.get("sort_ui_selected")))
+                        observer_seconds+=time.monotonic()-started
+                except Exception:
+                    complete=False
             if network_tasks:
                 _, pending = await asyncio.wait(network_tasks, timeout=4)
                 network_pending[0] = len(pending)
@@ -1112,6 +1204,12 @@ class CloudBrowser:
                 "audit": {
                     "raw_seen": raw_count, "unique_products": len(ledger),
                     "raw_dom_anchors":raw_dom_anchors,
+                    "unchanged_dom_anchors":unchanged_dom_anchors,
+                    "snapshot_seconds":round(snapshot_seconds,3),
+                    "listing_observer_seconds":round(observer_seconds,3),
+                    "browser_slot_wait_seconds":self.slot_wait_seconds,
+                    "browser_profile_wait_seconds":self.profile_wait_seconds,
+                    "browser_parallelism":browser_parallelism(),
                     "unchanged_observations_skipped":unchanged_observations,
                     "network_products": network_count,
                      "network_truncated_responses": network_truncated[0],

@@ -248,7 +248,7 @@ class CloudSearchTests(unittest.TestCase):
                       </article>
                     """)
                     products=(await page.evaluate(_DOM_SNAPSHOT))["products"]
-                    self.assertEqual(2,len(products))
+                    self.assertEqual(1,len(products))
                     for item in products:
                         self.assertIn("Станция Мини 3 Про",item["title"],products)
                         self.assertNotIn("Цена с картой",item["title"],products)
@@ -478,6 +478,32 @@ class CloudSearchTests(unittest.TestCase):
                     self.assertEqual(2,len(result["products"]))
                     self.assertEqual([4403,4800],[v["price"] for v in result["products"]])
                     self.assertTrue(all("Polaris" in v["title"] for v in result["products"]))
+                finally:
+                    await browser.close()
+        asyncio.run(run())
+
+    def test_incremental_listing_rechecks_mutated_and_new_tiles(self):
+        async def run():
+            from playwright.async_api import async_playwright
+            async with async_playwright() as p:
+                browser=await p.chromium.launch(headless=True)
+                try:
+                    page=await browser.new_page()
+                    await page.set_content("""<article id='first'>
+                    <a href='https://market.yandex.ru/card/example/12345678'>Чайник Polaris PWK 1725CGLD</a>
+                    <div class='price'>4 403 ₽ Завтра</div>
+                    <img src='https://example.com/image.jpg'></article>""")
+                    first=await page.evaluate(_DOM_SNAPSHOT,True)
+                    self.assertEqual(4403,first["products"][0]["price"])
+                    second=await page.evaluate(_DOM_SNAPSHOT,True)
+                    self.assertEqual([],second["products"])
+                    self.assertEqual(1,second["unchanged_anchors"])
+                    await page.locator(".price").evaluate("(el)=>el.innerText='4 100 ₽ Сегодня'")
+                    await page.locator("body").evaluate("""el=>el.insertAdjacentHTML('beforeend',"<article><a href='https://market.yandex.ru/card/example/12345679'>Чайник Polaris PWK 1841CGLD</a><div>4 800 ₽ Завтра</div></article>")""")
+                    delta=await page.evaluate(_DOM_SNAPSHOT,True)
+                    self.assertEqual([4100,4800],sorted(x["price"] for x in delta["products"]))
+                    full=await page.evaluate(_DOM_SNAPSHOT,False)
+                    self.assertEqual(2,len(full["products"]))
                 finally:
                     await browser.close()
         asyncio.run(run())

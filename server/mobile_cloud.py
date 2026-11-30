@@ -935,11 +935,24 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True):
     seen=set()
     quiet=0
     reference_started=None
+    identity_cache={}
     def observe(cards,sorted_confirmed):
         nonlocal quiet,reference_started
         if job["state"]!="running":return True
-        rows=candidates(cards,job["query"],market,retail_exact_product,card_matches=retail_card_match)
-        rows=[c for c in rows if strong_retail_listing_identity(job["query"],c)]
+        # The browser ledger repeats earlier cards at every scroll. Re-run
+        # identity/physical-spec checks only when relevant evidence changes.
+        rows=[]
+        for c in cards:
+            u=c.get("url","")
+            sig=tuple(c.get(k) for k in ("title","context","price","delivery_hint","source","brand","model","price_condition"))
+            prior=identity_cache.get(u)
+            if prior is None or prior[0]!=sig:
+                accepted=bool(candidates([c],job["query"],market,retail_exact_product,card_matches=retail_card_match)
+                              and strong_retail_listing_identity(job["query"],c))
+                prior=(sig,accepted)
+                identity_cache[u]=prior
+            if prior[1]:rows.append(c)
+        rows.sort(key=lambda c:c["price"])
         timely=publishable(rows,max_days,False)
         late=[c for c in rows if (d:=days(c.get("delivery_hint"))) is not None and d>max_days]
         if selection_search(job):
