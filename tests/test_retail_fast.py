@@ -680,7 +680,7 @@ def test_job_timings_distinguish_intent_and_independent_market_completion(monkey
         async def run(job,shop):
             if shop=="wb":await slow.wait()
             else:
-                job["offers"].append({"market_id":"ozon","price":1000})
+                job["offers"].append({"market_id":"ozon","price":1000,"title":"Fixture model","delivery_days":1})
             job["markets"][shop]["state"]="partial"
         monkeypatch.setattr(mobile_cloud,"interpret_query",interpret)
         monkeypatch.setattr(mobile_cloud,"run_market",run)
@@ -774,7 +774,7 @@ def test_product_category_required_before_global_price_cutoff():
         assert not m.retail_exact_product(query,bad),query
 
 
-def test_selection_does_not_prune_other_brands(monkeypatch):
+def test_selection_prunes_expensive_other_brands(monkeypatch):
     from server import mobile_cloud as m
     assert m.comparison_kind("Чайник с Wifi Алиса")=="selection"
     assert m.comparison_kind("Чайник 1.7 л")=="selection"
@@ -793,7 +793,7 @@ def test_selection_does_not_prune_other_brands(monkeypatch):
     state={}
     observer=m.retail_listing_observer(job,"wb",state,{})
     for _ in range(10):assert not observer([cheap,costly],True)
-    assert {(x["brand"],x["price"]) for x in job["offers"]}=={("Redmond",2200),("Polaris",7000)}
+    assert {(x["brand"],x["price"]) for x in job["offers"]}=={("Redmond",2200)}
 
 
 def test_parallel_tab_jobs_queue_only_ozon(monkeypatch):
@@ -844,3 +844,17 @@ def test_parallel_tab_jobs_queue_only_ozon(monkeypatch):
                 if task:await asyncio.gather(task,return_exceptions=True)
                 m.JOBS.pop(jid,None)
     asyncio.run(check())
+
+def test_selection_cross_shop_model_comparison():
+    from server import mobile_cloud as m
+    title="Чайник Polaris PWK 1725 CGLD Wi-Fi с Алисой"
+    job={"query":"Чайник wifi Алиса","comparison_kind":"selection","shops":["ozon","wb","ym"],
+         "offers":[{"market_id":"ym","title":title,"brand":"Polaris","price":4403,"delivery_days":1}],
+         "policy":{"max_days":3}}
+    assert m.comparison_kind("Polaris PWK 1725CGLD")=="model"
+    assert m.selection_model_code(title)=="PWK 1725CGLD"
+    assert m.selection_model_targets(job)==[("ozon","Polaris PWK 1725CGLD","PWK 1725CGLD"),("wb","Polaris PWK 1725CGLD","PWK 1725CGLD")]
+    assert not m.selection_candidate_competitive(job,{"price":14003,"delivery_hint":"завтра"},4403)
+    job["offers"].append({"market_id":"wb","title":"Polaris PWK 1725CGLD","price":3992,"delivery_days":2,"matched_selection_model":"PWK 1725CGLD"})
+    assert m.selection_price_reference(job,3)==3992
+    assert [o["price"] for o in m.selection_visible_offers(job,job["offers"])]==[3992]

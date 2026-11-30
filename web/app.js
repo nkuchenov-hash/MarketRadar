@@ -242,7 +242,8 @@ function renderSelection(all,status){
  const later=$('selectionLate');if(later)later.onclick=()=>{showLaterSelection=!showLaterSelection;render()};
  $('extraSection').hidden=true;$('moreOffers').hidden=true;
  $('coverageNotice').hidden=running||activeShops.every(id=>status[id]?.coverage_complete===true);
- $('coverageNotice').textContent='Одинаковые коды моделей объединены; товары без надёжного кода показаны отдельно. Комплектации и условия цены могут различаться. Охват выдачи неполный.';
+ const absent=activeShops.filter(id=>!all.some(o=>shop(o)===id&&days(o)<=activePolicy.maxDays));
+ $('coverageNotice').textContent=(absent.length?'Нет предложений в срок: '+absent.map(id=>markets.find(x=>x[0]===id)?.[1]||id).join(', ')+'. ':'')+'Охват выдачи неполный; более низкие цены могут существовать.';
  $('retryResults').hidden=running||!missingShops().length;
  renderShops();
 }

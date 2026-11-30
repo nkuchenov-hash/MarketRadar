@@ -224,6 +224,7 @@ def comparison_kind(query):
         return "selection"
     if re.search(r"(?i)\b(?=[a-z0-9-]*[a-z])(?=[a-z0-9-]*\d)[a-z0-9]{2,8}-[a-z0-9-]{2,}\b",query):
         return "model"
+    if selection_model_code(query):return "model"
     if re.search(r"\b(?:iphone|айфон|galaxy|pixel|станци[яию]\s+мини|sonicare|ryzen|core\s+i[3579])\s*[a-zа-я]*\s*\d+\b",text):
         return "model"
     if re.search(r"\b\d{2,4}\s*(?:pro|про|evo|ultra|ультра|max|макс)\b",text):
@@ -506,13 +507,79 @@ def merge_market_offers(job,shop_id):
         if prior is None or score(o)>score(prior):unique[key]=o
     job["offers"][:]=[o for o in job["offers"] if o.get("market_id")!=shop_id]+list(unique.values())
 
+def selection_model_code(title):
+    codes=set()
+    for prefix,num,suffix in re.findall(r"(?<![A-Z0-9])([A-Z]{2,7})[ -]*(\d{3,5})[ -]*([A-Z]{2,8})(?![A-Z0-9])",str(title or "").upper()):
+        if prefix in {"WIFI","USB","TYPE","LED","RGB","SSD","HDD","SMART","HOME","ZIGBEE"} or suffix in {"ML","MAH","WIFI","USB","GB","TB","LM","HZ","KW","MM","CM","PRO","MAX","HOME","LED","RGB"}:continue
+        codes.add(prefix+" "+num+suffix)
+    return next(iter(codes)) if len(codes)==1 else ""
+
+
+def selection_model_targets(job):
+    """One bounded follow-up: compare cheapest identified model on missing shops."""
+    policy=job.get("policy",{})
+    max_days=policy.get("max_days",3)
+    reference=selection_price_reference(job,max_days)
+    if not reference:return []
+    candidates=sorted((o for o in job["offers"] if type(o.get("delivery_days")) is int
+                       and 0<=o["delivery_days"]<=max_days and o["price"]<=reference*1.05
+                       and retail_exact_product(job["query"],str(o.get("title","")))),key=lambda o:o["price"])
+    for seed in candidates:
+        code=selection_model_code(seed.get("title"))
+        if not code:continue
+        brand=str(seed.get("brand") or "").strip()
+        if not brand or re.search(r"бренд|verified|unknown",brand,re.I):
+            brand=""
+        query=(brand+" "+code).strip()
+        existing={o["market_id"] for o in job["offers"] if selection_model_code(o.get("title"))==code
+                  and type(o.get("delivery_days")) is int and 0<=o["delivery_days"]<=max_days and o["price"]<=reference*1.05}
+        return [(shop,query,code) for shop in job["shops"] if shop not in existing]
+    return []
+
+
+async def compare_discovered_model(job):
+    targets=selection_model_targets(job)
+    async def lookup(shop,query,code):
+        state=job["markets"][shop]
+        previous=dict(state)
+        branch={**job,"query":query,"comparison_kind":"model","offers":[],"errors":[],
+                "_shared_offers":job["offers"],"markets":{shop:{**state,"checked":0,"audit":{}}}}
+        state.update(state="searching",phase="model_comparison",message="Сравниваем найденную модель: "+query)
+        try:
+            if shop=="ozon":
+                async with OZON_LIMIT:
+                    await asyncio.wait_for(run_market(branch,shop),timeout=100)
+            else:
+                await asyncio.wait_for(run_market(branch,shop),timeout=100)
+        except asyncio.CancelledError:raise
+        except Exception as exc:
+            branch["markets"][shop]["failure_type"]=type(exc).__name__
+        finally:
+            result=branch["markets"][shop]
+            matched=[{**o,"matched_selection_model":code} for o in branch["offers"]
+                     if o.get("market_id")==shop and selection_model_code(o.get("title"))==code
+                     and retail_identity_evidence(query,str(o.get("title","")))!="conflict"
+                     and not _RETAIL_ACCESSORY.search(normalize(str(o.get("title",""))))]
+            job["offers"].extend(matched)
+            merge_market_offers(job,shop)
+            state.update(previous)
+            state["audit"]={**previous.get("audit",{}),"model_comparison":{"query":query,"offers":len(matched),
+                            "state":result.get("state"),"failure_type":result.get("failure_type"),"audit":result.get("audit",{})}}
+            state["checked"]=previous.get("checked",0)+result.get("checked",0)
+            state["coverage_complete"]=False
+            if matched:
+                state["state"]="partial"
+                state["message"]="Дополнительно найдены предложения модели "+code
+    if targets:await asyncio.gather(*(lookup(*target) for target in targets))
+
+
 def selection_price_reference(job, max_days):
     """Lowest currently observed matching on-time price, across this job only."""
     offers = list(job.get("offers", [])) + list(job.get("_shared_offers", []))
     return min((o["price"] for o in offers
                 if type(o.get("price")) in (int,float) and o["price"]>0
                 and type(o.get("delivery_days")) is int and 0<=o["delivery_days"]<=max_days
-                and (not job.get("query") or retail_exact_product(job["query"],str(o.get("title",""))))),default=0)
+                and (o.get("matched_selection_model") or not job.get("query") or retail_exact_product(job["query"],str(o.get("title",""))))),default=0)
 
 
 def selection_candidate_competitive(job, card, reference):
@@ -1194,6 +1261,8 @@ async def run_job(job: dict):
                     state.update(state="searching",phase="listing",message="Поиск Ozon")
                     await execute_market(shop)
             await asyncio.gather(*(safe_market(shop) for shop in job["shops"]))
+            if selection_search(job) and job["state"]=="running":
+                await compare_discovered_model(job)
         if job["state"] == "running":
             job["state"] = "finished"
     except asyncio.CancelledError:
