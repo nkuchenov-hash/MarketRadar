@@ -156,6 +156,12 @@ function modelCode(o){
  // Only use a structured model identifier or a high-specificity
  // letter/number/letter code observed in the actual product heading.
  const explicit=String(o.model||'').trim();
+ const exact=new Map();
+ for(const m of (title+' '+explicit.toUpperCase()).matchAll(/(?:^|[^A-Z0-9])([A-Z]{3,8})[-‐‑–—]\s*(\d{4,8})(?![A-Z0-9-])/g)){
+  if(!['WIFI','USB','TYPE','LED','RGB','SMART','HOME','ZIGBEE','MODEL'].includes(m[1]))exact.set(normalizeCode(m[1]+m[2]),m[1]+'-'+m[2]);
+ }
+ if(exact.size===1){const [key,label]=[...exact][0];return {key,label}}
+ if(exact.size>1)return null;
  if(/^[A-ZА-Я]{2,8}[\s-]*\d{2,6}[\s-]*[A-ZА-Я]{1,8}(?:[\s-]*\d{1,3})?$/i.test(explicit))return {key:normalizeCode(explicit),label:explicit.toUpperCase()};
  const codes=[...title.matchAll(/(?:^|[^\p{L}\p{N}])([A-Z]{2,7})[\s-]*(\d{3,5})[\s-]*([A-Z]{2,8})(?=$|[^\p{L}\p{N}])/gu)]
  .filter(m=>!['WIFI','USB','TYPE','LED','RGB','SSD','HDD','BLUETOOTH','ZIGBEE','MATTER','HOME','SMART'].includes(m[1])&&!['ML','MAH','WIFI','USB','GB','TB','W','LM','HZ','KW','MM','CM','PRO','MAX','HOME','LED','RGB'].includes(m[3]));
@@ -202,7 +208,7 @@ function brandGroups(all,p){
   const modelGroups=[...buckets.values()].map(m=>{
    const t=m.offers.filter(o=>days(o)<=p.maxDays),l=m.offers.filter(o=>days(o)>p.maxDays&&days(o)!==9999);
    return {...m,brand:g.brand,unknown:g.unknown,best:t[0],later:l[0],
-    stores:markets.map(([id,name])=>({id,name,best:t.find(o=>shop(o)===id),later:l.find(o=>shop(o)===id)}))};
+    stores:markets.map(([id,name])=>{const rows=t.filter(o=>shop(o)===id);const best=rows[0];const fastest=rows.slice().sort((a,b)=>days(a)-days(b)||a.price-b.price)[0];return {id,name,best,fastest:best&&fastest&&days(fastest)<days(best)?fastest:undefined,later:l.find(o=>shop(o)===id)}})};
   }).sort((a,b)=>(a.best?.price??Infinity)-(b.best?.price??Infinity)||(a.later?.price??Infinity)-(b.later?.price??Infinity));
   return {...g,stores,best:timely[0],later:late[0],models:modelGroups.length,modelGroups};
  }).sort((a,b)=>(a.best?.price??Infinity)-(b.best?.price??Infinity)||(a.later?.price??Infinity)-(b.later?.price??Infinity));
@@ -212,8 +218,9 @@ let showLaterSelection=false,selectionSort='price';
 function selectionEligible(all,p){
  const timely=all.filter(o=>days(o)<=p.maxDays),best=Math.min(...timely.map(o=>o.price));
  const comparison=new Map(),independent=[],modelBest=new Map();
- for(const o of timely){const code=modelCode(o)?.key;if(!code){independent.push(o);continue}const key=code+'|'+shop(o);if(!comparison.has(key)||o.price<comparison.get(key).price)comparison.set(key,o);modelBest.set(code,Math.min(modelBest.get(code)??Infinity,o.price))}
- const keep=new Set([...independent,...comparison.values()]);
+ for(const o of timely){const code=modelCode(o)?.key;if(!code){independent.push(o);continue}const key=code+'|'+shop(o);if(!comparison.has(key))comparison.set(key,[]);comparison.get(key).push(o);modelBest.set(code,Math.min(modelBest.get(code)??Infinity,o.price))}
+ const keep=new Set(independent);
+ for(const rows of comparison.values()){const cheapest=rows.slice().sort((a,b)=>a.price-b.price||days(a)-days(b))[0];const fastest=rows.slice().sort((a,b)=>days(a)-days(b)||a.price-b.price)[0];keep.add(cheapest);if(days(fastest)<days(cheapest))keep.add(fastest)}
  return all.filter(o=>{if(keep.has(o))return true;if(days(o)<=p.maxDays||days(o)===9999)return false;const ref=modelBest.get(modelCode(o)?.key)??best;return o.price<ref&&(!p.allowLate||!Number.isFinite(ref)||o.price*100<=ref*(100-p.discount))});
 }
 function selectionSections(groups,p,sort='price'){
@@ -226,7 +233,7 @@ function selectionSections(groups,p,sort='price'){
 function selectionRow(g,late=false){
  const main=late?g.later:g.best;
  if(!main)return '';
- const rows=g.stores.filter(x=>activeShops.includes(x.id)&&(late?x.later:x.best)).map(x=>({name:x.name,id:x.id,o:late?x.later:x.best})).sort((a,b)=>a.o.price-b.o.price);
+ const rows=g.stores.filter(x=>activeShops.includes(x.id)&&(late?x.later:x.best)).flatMap(x=>[{name:x.name,id:x.id,o:late?x.later:x.best},...(!late&&x.fastest?[{name:x.name+' · быстрее',id:x.id,o:x.fastest}]:[])]).sort((a,b)=>a.o.price-b.o.price);
  const title=g.code?(g.unknown?'':g.brand+' ')+g.code.label:main.title;
  const model=g.code?main.title:'';
  return '<article class="compare-row"><div class="compare-identity">'+(img(main,'compare-photo')||'<div class="compare-photo product-image blank">Фото</div>')+'<div class="compare-title"><strong>'+esc(title)+'</strong>'+(model?'<span>'+esc(model)+'</span>':'')+'</div></div><div class="compare-prices">'+rows.map(({name,id,o})=>'<div class="compare-price-row"><div class="compare-store"><i class="'+esc(id)+'"></i><strong>'+esc(name)+'</strong>'+(o.url!==main.url&&o.title!==main.title?'<span title="'+esc(o.title)+'">'+esc(o.model||o.title)+'</span>':'')+'</div><div class="compare-cost"><strong>'+rub(o.price)+'</strong><span>'+esc((o.verified_detail?'Цена подтверждена':'Цена из выдачи')+(o.condition?' · '+o.condition:''))+'</span></div><div class="compare-delivery">'+esc(deliveryText(o))+'</div><a class="compare-link" href="'+esc(link(o.url))+'" target="_blank" rel="noopener noreferrer" aria-label="'+esc('Открыть товар в '+name)+'">В магазин ↗</a></div>').join('')+'</div></article>';

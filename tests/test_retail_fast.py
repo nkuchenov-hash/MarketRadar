@@ -922,3 +922,13 @@ def test_wb_detail_audit_preserves_listing_and_reports_reason(monkeypatch):
     assert job["offers"][0]["price"]==4039
     assert not job["offers"][0]["verified_detail"]
     assert job["markets"]["wb"]["audit"]["detail_evidence"][0]["purchase_evidence"]["roots"]==0
+
+def test_exact_lamp_code_and_price_delivery_tradeoff():
+    from server import mobile_cloud as m
+    title="Умная лампочка Яндекс E27 RGB 1300 лм Matter over Wi-Fi (YNDX-00553)"
+    assert m.selection_model_code(title)=="YNDX-00553"
+    assert m.selection_model_code(title.replace("YNDX-","YNDX‑"))=="YNDX-00553"
+    offers=[{"market_id":s,"title":title,"price":p,"delivery_days":d} for s,p,d in
+            [("ym",1014,3),("wb",1069,3),("ozon",1154,3),("ym",1170,3),("ozon",1223,0),("ozon",1445,3)]]
+    job={"query":"Яндекс лампочка 1300 лм","offers":offers,"policy":{"max_days":3},"comparison_kind":"selection"}
+    assert sorted(o["price"] for o in m.selection_visible_offers(job,offers))==[1014,1069,1154,1223]

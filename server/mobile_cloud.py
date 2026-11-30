@@ -512,6 +512,11 @@ def merge_market_offers(job,shop_id):
     job["offers"][:]=[o for o in job["offers"] if o.get("market_id")!=shop_id]+list(unique.values())
 
 def selection_model_code(title):
+    title=str(title or "").upper()
+    # Explicit manufacturer identifiers outrank incidental feature tokens.
+    explicit={p+"-"+n for p,n in re.findall(r"(?<![A-Z0-9])([A-Z]{3,8})[-‐‑–—]\s*(\d{4,8})(?![A-Z0-9-])",title)
+              if p not in {"WIFI","USB","TYPE","LED","RGB","SMART","HOME","ZIGBEE","MODEL"}}
+    if explicit:return next(iter(explicit)) if len(explicit)==1 else ""
     codes=set()
     for prefix,num,suffix in re.findall(r"(?<![A-Z0-9])([A-Z]{2,7})[ -]*(\d{3,5})[ -]*([A-Z]{2,8})(?![A-Z0-9])",str(title or "").upper()):
         if prefix in {"WIFI","USB","TYPE","LED","RGB","SSD","HDD","SMART","HOME","ZIGBEE"} or suffix in {"ML","MAH","WIFI","USB","GB","TB","LM","HZ","KW","MM","CM","PRO","MAX","HOME","LED","RGB"}:continue
@@ -640,8 +645,12 @@ def selection_visible_offers(job, offers):
             keep.append(o)
             continue
         key=(code,o.get("market_id"))
-        if key not in comparison or (o["price"],o["delivery_days"])<(comparison[key]["price"],comparison[key]["delivery_days"]):comparison[key]=o
-    keep+=list(comparison.values())
+        comparison.setdefault(key,[]).append(o)
+    for group in comparison.values():
+        cheapest=min(group,key=lambda o:(o["price"],o["delivery_days"]))
+        fastest=min(group,key=lambda o:(o["delivery_days"],o["price"]))
+        keep.append(cheapest)
+        if fastest["delivery_days"]<cheapest["delivery_days"]:keep.append(fastest)
     late=[]
     for o in offers:
         if type(o.get("delivery_days")) is not int or o["delivery_days"]<=max_days:continue

@@ -126,3 +126,11 @@ const bulbs=[{...row('ym',1014,3,'Умная лампочка Яндекс E27 R
 const bulbGroup=context.testApi.brandGroups(bulbs,policy)[0];
 assert.equal(bulbGroup.modelGroups.length,2);
 assert.equal(bulbGroup.modelGroups.find(g=>g.code.key==='YNDX00553').stores.find(s=>s.id==='wb').best.price,950);
+
+const screenBulb='Умная лампочка Яндекс, E27, RGB, 1300 Лм, Matter over Wi-Fi, (YNDX-00553)';
+const screenOffers=[['ym',1014,3],['wb',1069,3],['ozon',1154,3],['ym',1170,3],['ozon',1223,0],['ozon',1445,3]].map(([shop,price,d],i)=>({...row(shop,price,d,i===1?screenBulb.replace('YNDX-','YNDX‑'):screenBulb),brand:'Яндекс',url:'https://example.test/'+i}));
+const screenEligible=selectionEligible(screenOffers,policy);
+assert.equal(JSON.stringify(screenEligible.map(o=>o.price).sort((a,b)=>a-b)),JSON.stringify([1014,1069,1154,1223]));
+const screenModels=context.testApi.brandGroups(screenEligible,policy)[0].modelGroups;
+assert.equal(screenModels.length,1);
+assert.equal(screenModels[0].stores.find(s=>s.id==='ozon').fastest.price,1223);
