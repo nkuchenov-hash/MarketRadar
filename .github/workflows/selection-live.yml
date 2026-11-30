@@ -1,0 +1,47 @@
+name: Real category selection acceptance
+on:
+  push:
+    branches: ['diagnostics/selection-live-20261130']
+    paths: ['.github/workflows/selection-live.yml']
+permissions:
+  contents: read
+jobs:
+  probe:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Single all-market category search
+        run: |
+          python -u - <<'PY'
+          import json,time,urllib.request,urllib.error,http.cookiejar
+          base="https://45-147-178-109.sslip.io"
+          client=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+          def call(path,method="GET",body=None):
+              req=urllib.request.Request(base+path,method=method,headers={"X-MarketRadar-Guest":"1","Content-Type":"application/json"},data=json.dumps(body).encode() if body is not None else None)
+              with client.open(req,timeout=25) as r:return json.load(r)
+          job=None
+          status={}
+          start=time.monotonic()
+          seen=set()
+          try:
+              job=call("/api/mobile/browser/start","POST",{"query":"Чайник с Wifi Алиса","shops":["ozon","wb","ym"],"search_mode":"auto","max_days":3})
+              while time.monotonic()-start<180:
+                  status=call("/api/mobile/browser/jobs/"+job["id"])
+                  for o in status.get("offers",[]):
+                      if o.get("url") in seen:continue
+                      seen.add(o.get("url"))
+                      print(json.dumps({"stage":"offer","seconds":round(time.monotonic()-start,1),**{k:o.get(k) for k in ("market_id","brand","model","title","price","delivery_days","verified_detail")}},ensure_ascii=False))
+                  if status.get("state")!="running":break
+                  time.sleep(3)
+              report={"stage":"summary","seconds":round(time.monotonic()-start,1),"state":status.get("state"),"comparison_kind":status.get("comparison_kind"),"markets":{k:{"state":v.get("state"),"candidates":v.get("candidates"),"checked":v.get("checked"),"mode_supported":v.get("audit",{}).get("comparison_supported"),"worker_mode":v.get("audit",{}).get("comparisonKind")} for k,v in status.get("markets",{}).items()},"count":len(status.get("offers",[]))}
+              print(json.dumps(report,ensure_ascii=False))
+              assert status.get("comparison_kind")=="selection","Category mode not selected"
+              assert all("чайник" in o.get("title","").lower() or "kettle" in o.get("title","").lower() for o in status.get("offers",[])),"Wrong category"
+              assert status.get("offers"),"No category offers"
+              assert report["markets"]["ozon"]["mode_supported"] is True,"Worker category mode not upgraded"
+          finally:
+              if job and status.get("state","running")=="running":
+                  try:call("/api/mobile/browser/jobs/"+job["id"],"DELETE")
+                  except Exception:pass
+          PY
