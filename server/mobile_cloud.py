@@ -351,8 +351,8 @@ async def run_market(job: dict, shop_id: str):
             # Other market workers keep the original search query.
             variant={**job,"query":alternate}
             try:
-                await asyncio.wait_for(run_ozon_progressive(variant,state,
-                    lambda _q,title:retail_exact_product(original,title),run_ozon_mcp),timeout=35)
+                await run_ozon_progressive(variant,state,
+                    lambda _q,title:retail_exact_product(original,title),run_ozon_mcp)
             except asyncio.TimeoutError:
                 state.update(state="partial",message="Повторный поиск не завершился",coverage_complete=False)
             state.setdefault("audit",{})["original_query_audit"]=first_audit
@@ -375,7 +375,7 @@ async def run_market(job: dict, shop_id: str):
             state.update(state="blocked",phase="done",coverage_complete=False,message="Отдельный сервис пока не подключён",audit={"source":"specialist_unconfigured"})
         return
     try:
-        await asyncio.wait_for(run_deep_market(job,shop_id),timeout=360)
+        await run_deep_market(job,shop_id)
     except asyncio.TimeoutError:
         state.update(state="partial",message="Расширенный поиск достиг лимита времени",coverage_complete=False)
     finally:
@@ -384,7 +384,7 @@ async def run_market(job: dict, shop_id: str):
 async def run_single_retail_browser(job,shop_id):
     state=job["markets"][shop_id]
     try:
-        await asyncio.wait_for(run_deep_market(job,shop_id),timeout=360)
+        await run_deep_market(job,shop_id)
     except asyncio.TimeoutError:
         state.update(state="partial",message="Расширенный поиск достиг лимита времени",coverage_complete=False)
     finally:
@@ -443,11 +443,11 @@ async def run_parallel_retail(job,shop_id,endpoint):
         try:
             if name=="fast":
                 if endpoint:
-                    await asyncio.wait_for(run_specialist(branch,st,shop_id,retail_exact_product,endpoint),timeout=90)
+                    await run_specialist(branch,st,shop_id,retail_exact_product,endpoint)
                 else:
                     await run_public_catalog(branch,st,shop_id,retail_exact_product)
             else:
-                await asyncio.wait_for(run_deep_market(branch,shop_id),timeout=360)
+                await run_deep_market(branch,shop_id)
         except asyncio.CancelledError:raise
         except Exception as exc:
             st.update(state="error",phase="done",failure_type=type(exc).__name__)
@@ -480,7 +480,7 @@ async def run_browser_fallback(job,shop_id):
                  checked=0,coverage_complete=False)
     state.pop("detail_total",None)
     try:
-        await asyncio.wait_for(run_deep_market(job,shop_id),timeout=360)
+        await run_deep_market(job,shop_id)
     except asyncio.TimeoutError:
         state.update(state="partial",message="Расширенный поиск достиг лимита времени",coverage_complete=False)
     finally:
@@ -555,7 +555,7 @@ async def wb_discovered_listing_search(branch, code, original):
     state=branch["markets"]["wb"]
     engine=CloudBrowser()
     engine.market="Wildberries"
-    engine.fast_scrolls=12
+    engine.deep_scan=True
     max_days=branch.get("policy",{}).get("max_days",3)
     def matches(q,title):return exact_discovered_listing(original,code,title)
     def observe(cards, sorted_confirmed):
@@ -597,8 +597,8 @@ def selection_model_targets(job):
     return []
 
 
-async def compare_discovered_model(job):
-    targets=selection_model_targets(job)
+async def compare_discovered_model(job, targets=None):
+    if targets is None:targets=selection_model_targets(job)
     async def lookup(shop,query,code):
         state=job["markets"][shop]
         previous=dict(state)
@@ -608,11 +608,11 @@ async def compare_discovered_model(job):
         try:
             if shop=="ozon":
                 async with OZON_LIMIT:
-                    await asyncio.wait_for(run_market(branch,shop),timeout=100)
+                    await run_market(branch,shop)
             elif shop=="wb":
-                await asyncio.wait_for(wb_discovered_listing_search(branch,code,job["query"]),timeout=55)
+                await wb_discovered_listing_search(branch,code,job["query"])
             else:
-                await asyncio.wait_for(run_market(branch,shop),timeout=100)
+                await run_market(branch,shop)
         except asyncio.CancelledError:raise
         except Exception as exc:
             branch["markets"][shop]["failure_type"]=type(exc).__name__
@@ -866,7 +866,7 @@ async def run_deep_market(job:dict,shop_id:str):
                 state["audit"]["model_query_variants"]=variants
                 try:
                     alternate=MARKETS[market]["search"].format(q=quote(variants[0]))
-                    extra=await asyncio.wait_for(engine.snapshot(alternate),timeout=45)
+                    extra=await engine.snapshot(alternate)
                     merged={c["url"]:c for c in all_cards if c.get("url")}
                     for c in extra.get("links",[]):
                         if not c.get("url"):continue
@@ -1030,8 +1030,7 @@ async def run_deep_market(job:dict,shop_id:str):
         # Preserve full search coverage: an arbitrary 180-card ceiling can hide
         # the cheapest eligible delivery offer. An optional operator limit is
         # explicit and always marks coverage incomplete when reached.
-        configured_limit = max(0, int(os.getenv("CLOUD_DETAIL_CHECK_LIMIT", "0")))
-        max_checked = min(configured_limit, len(candidates)) if configured_limit else len(candidates)
+        max_checked = len(candidates)
         cutoff_due_to_limit = False
         verified_urls = set()
         attempted_urls = set()
@@ -1350,6 +1349,40 @@ async def run_deep_market(job:dict,shop_id:str):
         await engine.close()
         merge_market_offers(job,shop_id)
 
+async def coordinate_market_searches(job, initial_search):
+    """Start independent model comparisons as soon as their shop is idle."""
+    initial={shop:asyncio.create_task(initial_search(shop)) for shop in job["shops"]}
+    followups={}
+    attempted=set()
+    async def compare(target):
+        try:
+            await compare_discovered_model(job,[target])
+        except asyncio.CancelledError:raise
+        except Exception as exc:
+            job["errors"].append("Дополнительное сравнение: "+type(exc).__name__)
+            state=job["markets"][target[0]]
+            state.update(state="partial",phase="done",coverage_complete=False,
+                         message="Дополнительное сравнение не завершено")
+    try:
+        while job["state"]=="running":
+            if selection_search(job):
+                for target in selection_model_targets(job):
+                    shop,query,code=target
+                    if not initial[shop].done() or (shop in followups and not followups[shop].done()) or (shop,code) in attempted:
+                        continue
+                    attempted.add((shop,code))
+                    followups[shop]=asyncio.create_task(compare(target))
+            pending=[task for task in [*initial.values(),*followups.values()] if not task.done()]
+            if not pending:break
+            await asyncio.wait(pending,timeout=.5,return_when=asyncio.FIRST_COMPLETED)
+        await asyncio.gather(*initial.values(),*followups.values())
+    finally:
+        tasks=[*initial.values(),*followups.values()]
+        for task in tasks:
+            if not task.done():task.cancel()
+        await asyncio.gather(*tasks,return_exceptions=True)
+
+
 async def run_job(job: dict):
     timings=job.setdefault("timings",{})
     started=job.get("created_monotonic",time.monotonic())
@@ -1374,7 +1407,7 @@ async def run_job(job: dict):
                     if shop=="ozon" and state.get("state")=="error" and not any(o.get("market_id")==shop for o in job["offers"]):
                         market_timing["retry_seconds"]=elapsed()
                         state.update(state="searching",message="Повторное подключение",retry_attempt=1)
-                        try:await asyncio.wait_for(run_market(job,shop),timeout=35)
+                        try:await run_market(job,shop)
                         except asyncio.TimeoutError:state.update(state="error",message="Повторный запрос не завершился",coverage_complete=False)
                 except asyncio.CancelledError:raise
                 except Exception as exc:
@@ -1393,17 +1426,7 @@ async def run_job(job: dict):
                     if job["state"]!="running":return
                     state.update(state="searching",phase="listing",message="Поиск Ozon")
                     await execute_market(shop)
-            await asyncio.gather(*(safe_market(shop) for shop in job["shops"]))
-            if selection_search(job) and job["state"]=="running":
-                try:
-                    await compare_discovered_model(job)
-                except asyncio.CancelledError:raise
-                except Exception as exc:
-                    job["errors"].append("Дополнительное сравнение: "+type(exc).__name__)
-                    for state in job["markets"].values():
-                        state["coverage_complete"]=False
-                        if state.get("phase")=="model_comparison":
-                            state.update(state="partial",phase="done",message="Дополнительное сравнение не завершено")
+            await coordinate_market_searches(job,safe_market)
         if job["state"] == "running":
             job["state"] = "finished"
     except asyncio.CancelledError:

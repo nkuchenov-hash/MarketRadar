@@ -234,9 +234,8 @@ async def run_fast(job,state,shop,exact_product):
         # No fixed eight-product ceiling. Give the quick mode a fixed time
         # budget, then narrow the remaining candidates by a verified timely
         # price rather than the number of cards already visited.
-        deadline=time.monotonic()+42
         async def check(x):
-            try:return await asyncio.wait_for(engine.snapshot(x["url"]),timeout=min(20,max(.1,deadline-time.monotonic())))
+            try:return await asyncio.wait_for(engine.snapshot(x["url"]),timeout=30)
             except Exception as e:
                 issues.append("detail:"+type(e).__name__);return {}
         all_rows=rows()
@@ -246,9 +245,7 @@ async def run_fast(job,state,shop,exact_product):
         pruned=0
         denied=0
         for offset in range(0,len(picks),2):
-            if job["state"]!="running" or time.monotonic()>=deadline:
-                state["audit"]["detail_time_limited"]=True
-                break
+            if job["state"]!="running":break
             reference=min((o["price"] for o in confirmed.values() if o["delivery_days"]<=max_days),default=0)
             batch=[]
             for x in picks[offset:offset+2]:
@@ -392,8 +389,7 @@ async def run_ozon_progressive(job,state,exact_product,legacy):
             capabilities=health.json() if health.is_success else {}
             # A cancelled earlier job can leave its browser call running.
             # Wait for the worker's own readiness signal, never spam /search.
-            until=time.monotonic()+125
-            while capabilities.get("busy") is True and time.monotonic()<until:
+            while capabilities.get("busy") is True:
                 if job["state"]!="running":return
                 state.update(state="pending",phase="queue",message="Ozon: ожидание свободного сервиса")
                 await asyncio.sleep(2)

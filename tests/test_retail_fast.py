@@ -940,3 +940,26 @@ def test_wb_branded_exact_followup_keeps_real_product_and_rejects_parts():
     assert m.exact_discovered_listing("Чайник Wifi Алиса","PWK 1725CGLD","Чайник PWK 1725CGLD WIFI IQ Home")
     assert not m.exact_discovered_listing("Чайник Wifi Алиса","PWK 1725CGLD","Арматура подсветки чайника PWK 1725CGLD")
     assert not m.exact_discovered_listing("Чайник Wifi Алиса","PWK 1725CGLD","Polaris PWK 1725CGLD-AP аппликация")
+
+def test_model_comparison_starts_before_slowest_market_finishes(monkeypatch):
+    from server import mobile_cloud as m
+    async def scenario():
+        started=asyncio.Event()
+        title="Polaris Чайник PWK 1725CGLD Wi-Fi с Алисой"
+        job={"query":"Чайник Wifi Алиса","comparison_kind":"selection","state":"running",
+             "shops":["ozon","ym","wb"],"offers":[],"errors":[],
+             "markets":{s:{} for s in ("ozon","ym","wb")},"policy":{"max_days":3}}
+        async def initial(shop):
+            if shop=="ym":
+                job["offers"].append({"market_id":"ym","title":title,"price":4403,"delivery_days":1})
+            if shop=="wb":
+                await asyncio.wait_for(started.wait(),timeout=3)
+                job["offers"].append({"market_id":"wb","title":title,"price":4039,"delivery_days":3})
+        async def compare(job,targets=None):
+            assert targets[0][0]=="ozon"
+            job["offers"].append({"market_id":"ozon","title":title,"price":3509,"delivery_days":0})
+            started.set()
+        monkeypatch.setattr(m,"compare_discovered_model",compare)
+        await m.coordinate_market_searches(job,initial)
+        assert started.is_set()
+    asyncio.run(scenario())

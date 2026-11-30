@@ -730,7 +730,9 @@ class CloudBrowser:
         page_budget=1 if fast else 6
         scroll_on_page=0
         limited_page=False
-        scan_deadline=asyncio.get_running_loop().time()+(30 if fast else 145)
+        # Full crawls end on exhausted pagination or demonstrated lack of progress.
+        more_progress=None
+        stalled_more=0
         wb_detail = not search and market_of(target) == "Wildberries" and is_product_link("Wildberries",target)
 
         def preserve(item):
@@ -885,7 +887,7 @@ class CloudBrowser:
                         "links": [], "diagnostic": "Недопустимый редирект"}
             unchanged = 0
             previous = (-1, -1, -1)
-            for step in range((max_scrolls+1)*page_budget):
+            while True:
                 try:
                     snapshot = await page.evaluate(_DOM_SNAPSHOT)
                 except Exception as e:
@@ -934,16 +936,16 @@ class CloudBrowser:
                             visited_snapshots += 1
                     complete = True
                     break
-                if asyncio.get_running_loop().time()>=scan_deadline:
-                    diagnostic="Достигнут лимит времени просмотра выдачи"
+                if blocked_http or any(w in page_text.lower() for w in BLOCK_WORDS):
+                    diagnostic="Магазин ограничил доступ к выдаче"
                     break
                 at_end = snapshot.get("scroll_y",0) + snapshot.get("viewport",0) >= \
                     snapshot.get("scroll_height",0) - 100
-                page_limit=scroll_on_page>=max_scrolls
-                if (at_end and unchanged>=2) or page_limit:
+                page_limit=fast and scroll_on_page>=max_scrolls
+                if unchanged>=4 or (at_end and unchanged>=2) or page_limit:
                     controls=snapshot.get("controls",[])
                     next_url=next_listing_page(page.url,controls,visited_pages)
-                    if next_url and page_count<page_budget:
+                    if next_url and (not fast or page_count<page_budget):
                         if page_limit and not (at_end and unchanged>=2):limited_page=True
                         visited_pages.add(next_url)
                         page_count+=1
@@ -958,7 +960,13 @@ class CloudBrowser:
                         break
                     more = next((x for x in controls if x.get("tag") in ("BUTTON", "DIV")
                                  and "ещ" in x.get("label","").lower()), None)
-                    if more and load_more_count < 12:
+                    if more:
+                        current=(len(ledger),int(snapshot.get("scroll_height",0)))
+                        stalled_more=stalled_more+1 if current==more_progress else 0
+                        more_progress=current
+                        if stalled_more>=2:
+                            diagnostic="Дополнительная выдача не загружается"
+                            break
                         label = more["label"]
                         clicked = await page.evaluate("""label => {
                             for(const el of document.querySelectorAll('button,[role="button"]')){
@@ -972,7 +980,7 @@ class CloudBrowser:
                             previous = (-1, -1, -1)
                             await page.wait_for_timeout(950)
                             continue
-                    complete = not bool(next_url or more or limited_page)
+                    complete = at_end and not bool(next_url or more or limited_page)
                     if not complete:
                         diagnostic = "Дополнительные страницы выдачи не завершены"
                     break
