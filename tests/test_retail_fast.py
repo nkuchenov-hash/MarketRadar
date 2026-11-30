@@ -1001,3 +1001,20 @@ def test_wb_discovered_model_survives_empty_final_snapshot(monkeypatch):
     asyncio.run(m.wb_discovered_listing_search(branch,"PWK 1725CGLD","Чайник Wifi Алиса"))
     assert branch["offers"][0]["price"]==4039
     assert not branch["offers"][0]["verified_detail"]
+
+def test_category_conflicts_do_not_spend_detail_requests_on_other_products():
+    from server import mobile_cloud as m
+    assert not m.retail_discovery_candidate("Чайник Wifi Алиса","Умная лампочка Яндекс YNDX-00553 с Алисой Wi-Fi")
+    assert m.retail_discovery_candidate("Чайник Wifi Алиса","Polaris PWK 1725CGLD Wi-Fi")
+    assert m.retail_discovery_candidate("Чайник Wifi Алиса","Электрочайник с Алисой")
+    assert not m.retail_discovery_candidate("Яндекс лампочка 1300 лм","Чайник Яндекс Wi-Fi")
+    
+def test_detail_pruning_retains_faster_and_unknown_delivery_and_new_models():
+    from server import mobile_cloud as m
+    a="Polaris PWK 1725CGLD"
+    b="Polaris PWK 1841CGLD"
+    job={"offers":[{"market_id":"wb","title":a,"price":4039,"delivery_days":3,"url":"a"}]}
+    assert m.selection_detail_dominated(job,{"title":a,"price":8000,"delivery_hint":"через 3 дня","url":"b"},"wb")
+    assert not m.selection_detail_dominated(job,{"title":a,"price":5191,"delivery_hint":"завтра","url":"b"},"wb")
+    assert not m.selection_detail_dominated(job,{"title":b,"price":8200,"delivery_hint":"через 3 дня","url":"b"},"wb")
+    assert not m.selection_detail_dominated(job,{"title":a,"price":5000,"url":"b"},"wb")

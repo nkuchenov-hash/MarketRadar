@@ -182,8 +182,12 @@ _DOM_SNAPSHOT = r"""() => {
     const productLinks = [...document.querySelectorAll('a[href]')]
         .filter(a => { try {return new URL(a.href).protocol === 'https:' &&
             path.test(new URL(a.href).pathname);} catch(e) {return false;} });
-    for (const a of productLinks) {
-        const uniqueProducts=node=>new Set(
+    // A tile ancestor is visited by multiple links in one DOM snapshot.
+    // Cache its cardinality only for this evaluation; the next scroll reads fresh data.
+    const counts=new WeakMap();
+    const uniqueProducts=node=>{
+        if(counts.has(node))return counts.get(node);
+        const count=new Set(
             [...node.querySelectorAll('a[href]')].filter(a=>{
                 try{return path.test(new URL(a.href).pathname);}catch(e){return false;}
             }).map(a=>{
@@ -191,6 +195,10 @@ _DOM_SNAPSHOT = r"""() => {
                 catch(e){return a.href;}
             })
         ).size;
+        counts.set(node,count);
+        return count;
+    };
+    for (const a of productLinks) {
         let tile = a.closest('[data-testid*="product"],[data-nm-id],article,li,.product-card');
         if(tile && uniqueProducts(tile)>1)tile=null;
         if (!tile) {
@@ -707,6 +715,8 @@ class CloudBrowser:
         page = await self.context.new_page()
         ledger = {}
         raw_count = 0
+        unchanged_observations=0
+        observation_signatures={}
         network_count = 0
         visited_snapshots = 0
         blocked_http = []
@@ -737,12 +747,18 @@ class CloudBrowser:
         wb_detail = not search and market_of(target) == "Wildberries" and is_product_link("Wildberries",target)
 
         def preserve(item):
-            nonlocal raw_count
+            nonlocal raw_count,unchanged_observations
             raw_count += 1
             raw_url = item.get("url", "")
             if not is_product_link(market_of(target), raw_url):
                 return
             key = canonical(raw_url)
+            signature=tuple(str(item.get(k,"")) for k in ("source","title","context","brand","model","price","delivery_hint","price_condition","image_url"))
+            observation_key=(key,item.get("source","unknown"))
+            if observation_signatures.get(observation_key)==signature:
+                unchanged_observations+=1
+                return
+            observation_signatures[observation_key]=signature
             existing = ledger.get(key)
             amount = _amount(item.get("price", 0))
             if existing is None:
@@ -1058,6 +1074,7 @@ class CloudBrowser:
                                           ),
                 "audit": {
                     "raw_seen": raw_count, "unique_products": len(ledger),
+                    "unchanged_observations_skipped":unchanged_observations,
                     "network_products": network_count,
                      "network_truncated_responses": network_truncated[0],
                     "network_parse_errors": network_parse_errors[0],

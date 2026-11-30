@@ -211,11 +211,26 @@ def retail_identity_evidence(query, title):
 def retail_exact_product(query: str, title: str) -> bool:
     return retail_identity_evidence(query,title)=="match"
 
+def retail_category_conflict(query,title):
+    # Reject only positively identified different sold-object categories.
+    # A missing category in a short title is not grounds for exclusion.
+    categories={
+        "kettle":r"\b(?:электро)?чайник[а-я]*\b|\bkettle\b",
+        "bulb":r"\bлампочк[а-я]*\b|\bламп[аыоуе]\b|\bbulb\b",
+        "vacuum":r"\bпылесос[а-я]*\b",
+        "headphone":r"\bнаушник[а-я]*\b",
+    }
+    def classify(s):
+        return {key for key,pattern in categories.items() if re.search(pattern,normalize(s),re.I)}
+    required,observed=classify(query),classify(title)
+    return bool(len(required)==1 and observed and not required.intersection(observed))
+
+
 def retail_discovery_candidate(query,title):
     # A missing brand/model in a truncated title is a reason to inspect,
     # never enough evidence to publish or set a price frontier.
     if not title.strip():return True
-    if retail_identity_evidence(query,title)=="conflict":return False
+    if retail_category_conflict(query,title) or retail_identity_evidence(query,title)=="conflict":return False
     q,t=retail_terms(query,query=True),retail_terms(title)
     return bool(q&t)
 
@@ -698,6 +713,20 @@ def selection_candidate_competitive(job, card, reference):
     return not reference or not price or price<=reference*1.05
 
 
+def selection_detail_dominated(job, card, shop_id):
+    """Prune only a known same-model offer without price or delivery advantage."""
+    from .retail_fast import days
+    code=selection_model_code(card.get("title"))
+    price=card.get("price") or 0
+    d=days(card.get("delivery_hint"))
+    if not code or not price or d is None:return False
+    return any(o.get("market_id")==shop_id and o.get("url")!=card.get("url")
+               and selection_model_code(o.get("title"))==code
+               and type(o.get("delivery_days")) is int and o["delivery_days"]<=d
+               and o.get("price",0)>0 and price>o["price"]*1.05
+               for o in job.get("offers",[]))
+
+
 def selection_visible_offers(job, offers):
     policy=job.get("policy",{})
     max_days=policy.get("max_days",3)
@@ -861,8 +890,11 @@ async def run_deep_market(job:dict,shop_id:str):
     if stream_retail:engine.listing_observer=retail_listing_observer(job,shop_id,state,provisional,bounded=auto_retail)
     try:
         await engine.start()
+        scan_started=time.monotonic()
         listing = await engine.snapshot(url)
+        scan_seconds=round(time.monotonic()-scan_started,3)
         audit = listing.get("audit", {})
+        audit["listing_seconds"]=scan_seconds
         state["audit"] = audit
         state["coverage_complete"] = bool(listing.get("coverage_complete", False))
         state["candidates"] = len(listing.get("links", []))
@@ -981,6 +1013,7 @@ async def run_deep_market(job:dict,shop_id:str):
             job["offers"].append(offer)
             state["coverage_complete"]=False
             state["listing_only"]=len(provisional)
+        identity_started=time.monotonic()
         if semantic:
             state["message"] = "ИИ оценивает название и текст карточек"
             state["identity_ai_state"] = "running"
@@ -993,7 +1026,7 @@ async def run_deep_market(job:dict,shop_id:str):
                     batch = candidates[offset:offset+24]
                     if auto_retail and selection_search(job):
                         limit_days=job.get("policy",{}).get("max_days",3)
-                        kept=[c for c in batch if selection_candidate_competitive(job,c,selection_model_reference(job,c,limit_days,shop_id))]
+                        kept=[c for c in batch if not selection_detail_dominated(job,c,shop_id)]
                         state["selection_ai_pruned"]=state.get("selection_ai_pruned",0)+len(batch)-len(kept)
                         batch=kept
                     elif auto_retail:
@@ -1001,7 +1034,19 @@ async def run_deep_market(job:dict,shop_id:str):
                         if reference:
                             batch=[c for c in batch if not c.get("price") or c["price"]<=reference[0]*1.05]
                     if not batch:continue
-                    verdicts = await semantic_identity.assess(job["query"], batch)
+                    if auto_retail and selection_search(job):
+                        # Deterministic complete evidence does not need repeated NLI.
+                        # Missing features and ambiguous titles still go through AI.
+                        verdicts=["structural" if strong_retail_listing_identity(job["query"],c) else None for c in batch]
+                        unresolved=[i for i,v in enumerate(verdicts) if v is None]
+                        if unresolved:
+                            checked=await semantic_identity.assess(job["query"],[batch[i] for i in unresolved])
+                            if len(checked)!=len(unresolved):raise RuntimeError("Missing semantic decisions")
+                            for i,v in zip(unresolved,checked):verdicts[i]=v
+                        state["identity_ai_inference_cards"]=state.get("identity_ai_inference_cards",0)+len(unresolved)
+                        state["identity_structural_cards"]=state.get("identity_structural_cards",0)+len(batch)-len(unresolved)
+                    else:
+                        verdicts = await semantic_identity.assess(job["query"], batch)
                     if len(verdicts) != len(batch):
                         raise RuntimeError("Missing semantic decisions")
                     decisions.update((card["url"], verdict)
@@ -1030,6 +1075,8 @@ async def run_deep_market(job:dict,shop_id:str):
                 state["state"] = "partial"
                 state["message"] = "Локальная ИИ-проверка не запустилась"
                 return
+        state["audit"]["identity_seconds"]=round(time.monotonic()-identity_started,3)
+        detail_started=time.monotonic()
         state["state"] = "checking"
         state["message"] = "Проверяем дешёвые карточки товаров"
         # Deep mode must not inherit the former eight-card fast shortlist.
@@ -1078,8 +1125,7 @@ async def run_deep_market(job:dict,shop_id:str):
                 d=days(candidate.get("delivery_hint"))
                 price=candidate.get("price") or 0
                 if selection_search(job) and auto_retail:
-                    selection_reference=selection_model_reference(job,candidate,max_days,shop_id)
-                    if not selection_candidate_competitive(job,candidate,selection_reference):
+                    if selection_detail_dominated(job,candidate,shop_id):
                         pruned+=1
                         continue
                 ceiling=0 if selection_search(job) else verified_timely
@@ -1322,6 +1368,7 @@ async def run_deep_market(job:dict,shop_id:str):
             state["coverage_complete"]=False
             state["audit"]["auto_listing_cutoff"]=True
             state["audit"]["auto_listing_reference"]=state.get("auto_listing_reference")
+        state["audit"]["detail_seconds"]=round(time.monotonic()-detail_started,3)
         state["detail_pruned"]=pruned
         if shop_id in ("wb","ym"):
             state["audit"]["shared_price_frontier"]={"price":shared_last[0] if shared_last else None,
