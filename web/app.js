@@ -139,6 +139,48 @@ function chooseOffers(all,p,more,deliveryFirst=false){
  return {visible,best:visible.filter(o=>days(o)<=p.maxDays||late.includes(o)).sort((a,b)=>a.price-b.price)[0],outside};
 }
 function renderCards(filtered){return filtered.map(o=>'<article class="offer">'+(img(o,'product-image')||'<div class="product-image blank">Фото</div>')+'<div class="offer-main"><div class="offer-meta">'+esc(markets.find(x=>x[0]===o.market_id)?.[1]||o.market)+'</div><h3>'+esc(o.title)+'</h3><div class="offer-meta">'+esc(deliveryText(o))+' · '+(o.verified_detail?'Цена подтверждена':'Цена из выдачи')+'</div></div><div class="offer-price"><strong>'+rub(o.price)+'</strong><small>'+esc(o.condition||'')+'</small><a href="'+esc(link(o.url))+'" target="_blank" rel="noopener noreferrer">В магазин ↗</a></div></article>').join('')||'<div class="empty">'+(job.state==='running'?'Поиск выполняется…':'Подходящих предложений нет.')+'</div>';}
+function brandGroups(all,p){
+ const clean=s=>String(s||'').trim();
+ const known=new Map();
+ for(const o of all){const brand=clean(o.brand);if(brand)known.set(brand.toLowerCase(),brand)}
+ // Recognize explicit brand names in titles when a store has no brand field.
+ // Unrecognized brands stay separate, not merged into a fictitious brand.
+ for(const brand of ['Redmond','Polaris','Xiaomi','Viomi','Kitfort','Tefal','Bosch','Philips','Samsung','Smeg','Gorenje','Haier','Midea','DeLonghi','LG','Apple','Honor','Huawei','Яндекс','Sber','Aqara','Dreame','Roborock','Scarlett','Vitek','Bork','Maunfeld','Russell Hobbs','Beko','Hyundai','Rondell','Remez','Atvel','BBK','Sencor','Endever','Kambrook','Zigmund & Shtain','Moulinex','Rawmid','Timberk','Aceline','DEXP'])if(!known.has(brand.toLowerCase()))known.set(brand.toLowerCase(),brand);
+ const groups=new Map();
+ for(const o of all){
+  const title=clean(o.title).toLowerCase(),explicit=clean(o.brand);
+  let brand=explicit;
+  if(!brand){
+   const hits=[...known.entries()].filter(([k])=>(' '+title.replace(/[^\p{L}\p{N}]+/gu,' ')+' ').includes(' '+k.replace(/[^\p{L}\p{N}]+/gu,' ')+' '));
+   if(hits.length===1)brand=hits[0][1];
+  }
+  const key=brand?'brand:'+brand.toLowerCase():'unknown:'+clean(o.title).toLowerCase();
+  if(!groups.has(key))groups.set(key,{brand:brand||'Бренд не указан',unknown:!brand,offers:[]});
+  groups.get(key).offers.push(o);
+ }
+ return [...groups.values()].map(g=>{
+  const sorted=g.offers.slice().sort((a,b)=>a.price-b.price||days(a)-days(b)||Number(b.verified_detail)-Number(a.verified_detail));
+  const timely=sorted.filter(o=>days(o)<=p.maxDays),late=sorted.filter(o=>days(o)>p.maxDays&&days(o)!==9999);
+  const stores=markets.map(([id,name])=>({id,name,best:timely.find(o=>shop(o)===id),later:late.find(o=>shop(o)===id)}));
+  return {...g,stores,best:timely[0],later:late[0],models:new Set(g.offers.map(o=>clean(o.model)||clean(o.title))).size};
+ }).sort((a,b)=>(a.best?.price??Infinity)-(b.best?.price??Infinity)||(a.later?.price??Infinity)-(b.later?.price??Infinity));
+}
+function renderSelection(all,status){
+ const groups=brandGroups(all,activePolicy),eligible=groups.filter(g=>g.best),first=eligible[0];
+ const names=groups.filter(g=>!g.unknown).length;
+ $('bestSummary').hidden=false;
+ $('bestSummary').innerHTML='<span class="muted">Подбор по характеристикам · '+esc(deadline(activePolicy,new Date(scanDate)))+'</span><strong>'+(first?'От '+rub(first.best.price):'Пока нет предложений в срок')+'</strong><span class="muted">'+(first?esc(first.brand+' · '+(markets.find(x=>x[0]===shop(first.best))?.[1]||'')+' · '+deliveryText(first.best))+' · '+(first.best.verified_detail?'Цена подтверждена':'Цена из выдачи')+' · ':'')+names+' брендов с найденными предложениями. Модели могут различаться.</span>';
+ $('marketStatuses').innerHTML=groups.map(g=>'<article class="market-card selection-group"><div class="market-top"><strong>'+esc(g.brand)+'</strong><span class="muted">'+(g.best?'от '+rub(g.best.price):'Доставка позже')+'</span></div><div class="selection-stores">'+g.stores.filter(x=>activeShops.includes(x.id)).map(x=>{
+  const o=x.best||x.later;
+  return '<div class="selection-store"><strong>'+esc(x.name)+'</strong>'+(o?'<div class="market-product">'+(img(o,'')||'<div class="product-image blank">Фото</div>')+'<h3>'+esc(o.title)+'</h3></div><div class="market-price">'+rub(o.price)+'</div><div class="market-detail">'+esc(deliveryText(o))+'</div><div class="market-detail">'+(o.verified_detail?'Подтверждено':'Цена из выдачи')+(o.condition?' · '+esc(o.condition):'')+'</div><a href="'+esc(link(o.url))+'" target="_blank" rel="noopener noreferrer">В магазин ↗</a>':'<div class="market-detail">'+esc(emptyMarket(status[x.id],running))+'</div>')+(x.best&&x.later&&x.later.price<x.best.price?'<div class="market-detail">Другая модель или более поздняя доставка: <a href="'+esc(link(x.later.url))+'" target="_blank" rel="noopener noreferrer">'+rub(x.later.price)+'</a> · '+esc(deliveryText(x.later))+'</div>':'')+'</div>';
+ }).join('')+'</div></article>').join('');
+ $('marketStatuses').classList.toggle('selection-grid',true);
+ $('extraSection').hidden=true;$('moreOffers').hidden=true;
+ $('coverageNotice').hidden=running||activeShops.every(id=>status[id]?.coverage_complete===true);
+ $('coverageNotice').textContent='Показаны найденные варианты по брендам. Это не сравнение одинаковых моделей; охват выдачи может быть неполным.';
+ $('retryResults').hidden=running||!missingShops().length;
+ renderShops();
+}
 function render(){
  if(!job)return;
  renderProgress();
@@ -146,6 +188,8 @@ function render(){
  $('interpretedQuery').textContent=job.search_query&&job.search_query!==job.query?'Ищем: '+job.search_query:'';
  $('resultsHeading').textContent=job.query;$('jobState').textContent=job.state==='running'?'Поиск выполняется':job.state==='finished'?'Поиск завершён':job.state==='cancelled'?'Поиск остановлен':job.error||'Поиск завершён с ошибкой';
  const all=offersOf(job).sort((a,b)=>a.price-b.price);const status=job.markets||{};
+ if(job.comparison_kind==='selection'){renderSelection(all,status);return}
+ $('marketStatuses').classList.toggle('selection-grid',false);
  const summary=chooseOffers(all,activePolicy,false);
  const incomplete=activeShops.filter(id=>status[id]?.coverage_complete!==true);
  $('coverageNotice').hidden=running||!incomplete.length;
