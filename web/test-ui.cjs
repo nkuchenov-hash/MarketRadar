@@ -5,7 +5,7 @@ const memory=new Map();
 const storage={getItem:k=>memory.get(k)??null,setItem:(k,v)=>memory.set(k,v),removeItem:k=>memory.delete(k)};
 const context={document:{getElementById:id=>{assert(elements.has(id),'Missing HTML element: '+id);return elements.get(id)},documentElement:{dataset:{}}},localStorage:storage,sessionStorage:storage,matchMedia:()=>({matches:false,addEventListener(){}}),Intl,Date,URL,URLSearchParams,console,setTimeout,clearTimeout,alert:()=>{}};
 context.globalThis=context;
-const js=fs.readFileSync('web/app.js','utf8').replace(/\}\)\(\);\s*$/, 'globalThis.testApi={chooseOffers,displayKey,days,marketStage,emptyMarket,progressInfo,shopsWithoutOffers,brandGroups,tabJobId,rememberTabJob,selectionSections,selectionEligible};})();');
+const js=fs.readFileSync('web/app.js','utf8').replace(/\}\)\(\);\s*$/, 'globalThis.testApi={chooseOffers,displayKey,days,marketStage,emptyMarket,progressInfo,shopsWithoutOffers,brandGroups,tabJobId,rememberTabJob,selectionSections,selectionEligible,selectionRow};})();');
 vm.createContext(context);vm.runInContext(js,context);
 const {chooseOffers}=context.testApi;
 const row=(market_id,price,delivery_days,title,verified_detail=true)=>({market_id,price,delivery_days,title,verified_detail,condition:''});
@@ -134,3 +134,15 @@ assert.equal(JSON.stringify(screenEligible.map(o=>o.price).sort((a,b)=>a-b)),JSO
 const screenModels=context.testApi.brandGroups(screenEligible,policy)[0].modelGroups;
 assert.equal(screenModels.length,1);
 assert.equal(screenModels[0].stores.find(s=>s.id==='ozon').fastest.price,1223);
+
+const compactCard=context.testApi.selectionRow(screenModels[0]);
+assert.equal((compactCard.match(/class="compare-row"/g)||[]).length,1);
+assert(compactCard.includes('class="compare-content"'));
+assert(compactCard.includes('class="compare-listing-title"'));
+assert(compactCard.includes('class="compare-price-note"'));
+assert(compactCard.includes('Цена подтверждена'));
+assert(compactCard.includes('Wildberries'));
+assert(compactCard.includes('Ozon'));
+const compareCss=fs.readFileSync('web/style.css','utf8');
+assert(compareCss.includes('width:156px;height:180px'));
+assert(compareCss.includes('.compare-listing-title{grid-column:1/3}'));
