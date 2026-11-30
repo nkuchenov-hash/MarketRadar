@@ -37,3 +37,32 @@ assert.equal(result.offers.find(x=>x.sku==="low").eligibility,"unknown");
 assert.equal(result.audit.coverageComplete,false);
 assert(result.audit.skipped>0);
 console.log("Ozon core tests passed");
+
+
+// A confirmed price for an unrelated item must never set the internal frontier.
+const kettle="Чайник с Wifi Алиса";
+const kettleName="Умный электрочайник с Wi-Fi, работает с Алисой";
+const relay="Умное беспроводное WiFi реле для выключателей с Яндекс Алиса 10А с голосовым управлением";
+assert(matches(kettle,kettleName));
+assert(!matches(kettle,relay));
+assert(!matches(kettle,"WiFi реле для чайника с Алисой"));
+assert(!matches(kettle,"Обычный электрочайник"));
+assert(matches("Яндекс лампочка 1300","Умная лампа Яндекс E27 1300лм RGB"));
+assert(matches("Samsung SSD 990 Pro 2TB","SSD Samsung 990PRO 2 ТБ"));
+assert(!matches("Samsung SSD 990 Pro 2TB","SSD Samsung 990PRO 1 ТБ"));
+const inspected=[];
+const fake={
+  getLocation:async()=>({city:"Санкт-Петербург"}),
+  search:async()=>({items:[listing("relay",370,relay),listing("kettle",3000,kettleName)]}),
+  details:async({product})=>{
+    inspected.push(product);
+    return {sku:product,name:product==="relay"?relay:kettleName,price:product==="relay"?370:3000,
+      available:true,url:"https://www.ozon.ru/product/"+product+"/",
+      delivery:{options:[{title:"ПВЗ",dateText:"Завтра",priceBadge:"Входит в заказ"}]}};
+  }
+};
+const actual=await findOffers({query:kettle,city:"Санкт-Петербург"},fake);
+assert.deepEqual(inspected,["kettle"]);
+assert.equal(actual.offers[0].price,3000);
+assert.equal(actual.offers[0].eligibility,"timely");
+console.log("Descriptive query and false-reference regression passed");
