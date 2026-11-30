@@ -559,7 +559,8 @@ async def compare_discovered_model(job):
             matched=[{**o,"matched_selection_model":code} for o in branch["offers"]
                      if o.get("market_id")==shop and selection_model_code(o.get("title"))==code
                      and retail_identity_evidence(query,str(o.get("title","")))!="conflict"
-                     and not _RETAIL_ACCESSORY.search(normalize(str(o.get("title",""))))]
+                     and not _RETAIL_ACCESSORY.search(normalize(str(o.get("title",""))))
+                     and not re.search(r"\b(?:аппликаци[яию]|наклейк[аиу]|запчасть)\b",normalize(str(o.get("title",""))))]
             job["offers"].extend(matched)
             merge_market_offers(job,shop)
             state.update(previous)
@@ -580,6 +581,17 @@ def selection_price_reference(job, max_days):
                 if type(o.get("price")) in (int,float) and o["price"]>0
                 and type(o.get("delivery_days")) is int and 0<=o["delivery_days"]<=max_days
                 and (o.get("matched_selection_model") or not job.get("query") or retail_exact_product(job["query"],str(o.get("title",""))))),default=0)
+
+
+def selection_late_price_worth_showing(job, price, reference):
+    # Late listings are useful information even with the deadline exception
+    # switched off. Never recommend them as on-time or spend detail requests
+    # on them unless the configured exception permits it.
+    if not price:return False
+    if not reference:return True
+    policy=job.get("policy",{})
+    return price<reference and (not policy.get("allow_late",False) or
+                price*100<=reference*(100-policy.get("discount_percent",20)))
 
 
 def selection_candidate_competitive(job, card, reference):
@@ -612,8 +624,7 @@ def selection_visible_offers(job, offers):
         if key not in comparison or o["price"]<comparison[key]["price"]:comparison[key]=o
     keep=competitive+[o for o in comparison.values() if o not in competitive]
     return keep+[o for o in offers if type(o.get("delivery_days")) is int
-                 and o["delivery_days"]>max_days and policy.get("allow_late",False)
-                 and reference and o["price"]*100<=reference*(100-policy.get("discount_percent",20))]
+                 and o["delivery_days"]>max_days and selection_late_price_worth_showing(job,o["price"],reference)]
 
 
 def shared_verified_frontier(job, shop_id, max_days):
@@ -676,7 +687,9 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True):
         late=[c for c in rows if (d:=days(c.get("delivery_hint"))) is not None and d>max_days]
         if selection_search(job):
             reference=selection_price_reference(job,max_days)
-            selected=[c for c in rows if days(c.get("delivery_hint")) is not None and selection_candidate_competitive(job,c,reference)]
+            selected=[c for c in rows if (d:=days(c.get("delivery_hint"))) is not None and
+                      (selection_late_price_worth_showing(job,c.get("price"),reference) if d>max_days
+                       else selection_candidate_competitive(job,c,reference))]
             # Keep one local on-time listing for the competitive model even when
             # this shop is more expensive; don't spend extra detail visits on it.
             codes={selection_model_code(o.get("title")) for o in job.get("offers",[])+job.get("_shared_offers",[])
@@ -716,7 +729,9 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True):
         now=time.monotonic()
         if reference_started is None:reference_started=now
         competitive={(c["url"],c.get("price"),c.get("delivery_hint")) for c in cards
-                     if (selection_candidate_competitive(job,c,reference[0]) if selection_search(job)
+                     if ((selection_candidate_competitive(job,c,reference[0]) or
+                         ((d:=days(c.get("delivery_hint"))) is not None and d>max_days and
+                          selection_late_price_worth_showing(job,c.get("price"),reference[0]))) if selection_search(job)
                          else not c.get("price") or c["price"]<=reference[0]*1.05)}
         if competitive-seen:quiet=0
         else:quiet+=1
@@ -1175,8 +1190,12 @@ async def run_deep_market(job:dict,shop_id:str):
                    and not semantic_identity._explicit_conflict(job["query"],str(c.get("context","")))
                    and (not semantic or decisions.get(c["url"])=="match" or
                         strong_retail_listing_identity(job["query"],c))]
-            if later:
-                observed=listing_offer(shop_id,later[0])
+            if selection_search(job):
+                reference=selection_price_reference(job,max_days)
+                later=[c for c in later if selection_late_price_worth_showing(job,c.get("price"),reference)]
+            else:later=later[:1]
+            for card in later:
+                observed=listing_offer(shop_id,card)
                 observed["note"]="Цена из выдачи; доставка позже заданного срока, карточка товара не проверена"
                 job["offers"].append(observed)
                 state["coverage_complete"]=False

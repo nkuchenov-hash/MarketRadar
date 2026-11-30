@@ -108,9 +108,13 @@ console.log('Polaris model identity and false brand badge regression passed');
 const priceCase=[row('ym',4800,2,'Кettle'),row('wb',3160,14,'Кettle'),row('wb',3224,14,'Кettle'),row('wb',14003,4,'Кettle'),row('wb',14639,7,'Кettle'),row('wb',14764,7,'Кettle'),row('wb',17955,4,'Кettle'),row('wb',25015,7,'Кettle'),row('wb',5500,2,'Кettle'),row('ozon',4900,1,'Кettle')];
 const selectionEligible=context.testApi.selectionEligible;
 assert.equal(JSON.stringify(selectionEligible(priceCase,{...policy,allowLate:true}).map(o=>o.price)),JSON.stringify([4800,3160,3224,4900]));
-assert.equal(JSON.stringify(selectionEligible(priceCase,policy).map(o=>o.price)),JSON.stringify([4800,4900]));
+assert.equal(JSON.stringify(selectionEligible(priceCase,policy).map(o=>o.price)),JSON.stringify([4800,3160,3224,4900]));
 assert.equal(JSON.stringify(selectionEligible([...priceCase,row('ozon',3000,1,'Кettle')],{...policy,allowLate:true}).map(o=>o.price)),JSON.stringify([3000]));
 console.log('Global selection frontier: expensive late listings rejected, exception and dynamic repricing passed');
 
 const sameModelComparison=polaris.map((o,i)=>({...o,price:[3509,4403,4039][i],title:o.title.replace('1716CGLD','1725CGLD')}));
 assert.equal(JSON.stringify(selectionEligible(sameModelComparison,policy).map(o=>o.price).sort((a,b)=>a-b)),JSON.stringify([3509,4039,4403]));
+
+const lateKettle=[...sameModelComparison,row('wb',2504,4,'Tinton Life kettle'),row('wb',2803,7,'WIRLSS kettle'),row('wb',3224,14,'Other kettle'),row('wb',14003,4,'Expensive kettle')];
+assert.equal(JSON.stringify(selectionEligible(lateKettle,policy).map(o=>o.price).sort((a,b)=>a-b)),JSON.stringify([2504,2803,3224,3509,4039,4403]));
+assert.equal(JSON.stringify(selectionEligible(lateKettle,{...policy,allowLate:true}).map(o=>o.price).sort((a,b)=>a-b)),JSON.stringify([2504,2803,3509,4039,4403]));

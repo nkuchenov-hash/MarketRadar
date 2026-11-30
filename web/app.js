@@ -212,7 +212,8 @@ function selectionEligible(all,p){
  const codes=new Set(competitive.map(o=>modelCode(o)?.key).filter(Boolean));
  const comparison=new Map();
  for(const o of timely){const code=modelCode(o)?.key;if(!codes.has(code))continue;const key=code+'|'+shop(o);if(!comparison.has(key)||o.price<comparison.get(key).price)comparison.set(key,o)}
- return [...new Set([...competitive,...comparison.values()]),...all.filter(o=>days(o)>p.maxDays&&p.allowLate&&Number.isFinite(best)&&days(o)!==9999&&o.price*100<=best*(100-p.discount))];
+ const keep=new Set([...competitive,...comparison.values()]);
+ return all.filter(o=>keep.has(o)||(days(o)>p.maxDays&&days(o)!==9999&&o.price<best&&(!p.allowLate||!Number.isFinite(best)||o.price*100<=best*(100-p.discount))));
 }
 function selectionSections(groups,p,sort='price'){
  const timely=groups.filter(g=>g.best);
@@ -238,9 +239,9 @@ function renderSelection(all,status){
  const bestName=first?markets.find(x=>x[0]===shop(first.best))?.[1]:'';
  const summary=first?'Самый дешёвый вариант в срок — '+rub(first.best.price)+' на '+bestName+'. '+deliveryText(first.best)+'.':'Пока нет предложений с доставкой в срок.';
  $('bestSummary').hidden=false;
- $('bestSummary').innerHTML='<span class="muted">Подбор по характеристикам · '+esc(deadline(activePolicy,new Date(scanDate)))+'</span><strong>'+(first?'От '+rub(first.best.price):'Пока не найдено')+'</strong><span>'+esc(summary)+'</span>'+(cheapLate&&(!first||cheapLate.price<first.best.price)?'<span class="muted">Позже можно дешевле — '+rub(cheapLate.price)+' · '+esc(deliveryText(cheapLate))+'</span>':'');
+ $('bestSummary').innerHTML='<span class="muted">Подбор по характеристикам · '+esc(deadline(activePolicy,new Date(scanDate)))+'</span><strong>'+(first?'От '+rub(first.best.price):'Пока не найдено')+'</strong><span>'+esc(summary)+'</span>'+(cheapLate&&(!first||cheapLate.price<first.best.price)?'<span class="muted">Позже можно дешевле — '+rub(cheapLate.price)+' · '+esc(deliveryText(cheapLate))+(!activePolicy.allowLate?' · вне заданного срока':'')+'</span>':'');
  const controls='<div class="compare-toolbar"><strong>В срок · '+modelsInTime.length+'</strong><select id="selectionSort" aria-label="Сортировка"><option value="price">Сначала дешевле</option><option value="delivery">Сначала быстрее</option></select></div>';
- $('marketStatuses').innerHTML=controls+(timely.length?timely.map(g=>'<section class="compare-brand">'+(!g.unknown?'<div class="compare-brand-head"><strong>'+esc(g.brand)+'</strong><span>от '+rub(g.best.price)+'</span></div>':'')+byBrand(g)+'</section>').join(''):'<div class="empty">'+(running?'Ищем подходящие товары…':'В проверенной выдаче нет предложений в срок.')+'</div>')+(modelsLater.length?'<button type="button" class="outline compare-late-toggle" id="selectionLate" aria-expanded="'+showLaterSelection+'">'+(showLaterSelection?'Скрыть поздние предложения':'Показать предложения с более поздней доставкой')+' · '+modelsLater.length+'</button>':'')+(showLaterSelection?modelsLater.map(g=>selectionRow(g,true)).join(''):'');
+ $('marketStatuses').innerHTML=controls+(timely.length?timely.map(g=>'<section class="compare-brand">'+(!g.unknown?'<div class="compare-brand-head"><strong>'+esc(g.brand)+'</strong><span>от '+rub(g.best.price)+'</span></div>':'')+byBrand(g)+'</section>').join(''):'<div class="empty">'+(running?'Ищем подходящие товары…':'В проверенной выдаче нет предложений в срок.')+'</div>')+(modelsLater.length?'<button type="button" class="outline compare-late-toggle" id="selectionLate" aria-expanded="'+showLaterSelection+'">'+(showLaterSelection?'Скрыть поздние предложения':'Показать более дешёвые варианты с поздней доставкой')+' · '+modelsLater.length+'</button>':'')+(showLaterSelection?modelsLater.map(g=>selectionRow(g,true)).join(''):'');
  $('marketStatuses').classList.toggle('selection-grid',true);
  const sort=$('selectionSort');if(sort){sort.value=selectionSort;sort.onchange=()=>{selectionSort=sort.value;render()}}
  const later=$('selectionLate');if(later)later.onclick=()=>{showLaterSelection=!showLaterSelection;render()};

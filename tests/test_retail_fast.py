@@ -867,3 +867,13 @@ def test_selection_retains_three_market_prices_for_winning_model():
     offers[-1]["title"]="Чайник Polaris PWK 1841CGLD Wi-Fi с Алисой"
     job={"query":"Чайник wifi Алиса","comparison_kind":"selection","offers":offers,"policy":{"max_days":3}}
     assert sorted(o["price"] for o in m.selection_visible_offers(job,offers))==[3509,4039,4403]
+
+def test_selection_late_information_is_not_recommended_or_expensive():
+    from server import mobile_cloud as m
+    title="Чайник wifi Алиса"
+    offers=[{"market_id":"wb","title":title,"price":p,"delivery_days":d} for p,d in [(3509,1),(2504,4),(2803,7),(3224,14),(14003,4)]]
+    job={"query":title,"comparison_kind":"selection","offers":offers,"policy":{"max_days":3,"allow_late":False}}
+    assert [o["price"] for o in m.selection_visible_offers(job,offers)]==[3509,2504,2803,3224]
+    assert not m.selection_candidate_competitive(job,{"price":2504,"delivery_hint":"через 4 дня"},3509)
+    job["policy"]["allow_late"]=True
+    assert [o["price"] for o in m.selection_visible_offers(job,offers)]==[3509,2504,2803]
