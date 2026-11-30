@@ -38,11 +38,11 @@ def days(label, today=None):
 def amount(v):
     return int(v) if isinstance(v,(int,float)) and not isinstance(v,bool) and 100<=v<=50_000_000 else 0
 
-def candidates(rows, query, market, matches):
+def candidates(rows, query, market, matches, *, card_matches=None):
     found={}
     for x in rows:
         u=x.get("url","")
-        if not is_product_link(market,u) or not matches(query,x.get("title","")) or not amount(x.get("price")):
+        if not is_product_link(market,u) or not (card_matches(query,x) if card_matches else matches(query,x.get("title",""))) or not amount(x.get("price")):
             continue
         if x.get("source") not in ("dom","network","public_ssr"):continue
         old=found.get(u)
@@ -125,7 +125,8 @@ def offer(shop,x,verified=False,detail=None):
 
 async def run_fast(job,state,shop,exact_product):
     market={"wb":"Wildberries","ym":"Яндекс Маркет"}[shop]
-    url=sorted_search_url(MARKETS[market]["search"].format(q=quote(job["query"])))
+    from .mobile_cloud import retail_transport_query,retail_card_match,retail_exact_product
+    url=sorted_search_url(MARKETS[market]["search"].format(q=quote(retail_transport_query(job["query"]))))
     t=time.monotonic(); engine=None; ledger={}; confirmed={}; provisional={}; issues=[]
     policy=job.get("policy",{})
     max_days=policy.get("max_days",3); allow_late=policy.get("allow_late",False); discount_percent=policy.get("discount_percent",20)
@@ -305,7 +306,8 @@ async def run_public_catalog(job,state,shop,exact_product):
     state.update(phase="listing",coverage_complete=False,audit={"source":"public_catalog","coverageComplete":False})
     try:
         data=await asyncio.wait_for(asyncio.to_thread(fetch_public_search_html,url,max_pages=3,request_timeout=5,retries=0),timeout=12)
-        rows=candidates(data.get("links",[]),job["query"],market,exact_product)
+        rows=candidates(data.get("links",[]),job["query"],market,exact_product,
+                        card_matches=retail_card_match if exact_product is retail_exact_product else None)
         max_days=policy.get("max_days",3)
         eligible=publishable(rows,max_days,policy.get("allow_late",False),policy.get("discount_percent",20))
         later=[x for x in rows if (d:=days(x.get("delivery_hint"))) is not None and d>max_days]
@@ -313,6 +315,8 @@ async def run_public_catalog(job,state,shop,exact_product):
             eligible=[x for x in rows if days(x.get("delivery_hint")) is not None]
         elif later and later[0] not in eligible:eligible.append(later[0])
         offers=[offer(shop,x) for x in eligible]
+        for x in offers:
+            if not exact_product(job["query"],x["title"]):x["identity_evidence"]="explicit_card_features"
         job["offers"].extend(offers)
         state.update(state="partial" if rows else "blocked",candidates=len(data.get("links",[])),matching_cards=len(rows),checked=0,best_found=min((o["price"] for o in offers),default=0),best_verified=0)
         state["audit"].update(public_html=data.get("audit",{}),seconds=round(time.monotonic()-t,3))

@@ -50,7 +50,16 @@ const activeStates=['pending','searching','checking'];
 let previewJob=null,previewReady=false,previewBaseline=[],latestImprovement=null;
 function initialComparisonReady(offers,status,shops,p){
  const usable=offers.filter(o=>Number.isFinite(o.price)&&o.price>0&&days(o)<=p.maxDays);
- return usable.length>0&&shops.length>0&&shops.every(id=>usable.some(o=>shop(o)===id)||['complete','partial','blocked','error','empty','ok'].includes(status[id]?.state));
+ return usable.length>0&&shops.length>0&&shops.every(id=>usable.some(o=>shop(o)===id)||status[id]?.coverage_complete===true&&['complete','empty','ok'].includes(status[id]?.state));
+}
+function initialComparisonSettled(offers,status,shops,p){
+ return offers.some(o=>o.price>0&&days(o)<=p.maxDays)&&shops.length>0&&shops.every(id=>offers.some(o=>shop(o)===id&&o.price>0&&days(o)<=p.maxDays)||['complete','partial','blocked','error','empty','ok'].includes(status[id]?.state));
+}
+function marketplaceSummary(offers,status,shops,p,isRunning){
+ return shops.map(id=>{
+  const has=offers.some(o=>shop(o)===id&&o.price>0&&days(o)<=p.maxDays),m=status[id]||{};
+  return {id,label:has?'Есть предложения':m.state==='blocked'?'Доступ ограничен':m.state==='error'?'Ошибка поиска':isRunning&&(!m.state||activeStates.includes(m.state))?'Ищем':m.coverage_complete?'Нет предложений в срок':'Выдача неполная',has};
+ });
 }
 function improvedOffer(previous,current,p){
  const eligible=rows=>rows.filter(o=>o.price>0&&days(o)<=p.maxDays);
@@ -76,7 +85,7 @@ function updatePreview(){
  if(previewJob!==jobId)resetPreview();
  const all=offersOf(job||{});
  if(!previewReady){
-  if(initialComparisonReady(all,job?.markets||{},activeShops,activePolicy)){previewReady=true;previewBaseline=all}
+  if(initialComparisonSettled(all,job?.markets||{},activeShops,activePolicy)){previewReady=true;previewBaseline=all}
   return;
  }
  const next=improvedOffer(previewBaseline,all,activePolicy);
@@ -120,6 +129,14 @@ function renderProgress(){
  const background=backgroundChecking();
  const show=(starting||running)&&!background;$('searchProgress').hidden=!show;
  $('backgroundCheck').hidden=!background;
+ if(job){
+  const all=offersOf(job),status=job.markets||{};
+  const ready=initialComparisonReady(all,status,activeShops,activePolicy);
+  $('backgroundTitle').textContent=ready?'Уточняем предложения в фоне':'Продолжаем поиск на остальных площадках';
+  $('backgroundDetail').textContent=ready?'Уже можно сравнивать цены и переходить в магазины.':'Сравнение пока неполное. Найденные предложения доступны.';
+  $('marketCoverage').hidden=!activeShops.length;
+  updateHTML($('marketCoverage'),marketplaceSummary(all,status,activeShops,activePolicy,running).map(x=>'<span><i class="'+esc(x.id)+'"></i><strong>'+esc(markets.find(m=>m[0]===x.id)?.[1]||x.id)+'</strong> · '+esc(x.label)+'</span>').join(''));
+ }else $('marketCoverage').hidden=true;
  if(!show)return;
  const p=progressInfo(starting&&!running?{}:job?.markets||{},starting&&!running?policy.shops:activeShops.length?activeShops:policy.shops);
  $('progressLabel').textContent=starting&&!running?'Запускаем поиск':p.label;
@@ -335,7 +352,7 @@ function render(){
  renderProgress();renderImprovement();
  $('interpretedQuery').hidden=!job.search_query||job.search_query===job.query;
  $('interpretedQuery').textContent=job.search_query&&job.search_query!==job.query?'Ищем: '+job.search_query:'';
- $('resultsHeading').textContent=job.query;$('jobState').textContent=job.state==='running'?(backgroundChecking()?'Предварительные результаты':'Поиск выполняется'):job.state==='finished'?'Поиск завершён':job.state==='cancelled'?'Поиск остановлен':job.error||'Поиск завершён с ошибкой';
+ $('resultsHeading').textContent=job.query;$('jobState').textContent=job.state==='running'?(backgroundChecking()?(initialComparisonReady(offersOf(job),job.markets||{},activeShops,activePolicy)?'Предварительные результаты':'Частичные результаты'):'Поиск выполняется'):job.state==='finished'?'Поиск завершён':job.state==='cancelled'?'Поиск остановлен':job.error||'Поиск завершён с ошибкой';
  const all=offersOf(job).sort((a,b)=>a.price-b.price);const status=job.markets||{};
  if(job.comparison_kind==='selection'){renderSelection(all,status);return}
  $('marketStatuses').classList.toggle('selection-grid',false);

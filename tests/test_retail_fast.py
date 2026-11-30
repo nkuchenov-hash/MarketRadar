@@ -1026,3 +1026,28 @@ def test_selection_rejects_globally_dominated_speed_upgrade():
             [("ym",1014,2),("wb",1069,3),("ozon",1154,2),("wb",2575,1),("ozon",1223,0)]]
     job={"query":"Яндекс лампочка 1300 лм","offers":offers,"policy":{"max_days":3},"comparison_kind":"selection"}
     assert sorted(o["price"] for o in m.selection_visible_offers(job,offers))==[1014,1069,1154,1223]
+
+def test_equivalent_search_phrase_and_explicit_features():
+    from server import mobile_cloud as m
+    assert m.retail_transport_query("Чайник Wifi с Алисой")==m.retail_transport_query("Чайник Wi-Fi Алиса")
+    query="Чайник Wi-Fi с Алисой"
+    card={"title":"Polaris Чайник PWK 1725CGLD Wi-Fi IQ Home","context":"Работает с Алисой"}
+    assert m.retail_card_match(query,card)
+    assert m.strong_retail_listing_identity(query,card)
+    assert not m.retail_card_match(query,{**card,"context":"Не работает с Алисой"})
+    assert not m.retail_card_match(query,{**card,"context":"Цена 3992 рублей"})
+    assert not m.retail_card_match(query,{"title":"Умная лампочка Wi-Fi","context":"Работает с Алисой"})
+    assert not m.retail_card_match("Polaris PWK 1725CGLD",{"title":"Чайник Polaris PWK 1841CGLD","context":"PWK 1725CGLD"})
+    assert m.exact_discovered_listing("Лампа Яндекс 1300 лм","YNDX-00553","Умная лампочка Яндекс YNDX-00553 E27 1300 лм")
+    
+def test_missing_models_are_compared_on_all_selected_shops():
+    from server import mobile_cloud as m
+    a="Чайник Polaris PWK 1725CGLD Wi-Fi с Алисой"
+    b="Чайник Polaris PWK 1841CGLD Wi-Fi с Алисой"
+    job={"query":"Чайник Wi-Fi с Алисой","comparison_kind":"selection","shops":["ozon","ym","wb"],
+         "offers":[{"market_id":"ozon","title":a,"price":3509,"delivery_days":0},
+                   {"market_id":"ym","title":b,"price":4776,"delivery_days":1}],"policy":{"max_days":3}}
+    targets=m.selection_model_targets(job)
+    assert ("ozon","Polaris PWK 1841CGLD","PWK 1841CGLD") in targets
+    assert ("ym","Polaris PWK 1725CGLD","PWK 1725CGLD") in targets
+    assert targets[0][0]=="wb"
