@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import time
 import httpx
 
 async def run_ozon_mcp(job, state, exact_product):
@@ -9,9 +10,12 @@ async def run_ozon_mcp(job, state, exact_product):
     state["coverage_complete"] = False
     state["message"] = "Поиск Ozon"
     state["audit"] = {"source": "ozon_mcp"}
+    request_started=time.monotonic()
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(125, connect=5), trust_env=False) as client:
             response = await client.post(endpoint + "/search", json={"query": job["query"]})
+            state["sidecar_http_status"]=response.status_code
+            state["sidecar_response_seconds"]=round(time.monotonic()-request_started,3)
             response.raise_for_status()
             data = response.json()
         audit = data.get("audit", {})
@@ -60,6 +64,7 @@ async def run_ozon_mcp(job, state, exact_product):
         state["message"] = (f"Найдено {len(offers)} предложений; проверено {state['checked']}"
                             if offers else "Нет подтверждённых предложений с подходящей доставкой")
     except Exception as exc:
+        state["sidecar_response_seconds"]=round(time.monotonic()-request_started,3)
         state["state"] = "error"
         state["message"] = "Ozon: сервис поиска временно недоступен"
         state["failure_type"] = type(exc).__name__
