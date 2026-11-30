@@ -5,7 +5,7 @@ const memory=new Map();
 const storage={getItem:k=>memory.get(k)??null,setItem:(k,v)=>memory.set(k,v),removeItem:k=>memory.delete(k)};
 const context={document:{getElementById:id=>{assert(elements.has(id),'Missing HTML element: '+id);return elements.get(id)},documentElement:{dataset:{}}},localStorage:storage,sessionStorage:storage,matchMedia:()=>({matches:false,addEventListener(){}}),Intl,Date,URL,URLSearchParams,console,setTimeout,clearTimeout,alert:()=>{}};
 context.globalThis=context;
-const js=fs.readFileSync('web/app.js','utf8').replace(/\}\)\(\);\s*$/, 'globalThis.testApi={chooseOffers,displayKey,days,marketStage,emptyMarket,progressInfo,shopsWithoutOffers,brandGroups,tabJobId,rememberTabJob};})();');
+const js=fs.readFileSync('web/app.js','utf8').replace(/\}\)\(\);\s*$/, 'globalThis.testApi={chooseOffers,displayKey,days,marketStage,emptyMarket,progressInfo,shopsWithoutOffers,brandGroups,tabJobId,rememberTabJob,selectionSections};})();');
 vm.createContext(context);vm.runInContext(js,context);
 const {chooseOffers}=context.testApi;
 const row=(market_id,price,delivery_days,title,verified_detail=true)=>({market_id,price,delivery_days,title,verified_detail,condition:''});
@@ -70,3 +70,19 @@ assert.equal(context.testApi.tabJobId(),null);
 context.testApi.rememberTabJob('second-job');
 assert.equal(context.testApi.tabJobId(),'second-job');
 console.log('Independent tab search pointers passed');
+
+const kettles=[
+ {...row('wb',4888,2,'Умный электрический чайник с Алисой Wi-Fi WIRLSS',false),url:'https://www.wildberries.ru/catalog/12345678/detail.aspx'},
+ {...row('wb',5377,2,'Умный электрический чайник с Алисой Wi-Fi WIRLSS',false),url:'https://www.wildberries.ru/catalog/12345679/detail.aspx'},
+ {...row('wb',2803,7,'Электрический умный чайник с алисой wifi 1.7 л Tinton Life',false),url:'https://www.wildberries.ru/catalog/12345680/detail.aspx'},
+ {...row('ym',13000,8,'POLARIS Чайник электрический WiFi с Алисой',false),url:'https://market.yandex.ru/card/example/123456'}
+];
+const organized=context.testApi.selectionSections(context.testApi.brandGroups(kettles,policy),policy);
+assert.equal(organized.timely.length,1);
+assert.equal(organized.timely[0].brand,'WIRLSS');
+assert.equal(organized.timely[0].best.price,4888);
+assert.equal(organized.late.length,2);
+assert.equal(organized.late[0].brand,'Tinton Life');
+assert(!js.includes('Для этого бренда не найдено'));
+assert(fs.readFileSync('web/style.css','utf8').includes('#marketStatuses.selection-grid'));
+console.log('Compact comparison, recognized kettle brands and separate late alternatives passed');
