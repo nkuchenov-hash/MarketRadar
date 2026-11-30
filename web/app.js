@@ -9,11 +9,11 @@ const store=(key,v)=>{try{localStorage.setItem(key,v)}catch{}};
 let jobId=null,job=null,timer=null,starting=false,generation=0,activeQuery='',expanded=false,activeShops=[],retainedOffers=[],retainedMarkets={},running=false;
 const defaults={maxDays:3,allowLate:false,discount:20,searchMode:'auto',shops:['ozon','wb','ym']};
 const bounded=(v,min,max,fallback)=>Number.isFinite(Number(v))&&String(v).trim()!==''?Math.min(max,Math.max(min,Math.trunc(Number(v)))):fallback;
-function readPolicy(){try{const p=JSON.parse(stored('mr_policy','{}'));return {maxDays:bounded(p.maxDays,0,90,3),allowLate:!!p.allowLate,discount:bounded(p.discount,1,90,20),searchMode:['auto','fast','deep'].includes(p.searchMode)?p.searchMode:'auto',shops:Array.isArray(p.shops)&&p.shops.some(x=>defaults.shops.includes(x))?defaults.shops.filter(x=>p.shops.includes(x)):defaults.shops.slice()}}catch{return {...defaults,shops:defaults.shops.slice()}}}
+function readPolicy(){try{const p=JSON.parse(stored('mr_policy','{}'));return {maxDays:bounded(p.maxDays,0,90,3),allowLate:!!p.allowLate,discount:bounded(p.discount,1,90,20),searchMode:['auto','fast','deep'].includes(p.searchMode)?p.searchMode:'auto',comparisonMode:['auto','model','selection'].includes(p.comparisonMode)?p.comparisonMode:'auto',shops:Array.isArray(p.shops)&&p.shops.some(x=>defaults.shops.includes(x))?defaults.shops.filter(x=>p.shops.includes(x)):defaults.shops.slice()}}catch{return {...defaults,shops:defaults.shops.slice()}}}
 let policy=readPolicy(),activePolicy={...policy},scanDate=new Date().toISOString();
 const shopIds={ozon:'scanOzon',wb:'scanWb',ym:'scanYm'};
 function deadline(p,base=new Date()){const d=new Date(base);d.setDate(d.getDate()+p.maxDays);return 'Доставка до '+d.toLocaleDateString('ru-RU',{day:'numeric',month:'long'})+' · '+p.maxDays+' дн.'}
-function fillSettings(){for(const [m,id] of Object.entries(shopIds))$(id).checked=policy.shops.includes(m);$('searchMode').value=policy.searchMode;$('maxDays').value=policy.maxDays;$('allowLate').checked=policy.allowLate;$('discount').value=policy.discount;previewDeadline();}
+function fillSettings(){for(const [m,id] of Object.entries(shopIds))$(id).checked=policy.shops.includes(m);$('searchMode').value=policy.searchMode;$('comparisonMode').value=policy.comparisonMode||'auto';$('maxDays').value=policy.maxDays;$('allowLate').checked=policy.allowLate;$('discount').value=policy.discount;previewDeadline();}
 function previewDeadline(){$('discount').disabled=!$('allowLate').checked;$('deadlinePreview').textContent=deadline({maxDays:bounded($('maxDays').value,0,90,3)});}
 function updateDeadline(){$('deadlineLabel').textContent=deadline(policy);}
 function openSettings(){fillSettings();$('settings').showModal();}
@@ -32,7 +32,7 @@ setTheme(stored('mr_theme','system'));updateDeadline();fillSettings();$('consent
 $('theme').onchange=()=>setTheme($('theme').value);
 $('settingsButton').onclick=openSettings;$('editDeadline').onclick=openSettings;$('maxDays').oninput=previewDeadline;$('allowLate').onchange=previewDeadline;
 $('closeSettings').onclick=()=>$('settings').close();
-$('saveSettings').onclick=()=>{const shops=Object.keys(shopIds).filter(m=>$(shopIds[m]).checked);if(!shops.length){alert('Выберите хотя бы один магазин');return}if(!$('maxDays').reportValidity()||!$('discount').reportValidity())return;policy={maxDays:bounded($('maxDays').value,0,90,3),allowLate:$('allowLate').checked,discount:bounded($('discount').value,1,90,20),searchMode:$('searchMode').value,shops};store('mr_policy',JSON.stringify(policy));store('mr_consent',$('consent').checked?'yes':'no');updateDeadline();$('settings').close()};
+$('saveSettings').onclick=()=>{const shops=Object.keys(shopIds).filter(m=>$(shopIds[m]).checked);if(!shops.length){alert('Выберите хотя бы один магазин');return}if(!$('maxDays').reportValidity()||!$('discount').reportValidity())return;policy={maxDays:bounded($('maxDays').value,0,90,3),allowLate:$('allowLate').checked,discount:bounded($('discount').value,1,90,20),searchMode:$('searchMode').value,comparisonMode:$('comparisonMode').value,shops};store('mr_policy',JSON.stringify(policy));store('mr_consent',$('consent').checked?'yes':'no');updateDeadline();$('settings').close()};
 function view(name){for(const v of ['search','history','shops']){$(v+'View').hidden=v!==name;$(v+'Tab').classList.toggle('active',v===name)}if(name==='shops')renderShops()}
 $('searchTab').onclick=()=>view('search');
 $('historyTab').onclick=()=>{view('history');loadHistory()};$('shopsTab').onclick=()=>view('shops');
@@ -76,7 +76,7 @@ async function startSearch(retry=null){
  const q=retry?activeQuery:$('query').value.trim();if(q.length<3)return;
  if(!$('consent').checked){msg('Разрешите обработку сведений о товарах в настройках.');openSettings();return}
  starting=true;$('searchButton').disabled=true;updateSearchButton();renderProgress();
- try{const shops=retry||policy.shops;const p=retry?activePolicy:policy;const x=await api('/api/mobile/browser/start','POST',{query:q,shops,max_days:p.maxDays,allow_late:p.allowLate,discount_percent:p.discount,search_mode:p.searchMode||'auto'});if(!retry){activePolicy={...policy};activeShops=shops.slice();scanDate=new Date().toISOString();retainedOffers=[];retainedMarkets={};expanded=false;}else{retainedOffers=(job?.offers||[]).filter(o=>!shops.includes(shop(o)));retainedMarkets=Object.fromEntries(Object.entries(job?.markets||{}).filter(([id])=>!shops.includes(id)));}activeQuery=q;view('search');openJob(x.id)}
+ try{const shops=retry||policy.shops;const p=retry?activePolicy:policy;const x=await api('/api/mobile/browser/start','POST',{query:q,shops,max_days:p.maxDays,allow_late:p.allowLate,discount_percent:p.discount,search_mode:p.searchMode||'auto',comparison_mode:p.comparisonMode||'auto'});if(!retry){activePolicy={...policy};activeShops=shops.slice();scanDate=new Date().toISOString();retainedOffers=[];retainedMarkets={};expanded=false;}else{retainedOffers=(job?.offers||[]).filter(o=>!shops.includes(shop(o)));retainedMarkets=Object.fromEntries(Object.entries(job?.markets||{}).filter(([id])=>!shops.includes(id)));}activeQuery=q;view('search');openJob(x.id)}
  catch(e){msg(e.message)}
  finally{starting=false;$('searchButton').disabled=false;updateSearchButton();renderProgress()}
 }
@@ -169,16 +169,19 @@ function brandGroups(all,p){
 function renderSelection(all,status){
  const groups=brandGroups(all,activePolicy),eligible=groups.filter(g=>g.best),first=eligible[0];
  const names=groups.filter(g=>!g.unknown).length;
+ const bestByStore=markets.map(([id,name])=>({name,best:all.filter(o=>shop(o)===id&&days(o)<=activePolicy.maxDays).sort((a,b)=>a.price-b.price)[0]})).filter(x=>x.best);
+ const overview=bestByStore.map(x=>x.name+' — от '+rub(x.best.price)).join('; ');
+ const oldWorker=status.ozon?.audit?.comparison_supported===false;
  $('bestSummary').hidden=false;
- $('bestSummary').innerHTML='<span class="muted">Подбор по характеристикам · '+esc(deadline(activePolicy,new Date(scanDate)))+'</span><strong>'+(first?'От '+rub(first.best.price):'Пока нет предложений в срок')+'</strong><span class="muted">'+(first?esc(first.brand+' · '+(markets.find(x=>x[0]===shop(first.best))?.[1]||'')+' · '+deliveryText(first.best))+' · '+(first.best.verified_detail?'Цена подтверждена':'Цена из выдачи')+' · ':'')+names+' брендов с найденными предложениями. Модели могут различаться.</span>';
+ $('bestSummary').innerHTML='<span class="muted">Подбор по характеристикам · '+esc(deadline(activePolicy,new Date(scanDate)))+'</span><strong>'+(first?'От '+rub(first.best.price):'Пока нет предложений в срок')+'</strong><span class="muted">'+(first?esc(first.brand+' · '+(markets.find(x=>x[0]===shop(first.best))?.[1]||'')+' · '+deliveryText(first.best))+' · '+(first.best.verified_detail?'Цена подтверждена':'Цена из выдачи')+' · ':'')+names+' брендов с найденными предложениями. Модели могут различаться.</span>'+(overview?'<span class="muted">'+esc(overview)+'</span>':'');
  $('marketStatuses').innerHTML=groups.map(g=>'<article class="market-card selection-group"><div class="market-top"><strong>'+esc(g.brand)+'</strong><span class="muted">'+(g.best?'от '+rub(g.best.price):'Доставка позже')+'</span></div><div class="selection-stores">'+g.stores.filter(x=>activeShops.includes(x.id)).map(x=>{
   const o=x.best||x.later;
-  return '<div class="selection-store"><strong>'+esc(x.name)+'</strong>'+(o?'<div class="market-product">'+(img(o,'')||'<div class="product-image blank">Фото</div>')+'<h3>'+esc(o.title)+'</h3></div><div class="market-price">'+rub(o.price)+'</div><div class="market-detail">'+esc(deliveryText(o))+'</div><div class="market-detail">'+(o.verified_detail?'Подтверждено':'Цена из выдачи')+(o.condition?' · '+esc(o.condition):'')+'</div><a href="'+esc(link(o.url))+'" target="_blank" rel="noopener noreferrer">В магазин ↗</a>':'<div class="market-detail">'+esc(emptyMarket(status[x.id],running))+'</div>')+(x.best&&x.later&&x.later.price<x.best.price?'<div class="market-detail">Другая модель или более поздняя доставка: <a href="'+esc(link(x.later.url))+'" target="_blank" rel="noopener noreferrer">'+rub(x.later.price)+'</a> · '+esc(deliveryText(x.later))+'</div>':'')+'</div>';
+  return '<div class="selection-store"><strong>'+esc(x.name)+'</strong>'+(o?'<div class="market-product">'+(img(o,'')||'<div class="product-image blank">Фото</div>')+'<h3>'+esc(o.title)+'</h3></div><div class="market-price">'+rub(o.price)+'</div><div class="market-detail">'+esc(deliveryText(o))+'</div><div class="market-detail">'+(o.verified_detail?'Подтверждено':'Цена из выдачи')+(o.condition?' · '+esc(o.condition):'')+'</div><a href="'+esc(link(o.url))+'" target="_blank" rel="noopener noreferrer">В магазин ↗</a>':'<div class="market-detail">'+esc(running?'Ищем предложения…':status[x.id]?.state==='blocked'?'Доступ ограничен':'Для этого бренда не найдено')+'</div>')+(x.best&&x.later&&x.later.price<x.best.price?'<div class="market-detail">Другая модель или более поздняя доставка: <a href="'+esc(link(x.later.url))+'" target="_blank" rel="noopener noreferrer">'+rub(x.later.price)+'</a> · '+esc(deliveryText(x.later))+'</div>':'')+'</div>';
  }).join('')+'</div></article>').join('');
  $('marketStatuses').classList.toggle('selection-grid',true);
  $('extraSection').hidden=true;$('moreOffers').hidden=true;
  $('coverageNotice').hidden=running||activeShops.every(id=>status[id]?.coverage_complete===true);
- $('coverageNotice').textContent='Показаны найденные варианты по брендам. Это не сравнение одинаковых моделей; охват выдачи может быть неполным.';
+ $('coverageNotice').textContent='Показаны найденные варианты по брендам. Это не сравнение одинаковых моделей; охват выдачи может быть неполным.'+(oldWorker?' Ozon пока ограничивает поиск по цене.':'');
  $('retryResults').hidden=running||!missingShops().length;
  renderShops();
 }
