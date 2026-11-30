@@ -54,8 +54,9 @@ export function deliveryDays(value, today) {
 }
 const price = v => Number.isFinite(v)&&v>0;
 const dateMoscow = () => new Intl.DateTimeFormat("sv-SE",{timeZone:"Europe/Moscow",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
-export async function findOffers({query,alternateQuery,city,maxDays=3,lateRatio=0.2,pages=5},api,emit=()=>{}) {
+export async function findOffers({query,alternateQuery,city,maxDays=3,lateRatio=0.2,pages=5,comparisonKind="model"},api,emit=()=>{}) {
   const start=Date.now(), found=new Map(), issues=[];
+  const selection=comparisonKind==="selection";
   const today=dateMoscow();
   let scanned=0,checked=0,skipped=0;
   let location=await api.getLocation();
@@ -76,16 +77,22 @@ export async function findOffers({query,alternateQuery,city,maxDays=3,lateRatio=
   const seed=await scan("reference",{sort:"popular",pages:1,limit:36});
   const p=seed.map(x=>x.price).sort((a,b)=>a-b), n=p.length;
   const lower=n>=3?Math.floor((p[Math.floor((n-1)/2)]+p[Math.floor(n/2)])/4):0;
-  await scan("main",lower?{priceMin:lower}:{});
+  await scan("main",!selection&&lower?{priceMin:lower}:{});
   if(alternateQuery)await scan("alternate",{query:alternateQuery});
-  if(lower)await scan("low-price-audit",{priceMax:lower});
-  const candidates=[...found.values()].sort((a,b)=>a.price-b.price);
+  if(lower&&!selection)await scan("low-price-audit",{priceMax:lower});
+  let candidates=[...found.values()].sort((a,b)=>a.price-b.price);
+  if(selection){
+    // Round-robin observed brands; unknown brand records keep individual identity.
+    const buckets=new Map();
+    for(const x of candidates){const key=typeof x.brand==="string"&&x.brand.trim()?canon(x.brand):"unknown:"+canon(x.name);if(!buckets.has(key))buckets.set(key,[]);buckets.get(key).push(x);}
+    candidates=[];while(buckets.size){for(const [k,rows] of buckets){candidates.push(rows.shift());if(!rows.length)buckets.delete(k);}}
+  }
   const offers=[];let best=null;
   // Listing price is not guaranteed to equal detail price. The price frontier
   // is a bounded heuristic only; never report exhaustive coverage.
   for(const x of candidates) {
     if(checked>=60){skipped++;continue;}
-    if(best!==null&&x.price>best*1.05){skipped++;continue;}
+    if(!selection&&best!==null&&x.price>best*1.05){skipped++;continue;}
     checked++;
     try {
       const d=await api.details({product:x.sku,compact:false});
@@ -97,6 +104,7 @@ export async function findOffers({query,alternateQuery,city,maxDays=3,lateRatio=
       const total=selected?.fee!=null?d.price+selected.fee:null;
       if(total!==null&&selected.days!==null&&selected.days<=maxDays)best=best===null?total:Math.min(best,total);
       const offer={sku:String(d.sku),name:d.name,url:d.url,price:d.price,regular:d.priceRegular??null,listingPrice:x.price,
+        brand:typeof d.brand==="string"?d.brand:typeof x.brand==="string"?x.brand:"",model:typeof d.model==="string"?d.model:typeof x.model==="string"?x.model:"",
         image:d.images?.[0]??"",city:d.location?.city??location?.city??null,delivery:selected,deliveries,total};
       offers.push(offer);emit({event:"offer",offer});
     }catch(e){issues.push(String(x.sku)+": "+String(e.message).slice(0,180));}
@@ -106,5 +114,5 @@ export async function findOffers({query,alternateQuery,city,maxDays=3,lateRatio=
     o.eligibility=days==null||o.total==null?"unknown":days<=maxDays?"timely":best!==null&&o.total<=best*(1-lateRatio)?"late-discount":best===null?"no-timely-reference":"late";
   }
   return {offers:offers.sort((a,b)=>(a.total??a.price)-(b.total??b.price)),location,
-    audit:{source:"ozon_mcp",seconds:(Date.now()-start)/1000,scanned,candidates:candidates.length,checked,skipped,lower,issues,coverageComplete:false}};
+    audit:{source:"ozon_mcp",seconds:(Date.now()-start)/1000,scanned,candidates:candidates.length,checked,skipped,lower,issues,comparisonKind,coverageComplete:false}};
 }
