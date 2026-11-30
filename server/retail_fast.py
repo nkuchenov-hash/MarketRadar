@@ -308,7 +308,10 @@ async def run_public_catalog(job,state,shop,exact_product):
     try:
         data=await asyncio.wait_for(asyncio.to_thread(fetch_public_search_html,url,max_pages=3,request_timeout=5,retries=0),timeout=12)
         rows=candidates(data.get("links",[]),job["query"],market,exact_product)
-        eligible=publishable(rows,policy.get("max_days",3),policy.get("allow_late",False),policy.get("discount_percent",20))
+        max_days=policy.get("max_days",3)
+        eligible=publishable(rows,max_days,policy.get("allow_late",False),policy.get("discount_percent",20))
+        later=[x for x in rows if (d:=days(x.get("delivery_hint"))) is not None and d>max_days]
+        if later and later[0] not in eligible:eligible.append(later[0])
         offers=[offer(shop,x) for x in eligible]
         job["offers"].extend(offers)
         state.update(state="partial" if rows else "blocked",candidates=len(data.get("links",[])),matching_cards=len(rows),checked=0,best_found=min((o["price"] for o in offers),default=0),best_verified=0)
