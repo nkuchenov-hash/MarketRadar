@@ -553,7 +553,7 @@ def test_dynamic_cross_shop_pruning_preserves_local_and_late_offers(monkeypatch)
                 checked.append(url)
                 # Ozon completes while the first WB/Market detail batch runs.
                 if not shared:
-                    shared.append({"market_id":"ozon","price":1000,"delivery_days":2,"verified_detail":True})
+                    shared.append({"market_id":"ozon","title":Q,"price":1000,"delivery_days":2,"verified_detail":True})
                 return {"state":"blocked"}
         monkeypatch.setattr(mobile_cloud,"CloudBrowser",Engine)
         job={"query":Q,"offers":[],"_shared_offers":shared,"state":"running","errors":[],
@@ -647,7 +647,7 @@ def test_auto_listing_observer_streams_and_stops_with_reference(monkeypatch):
     late=row(1117208353,670,"через 14 дней",title)
     expensive=row(1117208354,1600,"завтра",title)
     offers=[]
-    shared=[{"market_id":"ozon","price":1116,"verified_detail":True,"delivery_days":3}]
+    shared=[{"market_id":"ozon","title":title,"price":1116,"verified_detail":True,"delivery_days":3}]
     job={"state":"running","query":query,"offers":offers,"_shared_offers":shared,"policy":{"max_days":3}}
     state={}
     now=[0.0]
@@ -748,3 +748,27 @@ def test_ozon_progressive_offer_visible_before_final_event(monkeypatch):
             release.set()
             await asyncio.gather(task,return_exceptions=True)
     asyncio.run(check())
+
+
+def test_product_category_required_before_global_price_cutoff():
+    from server import mobile_cloud as m
+    query="Чайник с Wifi Алиса"
+    relay="Умное беспроводное WiFi реле для выключателей с Яндекс Алиса 10А с голосовым управлением"
+    good="Умный электрочайник с Wi-Fi, работает с Алисой"
+    assert not m.retail_exact_product(query,relay)
+    assert not m.retail_exact_product(query,"WiFi реле для чайника с Алисой")
+    assert m.retail_exact_product(query,good)
+    assert m.strong_retail_listing_identity(query,{"title":good})
+    assert not m.retail_exact_product(query,"Электрочайник обычный")
+    job={"query":query,"offers":[{"market_id":"ozon","title":relay,"price":370,"delivery_days":1,"verified_detail":True}]}
+    assert m.shared_verified_frontier(job,"wb",3) is None
+    job["offers"].append({"market_id":"ozon","title":good,"price":3000,"delivery_days":1,"verified_detail":True})
+    assert m.shared_verified_frontier(job,"wb",3)==(3000,"ozon")
+    for query,good,bad in [
+        ("Розетка WiFi Алиса","Умная розетка Wi-Fi с Алисой","WiFi выключатель Алиса"),
+        ("Наушники Bluetooth","Беспроводные наушники Bluetooth","Bluetooth адаптер для наушников"),
+        ("Пылесос робот","Робот пылесос","Щетка для робот пылесоса"),
+        ("Samsung 990 Pro 2TB","SSD Samsung 990PRO 2 ТБ","SSD Samsung 990PRO 1 ТБ"),
+    ]:
+        assert m.retail_exact_product(query,good),query
+        assert not m.retail_exact_product(query,bad),query
