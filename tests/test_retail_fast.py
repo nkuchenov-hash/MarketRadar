@@ -637,3 +637,35 @@ def test_retail_incomplete_listing_recovered_from_detail(monkeypatch):
     assert len(job["offers"])==1
     assert job["offers"][0]["verified_detail"]
     assert not job["offers"][0]["identity_verified_ai"]
+
+
+def test_auto_listing_observer_streams_and_stops_with_reference(monkeypatch):
+    from server import mobile_cloud
+    query="Яндекс лампочка 1300 лм"
+    title="Умная лампочка Яндекс YNDX-00553 1300 лм"
+    timely=row(1117208352,1069,"завтра",title)
+    late=row(1117208353,670,"через 14 дней",title)
+    expensive=row(1117208354,1600,"завтра",title)
+    offers=[]
+    shared=[{"market_id":"ozon","price":1116,"verified_detail":True,"delivery_days":3}]
+    job={"state":"running","query":query,"offers":offers,"_shared_offers":shared,"policy":{"max_days":3}}
+    state={}
+    now=[0.0]
+    monkeypatch.setattr(mobile_cloud.time,"monotonic",lambda:now[0])
+    observer=mobile_cloud.retail_listing_observer(job,"wb",state,{})
+    cards=[timely,late,expensive]
+    assert not observer(cards,True)
+    assert sorted(x["price"] for x in offers)==[670,1069]
+    assert not any(x["verified_detail"] for x in offers)
+    for i in range(1,4):
+        now[0]=i*2
+        assert not observer(cards,True)
+    now[0]=8
+    assert observer(cards,True)
+    assert state["auto_listing_cutoff"]
+    assert state["auto_listing_reference"]==1116
+    assert not state["coverage_complete"]
+    # A missing confirmed reference never triggers this shortcut.
+    shared.clear()
+    assert not observer(cards,True)
+    assert not observer(cards,False)
