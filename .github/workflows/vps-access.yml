@@ -1,32 +1,57 @@
-name: Verify existing Russian VPS as real browser host
+name: MarketRadar VPS availability
 on:
   push:
     branches: [main]
     paths: [.github/workflows/vps-access.yml]
+  schedule:
+    - cron: '7,17,27,37,47,57 * * * *'
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: marketradar-vps-availability
+  cancel-in-progress: false
 jobs:
   vps:
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 5
     steps:
-      - name: Reach existing MarketRadar backend from public runner
+      - name: Verify public HTTPS, backend health and frontend
         shell: bash
         run: |
           python - <<'PY'
-          import socket, ssl, urllib.request, urllib.error
-          host='45.147.178.109'
-          for port in (22, 80, 443):
+          import json, socket, time, urllib.request
+          host = '45-147-178-109.sslip.io'
+          ip = '45.147.178.109'
+          base = 'https://' + host
+          def check():
+              with urllib.request.urlopen(base+'/health', timeout=12) as r:
+                  health = json.load(r)
+                  if r.status != 200 or health.get('ok') is not True:
+                      raise RuntimeError('Backend health not OK')
+              for path, marker in [('/', b'MarketRadar'), ('/static/app.js', b'function')]:
+                  with urllib.request.urlopen(base+path, timeout=12) as r:
+                      if r.status != 200 or marker not in r.read(524288):
+                          raise RuntimeError('Invalid frontend: '+path)
+              print('PUBLIC SITE AND BACKEND OK', flush=True)
+          for attempt in range(3):
               try:
-                  with socket.create_connection((host,port), timeout=8) as sock:
-                      print(f'VPS {host}:{port} TCP OPEN', flush=True)
-              except Exception as e:
-                  print(f'VPS {host}:{port} TCP UNREACHABLE {type(e).__name__}: {e}',flush=True)
-          for url in ('https://45-147-178-109.sslip.io/health','http://45.147.178.109/health'):
+                  check()
+                  break
+              except Exception as exc:
+                  print(f'Attempt {attempt+1}: {type(exc).__name__}: {exc}', flush=True)
+                  if attempt < 2:
+                      time.sleep(10)
+          else:
               try:
-                  with urllib.request.urlopen(url,timeout=12) as r:
-                      print(f'BACKEND {url} HTTP {r.status} {r.read(500).decode("utf8","replace")}',flush=True)
-              except Exception as e:
-                  print(f'BACKEND {url} FAILED {type(e).__name__}: {str(e)[:250]}',flush=True)
+                  print('DNS:', socket.getaddrinfo(host,443), flush=True)
+              except OSError as exc:
+                  print('DNS FAILED:', exc, flush=True)
+              for port in (22,80,443):
+                  try:
+                      with socket.create_connection((ip,port),timeout=5):
+                          print(f'TCP {port} OPEN',flush=True)
+                  except OSError as exc:
+                      print(f'TCP {port} FAILED: {exc}',flush=True)
+              raise SystemExit('MarketRadar public health check failed')
           PY
