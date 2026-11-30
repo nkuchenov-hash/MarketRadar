@@ -146,3 +146,18 @@ assert(compactCard.includes('Ozon'));
 const compareCss=fs.readFileSync('web/style.css','utf8');
 assert(compareCss.includes('width:156px;height:180px'));
 assert(compareCss.includes('.compare-listing-title{grid-column:1/3}'));
+
+const mixedBrands=[
+ {...row('ym',1014,2,'Умная лампочка Яндекс E27 RGB 1300 Лм (YNDX-00553)'),brand:'Яндекс',url:'ym1'},
+ {...row('wb',1069,3,'Умная лампочка YNDX-00553 E27 до 1300 лм, RGB, с Алисой Яндекс',false),brand:'Яндекс',url:'wb1'},
+ {...row('ozon',1154,2,'Умная лампочка Яндекс E27 RGB 1300 Лм (YNDX-00553)'),brand:'Яндекс',url:'oz1'},
+ {...row('wb',2575,1,'Умная лампочка YNDX-00553 E27 1300 Лм Яндекс'),brand:'Яндекс',url:'wb2'},
+ {...row('ozon',1223,0,'Умная лампочка Яндекс YNDX-00553 E27, до 1300 лм, светодиодная, работает с Алисой, цветная'),brand:'',url:'oz2'}
+];
+const mixedEligible=selectionEligible(mixedBrands,policy);
+assert.deepEqual(JSON.parse(JSON.stringify(mixedEligible.map(o=>o.price))),[1014,1069,1154,1223]);
+const mixedGroups=context.testApi.brandGroups(mixedEligible,policy);
+assert.equal(mixedGroups.length,1);
+assert.equal(mixedGroups[0].modelGroups.length,1);
+assert.equal(mixedGroups[0].modelGroups[0].stores.find(s=>s.id==='ozon').fastest.price,1223);
+assert.equal(context.testApi.brandGroups(mixedBrands,policy)[0].modelGroups[0].stores.find(s=>s.id==='wb').fastest,undefined);

@@ -747,7 +747,12 @@ def selection_visible_offers(job, offers):
         cheapest=min(group,key=lambda o:(o["price"],o["delivery_days"]))
         fastest=min(group,key=lambda o:(o["delivery_days"],o["price"]))
         keep.append(cheapest)
-        if fastest["delivery_days"]<cheapest["delivery_days"]:keep.append(fastest)
+        if fastest["delivery_days"]<cheapest["delivery_days"] and not any(
+                o is not fastest and selection_model_code(o.get("title"))==selection_model_code(fastest.get("title"))
+                and o["price"]<=fastest["price"] and o["delivery_days"]<=fastest["delivery_days"]
+                and (o["price"]<fastest["price"] or o["delivery_days"]<fastest["delivery_days"])
+                for o in timely):
+            keep.append(fastest)
     late=[]
     for o in offers:
         if type(o.get("delivery_days")) is not int or o["delivery_days"]<=max_days:continue

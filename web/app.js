@@ -179,7 +179,7 @@ function brandGroups(all,p){
  // Recognize explicit brand names in titles when a store has no brand field.
  // Unrecognized brands stay separate, not merged into a fictitious brand.
  for(const brand of ['WIRLSS','Tinton Life','NoxLab','Redmond','Polaris','Xiaomi','Viomi','Kitfort','Tefal','Bosch','Philips','Samsung','Smeg','Gorenje','Haier','Midea','DeLonghi','LG','Apple','Honor','Huawei','Яндекс','Sber','Aqara','Dreame','Roborock','Scarlett','Vitek','Bork','Maunfeld','Russell Hobbs','Beko','Hyundai','Rondell','Remez','Atvel','BBK','Sencor','Endever','Kambrook','Zigmund & Shtain','Moulinex','Rawmid','Timberk','Aceline','DEXP'])if(!known.has(brand.toLowerCase()))known.set(brand.toLowerCase(),brand);
- const groups=new Map();
+ const resolvedBrands=new Map();
  for(const o of all){
   const title=clean(o.title).toLowerCase(),explicit=cleanBrand(o.brand);
   let brand=explicit;
@@ -188,7 +188,21 @@ function brandGroups(all,p){
    const actual=hits.filter(([k])=>!(['яндекс','sber','aqara'].includes(k)&&/алис|совместим|работает с|умн\w* дом/i.test(title)));
    if(actual.length===1)brand=actual[0][1];
   }
-  const key=brand?'brand:'+brand.toLowerCase():'unknown:'+shop(o)+':'+(o.url||clean(o.title));
+  const code=modelCode(o);
+  // Manufacturer-specific YNDX identifiers distinguish Yandex products
+  // from third-party devices merely compatible with Alice.
+  if(!brand&&code?.key.startsWith('YNDX'))brand='Яндекс';
+  resolvedBrands.set(o,brand);
+ }
+ const codeBrands=new Map();
+ for(const [o,brand] of resolvedBrands){const code=modelCode(o)?.key;if(code&&brand){if(!codeBrands.has(code))codeBrands.set(code,new Map());codeBrands.get(code).set(brand.toLowerCase(),brand)}}
+ const groups=new Map();
+ for(const o of all){
+  let brand=resolvedBrands.get(o);
+  const code=modelCode(o);
+  const peers=codeBrands.get(code?.key);
+  if(!brand&&peers?.size===1)brand=[...peers.values()][0];
+  const key=brand?'brand:'+brand.toLowerCase():code?'unbranded-model:'+code.key:'unknown:'+shop(o)+':'+(o.url||clean(o.title));
   if(!groups.has(key))groups.set(key,{brand:brand||'Бренд не указан',unknown:!brand,offers:[]});
   groups.get(key).offers.push(o);
  }
@@ -201,14 +215,14 @@ function brandGroups(all,p){
    const code=modelCode(o);
    // No shared SKU evidence: keep listings separate; equal brand alone is
    // never evidence that two listings are the same model.
-   const key=code&&!g.unknown?'model:'+code.key:'listing:'+shop(o)+':'+(o.url||o.title);
+   const key=code?'model:'+code.key:'listing:'+shop(o)+':'+(o.url||o.title);
    if(!buckets.has(key))buckets.set(key,{code,offers:[]});
    buckets.get(key).offers.push(o);
   }
   const modelGroups=[...buckets.values()].map(m=>{
    const t=m.offers.filter(o=>days(o)<=p.maxDays),l=m.offers.filter(o=>days(o)>p.maxDays&&days(o)!==9999);
    return {...m,brand:g.brand,unknown:g.unknown,best:t[0],later:l[0],
-    stores:markets.map(([id,name])=>{const rows=t.filter(o=>shop(o)===id);const best=rows[0];const fastest=rows.slice().sort((a,b)=>days(a)-days(b)||a.price-b.price)[0];return {id,name,best,fastest:best&&fastest&&days(fastest)<days(best)?fastest:undefined,later:l.find(o=>shop(o)===id)}})};
+    stores:markets.map(([id,name])=>{const rows=t.filter(o=>shop(o)===id);const best=rows[0];const fastest=rows.slice().sort((a,b)=>days(a)-days(b)||a.price-b.price)[0];return {id,name,best,fastest:best&&fastest&&days(fastest)<days(best)&&!t.some(o=>o!==fastest&&o.price<=fastest.price&&days(o)<=days(fastest)&&(o.price<fastest.price||days(o)<days(fastest)))?fastest:undefined,later:l.find(o=>shop(o)===id)}})};
   }).sort((a,b)=>(a.best?.price??Infinity)-(b.best?.price??Infinity)||(a.later?.price??Infinity)-(b.later?.price??Infinity));
   return {...g,stores,best:timely[0],later:late[0],models:modelGroups.length,modelGroups};
  }).sort((a,b)=>(a.best?.price??Infinity)-(b.best?.price??Infinity)||(a.later?.price??Infinity)-(b.later?.price??Infinity));
@@ -220,7 +234,7 @@ function selectionEligible(all,p){
  const comparison=new Map(),independent=[],modelBest=new Map();
  for(const o of timely){const code=modelCode(o)?.key;if(!code){independent.push(o);continue}const key=code+'|'+shop(o);if(!comparison.has(key))comparison.set(key,[]);comparison.get(key).push(o);modelBest.set(code,Math.min(modelBest.get(code)??Infinity,o.price))}
  const keep=new Set(independent);
- for(const rows of comparison.values()){const cheapest=rows.slice().sort((a,b)=>a.price-b.price||days(a)-days(b))[0];const fastest=rows.slice().sort((a,b)=>days(a)-days(b)||a.price-b.price)[0];keep.add(cheapest);if(days(fastest)<days(cheapest))keep.add(fastest)}
+ for(const rows of comparison.values()){const cheapest=rows.slice().sort((a,b)=>a.price-b.price||days(a)-days(b))[0];const fastest=rows.slice().sort((a,b)=>days(a)-days(b)||a.price-b.price)[0];keep.add(cheapest);if(days(fastest)<days(cheapest)&&!timely.some(o=>o!==fastest&&modelCode(o)?.key===modelCode(fastest)?.key&&o.price<=fastest.price&&days(o)<=days(fastest)&&(o.price<fastest.price||days(o)<days(fastest))))keep.add(fastest)}
  return all.filter(o=>{if(keep.has(o))return true;if(days(o)<=p.maxDays||days(o)===9999)return false;const ref=modelBest.get(modelCode(o)?.key)??best;return o.price<ref&&(!p.allowLate||!Number.isFinite(ref)||o.price*100<=ref*(100-p.discount))});
 }
 function selectionSections(groups,p,sort='price'){

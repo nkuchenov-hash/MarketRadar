@@ -1018,3 +1018,11 @@ def test_detail_pruning_retains_faster_and_unknown_delivery_and_new_models():
     assert not m.selection_detail_dominated(job,{"title":a,"price":5191,"delivery_hint":"завтра","url":"b"},"wb")
     assert not m.selection_detail_dominated(job,{"title":b,"price":8200,"delivery_hint":"через 3 дня","url":"b"},"wb")
     assert not m.selection_detail_dominated(job,{"title":a,"price":5000,"url":"b"},"wb")
+
+def test_selection_rejects_globally_dominated_speed_upgrade():
+    from server import mobile_cloud as m
+    title="Умная лампочка Яндекс YNDX-00553 1300 лм"
+    offers=[{"market_id":s,"title":title,"price":p,"delivery_days":d} for s,p,d in
+            [("ym",1014,2),("wb",1069,3),("ozon",1154,2),("wb",2575,1),("ozon",1223,0)]]
+    job={"query":"Яндекс лампочка 1300 лм","offers":offers,"policy":{"max_days":3},"comparison_kind":"selection"}
+    assert sorted(o["price"] for o in m.selection_visible_offers(job,offers))==[1014,1069,1154,1223]
