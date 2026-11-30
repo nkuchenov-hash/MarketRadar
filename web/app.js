@@ -208,12 +208,10 @@ function brandGroups(all,p){
 let showLaterSelection=false,selectionSort='price';
 function selectionEligible(all,p){
  const timely=all.filter(o=>days(o)<=p.maxDays),best=Math.min(...timely.map(o=>o.price));
- const competitive=timely.filter(o=>o.price<=best*1.05);
- const codes=new Set(competitive.map(o=>modelCode(o)?.key).filter(Boolean));
- const comparison=new Map();
- for(const o of timely){const code=modelCode(o)?.key;if(!codes.has(code))continue;const key=code+'|'+shop(o);if(!comparison.has(key)||o.price<comparison.get(key).price)comparison.set(key,o)}
- const keep=new Set([...competitive,...comparison.values()]);
- return all.filter(o=>keep.has(o)||(days(o)>p.maxDays&&days(o)!==9999&&o.price<best&&(!p.allowLate||!Number.isFinite(best)||o.price*100<=best*(100-p.discount))));
+ const comparison=new Map(),independent=[],modelBest=new Map();
+ for(const o of timely){const code=modelCode(o)?.key;if(!code){independent.push(o);continue}const key=code+'|'+shop(o);if(!comparison.has(key)||o.price<comparison.get(key).price)comparison.set(key,o);modelBest.set(code,Math.min(modelBest.get(code)??Infinity,o.price))}
+ const keep=new Set([...independent,...comparison.values()]);
+ return all.filter(o=>{if(keep.has(o))return true;if(days(o)<=p.maxDays||days(o)===9999)return false;const ref=modelBest.get(modelCode(o)?.key)??best;return o.price<ref&&(!p.allowLate||!Number.isFinite(ref)||o.price*100<=ref*(100-p.discount))});
 }
 function selectionSections(groups,p,sort='price'){
  const timely=groups.filter(g=>g.best);

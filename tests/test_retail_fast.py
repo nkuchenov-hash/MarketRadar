@@ -774,7 +774,7 @@ def test_product_category_required_before_global_price_cutoff():
         assert not m.retail_exact_product(query,bad),query
 
 
-def test_selection_prunes_expensive_other_brands(monkeypatch):
+def test_selection_preserves_alternative_brands(monkeypatch):
     from server import mobile_cloud as m
     assert m.comparison_kind("Чайник с Wifi Алиса")=="selection"
     assert m.comparison_kind("Чайник 1.7 л")=="selection"
@@ -793,7 +793,7 @@ def test_selection_prunes_expensive_other_brands(monkeypatch):
     state={}
     observer=m.retail_listing_observer(job,"wb",state,{})
     for _ in range(10):assert not observer([cheap,costly],True)
-    assert {(x["brand"],x["price"]) for x in job["offers"]}=={("Redmond",2200)}
+    assert {(x["brand"],x["price"]) for x in job["offers"]}=={("Redmond",2200),("Polaris",7000)}
 
 
 def test_parallel_tab_jobs_queue_only_ozon(monkeypatch):
@@ -866,7 +866,7 @@ def test_selection_retains_three_market_prices_for_winning_model():
             [("ozon",3509,0),("wb",4039,3),("ym",4403,1),("wb",14003,4),("ym",5500,2)]]
     offers[-1]["title"]="Чайник Polaris PWK 1841CGLD Wi-Fi с Алисой"
     job={"query":"Чайник wifi Алиса","comparison_kind":"selection","offers":offers,"policy":{"max_days":3}}
-    assert sorted(o["price"] for o in m.selection_visible_offers(job,offers))==[3509,4039,4403]
+    assert sorted(o["price"] for o in m.selection_visible_offers(job,offers))==[3509,4039,4403,5500]
 
 def test_selection_late_information_is_not_recommended_or_expensive():
     from server import mobile_cloud as m
@@ -877,3 +877,14 @@ def test_selection_late_information_is_not_recommended_or_expensive():
     assert not m.selection_candidate_competitive(job,{"price":2504,"delivery_hint":"через 4 дня"},3509)
     job["policy"]["allow_late"]=True
     assert [o["price"] for o in m.selection_visible_offers(job,offers)]==[3509,2504,2803]
+
+def test_selection_model_price_frontiers_are_independent():
+    from server import mobile_cloud as m
+    a="Чайник Polaris PWK 1725CGLD Wi-Fi с Алисой"
+    b="Чайник Polaris PWK 1841CGLD Wi-Fi с Алисой"
+    offers=[{"market_id":"wb","title":t,"price":p,"delivery_days":d} for t,p,d in [(a,4000,2),(a,14000,2),(b,8200,1),(b,6000,7)]]
+    job={"query":"Чайник wifi Алиса","comparison_kind":"selection","offers":offers,"policy":{"max_days":3,"allow_late":True,"discount_percent":20}}
+    assert m.selection_model_reference(job,{"title":a},3,"wb")==4000
+    assert m.selection_model_reference(job,{"title":b},3,"wb")==8200
+    assert m.selection_model_reference(job,{"title":"unknown model"},3,"wb")==0
+    assert sorted(o["price"] for o in m.selection_visible_offers(job,offers))==[4000,6000,8200]

@@ -594,6 +594,16 @@ def selection_late_price_worth_showing(job, price, reference):
                 price*100<=reference*(100-policy.get("discount_percent",20)))
 
 
+def selection_model_reference(job, card, max_days, shop_id=None):
+    code=selection_model_code(card.get("title"))
+    if not code:return 0
+    return min((o["price"] for o in job.get("offers",[])+job.get("_shared_offers",[])
+                if selection_model_code(o.get("title"))==code
+                and (shop_id is None or o.get("market_id")==shop_id)
+                and type(o.get("delivery_days")) is int and 0<=o["delivery_days"]<=max_days
+                and type(o.get("price")) in (int,float) and o["price"]>0),default=0)
+
+
 def selection_candidate_competitive(job, card, reference):
     from .retail_fast import days
     policy=job.get("policy",{})
@@ -613,18 +623,24 @@ def selection_visible_offers(job, offers):
     max_days=policy.get("max_days",3)
     reference=selection_price_reference(job,max_days)
     timely=[o for o in offers if type(o.get("delivery_days")) is int and 0<=o["delivery_days"]<=max_days]
-    competitive=[o for o in timely if not reference or o["price"]<=reference*1.05]
-    codes={selection_model_code(o.get("title")) for o in competitive}-{""}
-    # Price frontier selects models, not the stores displayed for those models.
+    # Retain every distinct model. Only suppress redundant listings within a
+    # proven model and marketplace; uncertain identities remain independent.
     comparison={}
+    keep=[]
     for o in timely:
         code=selection_model_code(o.get("title"))
-        if code not in codes:continue
+        if not code:
+            keep.append(o)
+            continue
         key=(code,o.get("market_id"))
-        if key not in comparison or o["price"]<comparison[key]["price"]:comparison[key]=o
-    keep=competitive+[o for o in comparison.values() if o not in competitive]
-    return keep+[o for o in offers if type(o.get("delivery_days")) is int
-                 and o["delivery_days"]>max_days and selection_late_price_worth_showing(job,o["price"],reference)]
+        if key not in comparison or (o["price"],o["delivery_days"])<(comparison[key]["price"],comparison[key]["delivery_days"]):comparison[key]=o
+    keep+=list(comparison.values())
+    late=[]
+    for o in offers:
+        if type(o.get("delivery_days")) is not int or o["delivery_days"]<=max_days:continue
+        own=selection_model_reference(job,o,max_days)
+        if selection_late_price_worth_showing(job,o["price"],own or reference):late.append(o)
+    return keep+late
 
 
 def shared_verified_frontier(job, shop_id, max_days):
@@ -688,20 +704,19 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True):
         if selection_search(job):
             reference=selection_price_reference(job,max_days)
             selected=[c for c in rows if (d:=days(c.get("delivery_hint"))) is not None and
-                      (selection_late_price_worth_showing(job,c.get("price"),reference) if d>max_days
-                       else selection_candidate_competitive(job,c,reference))]
-            # Keep one local on-time listing for the competitive model even when
-            # this shop is more expensive; don't spend extra detail visits on it.
-            codes={selection_model_code(o.get("title")) for o in job.get("offers",[])+job.get("_shared_offers",[])
-                   if type(o.get("delivery_days")) is int and 0<=o["delivery_days"]<=max_days
-                   and (not reference or o["price"]<=reference*1.05)}-{""}
-            retained=set()
-            for c in rows:
+                      (selection_late_price_worth_showing(job,c.get("price"),selection_model_reference(job,c,max_days) or reference)
+                       if d>max_days else True)]
+            # Keep the cheapest local listing for every reliably identified model.
+            best_by_model={}
+            independent=[]
+            for c in selected:
                 code=selection_model_code(c.get("title"))
-                d=days(c.get("delivery_hint"))
-                if code in codes and code not in retained and d is not None and 0<=d<=max_days:
-                    if c not in selected:selected.append(c)
-                    retained.add(code)
+                if not code:
+                    independent.append(c)
+                    continue
+                key=(code,days(c.get("delivery_hint"))>max_days)
+                if key not in best_by_model or c["price"]<best_by_model[key]["price"]:best_by_model[key]=c
+            selected=independent+list(best_by_model.values())
         else:
             selected=timely[:1]+late[:1]
         for c in selected:
@@ -714,12 +729,8 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True):
                 old.update(x)
         state["candidates"]=len(cards)
         state["coverage_complete"]=False
-        if not bounded:return False
-        if selection_search(job):
-            price=selection_price_reference(job,max_days)
-            reference=(price,"selection") if price else None
-        else:
-            reference=shared_verified_frontier(job,shop_id,max_days)
+        if not bounded or selection_search(job):return False
+        reference=shared_verified_frontier(job,shop_id,max_days)
         if not reference or not sorted_confirmed or (not timely and not selection_search(job)):
             quiet=0
             reference_started=None
@@ -891,8 +902,8 @@ async def run_deep_market(job:dict,shop_id:str):
                         return
                     batch = candidates[offset:offset+24]
                     if auto_retail and selection_search(job):
-                        selection_reference=selection_price_reference(job,job.get("policy",{}).get("max_days",3))
-                        kept=[c for c in batch if selection_candidate_competitive(job,c,selection_reference)]
+                        limit_days=job.get("policy",{}).get("max_days",3)
+                        kept=[c for c in batch if selection_candidate_competitive(job,c,selection_model_reference(job,c,limit_days,shop_id))]
                         state["selection_ai_pruned"]=state.get("selection_ai_pruned",0)+len(batch)-len(kept)
                         batch=kept
                     elif auto_retail:
@@ -975,7 +986,7 @@ async def run_deep_market(job:dict,shop_id:str):
                 d=days(candidate.get("delivery_hint"))
                 price=candidate.get("price") or 0
                 if selection_search(job) and auto_retail:
-                    selection_reference=selection_price_reference(job,max_days)
+                    selection_reference=selection_model_reference(job,candidate,max_days,shop_id)
                     if not selection_candidate_competitive(job,candidate,selection_reference):
                         pruned+=1
                         continue
@@ -1192,7 +1203,7 @@ async def run_deep_market(job:dict,shop_id:str):
                         strong_retail_listing_identity(job["query"],c))]
             if selection_search(job):
                 reference=selection_price_reference(job,max_days)
-                later=[c for c in later if selection_late_price_worth_showing(job,c.get("price"),reference)]
+                later=[c for c in later if selection_late_price_worth_showing(job,c.get("price"),selection_model_reference(job,c,max_days) or reference)]
             else:later=later[:1]
             for card in later:
                 observed=listing_offer(shop_id,card)
