@@ -361,3 +361,101 @@ async def run_specialist(job,state,shop,exact_product,endpoint):
         state.update(state="error",message="Отдельный сервис недоступен",failure_type=type(e).__name__)
     finally:
         state["phase"]="done"
+
+
+async def run_ozon_progressive(job,state,exact_product,legacy):
+    """Negotiate an optional stream with the existing private Ozon worker.
+
+    Old workers use their original adapter. Do not start a second search
+    after a streaming request has been accepted.
+    """
+    import os
+    import json
+    import httpx
+    endpoint=os.environ.get("MARKETRADAR_OZON_MCP_URL","").rstrip("/")
+    try:
+        async with httpx.AsyncClient(timeout=1.5,trust_env=False) as probe:
+            health=await probe.get(endpoint+"/health")
+            streaming=health.is_success and health.json().get("streaming") is True
+    except Exception:
+        streaming=False
+    if not streaming:
+        await legacy(job,state,exact_product)
+        return
+    start=time.monotonic()
+    state.update(state="searching",message="Поиск Ozon",coverage_complete=False,
+                 audit={"source":"ozon_mcp","transport":"ndjson"})
+    ledger={}
+    max_days=job.get("policy",{}).get("max_days",3)
+    def accept(o):
+        if job["state"]!="running" or not isinstance(o,dict):return
+        title=str(o.get("name") or "")
+        url=str(o.get("url") or "")
+        p=amount(o.get("price"))
+        d=o.get("delivery") or {}
+        n=d.get("days")
+        fee=d.get("fee")
+        if not exact_product(job["query"],title) or not is_product_link("Ozon",url) or not p:return
+        if type(n) is not int or n<0 or type(fee) not in (int,float) or not 0<=fee<=50_000_000:return
+        regular=o.get("regular")
+        conditional=type(regular) in (int,float) and regular>p
+        x={"market_id":"ozon","title":title[:240],"url":url,"price":p,
+           "listing_price":o.get("listingPrice"),"detail_price":p,"detail_price_source":"ozon_mcp",
+           "image_url":str(o.get("image") or "")[:900],"delivery":str(d.get("date") or "")[:100],
+           "delivery_days":n,"delivery_fee":fee,"total_price":p+fee,
+           "price_regular":regular,"delivery_city":o.get("city"),"verified_detail":True,
+           "identity_verified_ai":False,"identity_evidence":"title_rules_and_product_page",
+           "condition":"Цена с Ozon Картой" if conditional else "",
+           "note":"Цена проверена в карточке Ozon"}
+        key=(url,p,n,fee)
+        if key in ledger:return
+        ledger[key]=x
+        job["offers"].append(x)
+        if n<=max_days:
+            if "first_offer_seconds" not in state:
+                state["first_offer_seconds"]=round(time.monotonic()-start,3)
+            state["best_found"]=state["best_verified"]=min(
+                (v["price"] for v in ledger.values() if v["delivery_days"]<=max_days),default=0)
+        state["message"]="Найдено предложений: "+str(len(ledger))
+    def finish(result):
+        for o in result.get("offers",[]):accept(o)
+        audit=result.get("audit",{})
+        state.update(audit={**audit,"source":"ozon_mcp","transport":"ndjson"},
+                     candidates=int(audit.get("candidates",0)),checked=int(audit.get("checked",0)),
+                     state="partial",phase="done",coverage_complete=False)
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(125,connect=5),trust_env=False) as client:
+            async with client.stream("POST",endpoint+"/search",headers={"Accept":"application/x-ndjson"},
+                                     json={"query":job["query"]}) as response:
+                state["sidecar_http_status"]=response.status_code
+                response.raise_for_status()
+                if "application/x-ndjson" not in response.headers.get("content-type",""):
+                    await response.aread()
+                    finish(response.json())
+                    return
+                done=False
+                async for line in response.aiter_lines():
+                    if job["state"]!="running":return
+                    if not line.strip():continue
+                    if len(line)>2_000_000:raise ValueError("Oversized worker event")
+                    event=json.loads(line)
+                    kind=event.get("event")
+                    if kind=="scan":
+                        state["candidates"]=state.get("candidates",0)+int(event.get("matches",0))
+                    elif kind=="offer":
+                        accept(event.get("offer"))
+                    elif kind=="done":
+                        finish(event["result"])
+                        done=True
+                        break
+                    elif kind=="error":
+                        raise RuntimeError("Ozon worker stream failed")
+                if not done:raise RuntimeError("Incomplete Ozon worker stream")
+    except asyncio.CancelledError:raise
+    except Exception as exc:
+        state.update(state="partial" if ledger else "error",phase="done",
+                     failure_type=type(exc).__name__,coverage_complete=False,
+                     message="Поток Ozon прерван; сохранены найденные предложения" if ledger else "Ozon временно недоступен")
+        job["errors"].append("Ozon stream: "+type(exc).__name__)
+    finally:
+        state["sidecar_response_seconds"]=round(time.monotonic()-start,3)
