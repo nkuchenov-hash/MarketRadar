@@ -43,10 +43,59 @@ function rememberTabJob(id){try{const u=new URL(location.href);u.hash=id?'search
 function historyRows(){try{const rows=JSON.parse(stored('mr_local_history_v22','[]'));return Array.isArray(rows)?rows:[]}catch{return []}}
 function saveHistory(){if(!job||!jobId)return;const rows=historyRows().filter(x=>x.id!==jobId);const old=historyRows().find(x=>x.id===jobId);rows.unshift({id:jobId,query:activeQuery,created:old?.created||Date.now(),policy:activePolicy,shops:activeShops,scanDate,retainedOffers,retainedMarkets,result:{...job,offers:(job.offers||[]).slice(0,100)}});store('mr_local_history_v22',JSON.stringify(rows.slice(0,15)))}
 function loadHistory(){const rows=historyRows();$('history').innerHTML=rows.map(j=>'<button class="historyrow" data-id="'+esc(j.id)+'"><strong>'+esc(j.query)+'</strong><span>'+esc(new Date(j.created).toLocaleDateString('ru-RU'))+'</span></button>').join('')||'<div class="empty">История в этом браузере пока пуста.</div>';for(const el of $('history').querySelectorAll('button'))el.onclick=()=>{const row=rows.find(x=>x.id===el.dataset.id);if(!row)return;view('search');$('query').value=row.query;activeQuery=row.query;clearTimeout(timer);stopStream();generation++;jobId=row.id;rememberTabJob(jobId);job=row.result;activePolicy=row.policy||readPolicy();activeShops=row.shops||Object.keys(job.markets||{});scanDate=row.scanDate||new Date(row.created).toISOString();retainedOffers=row.retainedOffers||[];retainedMarkets=row.retainedMarkets||{};running=job.state==='running';expanded=false;updateSearchButton();$('results').hidden=false;if(job.state==='running'){render();subscribe(generation)}else{render();if(job.state==='running')$('jobState').textContent='Последний сохранённый результат'}}}
-$('searchForm').onsubmit=e=>{e.preventDefault();if(running&&$('query').value.trim()===activeQuery)stopSearch();else startSearch()};
+$('searchForm').onsubmit=e=>{e.preventDefault();if(running&&!backgroundChecking()&&$('query').value.trim()===activeQuery)stopSearch();else startSearch()};
 $('query').addEventListener('input',updateSearchButton);
-function updateSearchButton(){$('searchButton').textContent=starting&&!running?'Запуск…':running&&$('query').value.trim()===activeQuery?'Остановить':'Найти';}
+function updateSearchButton(){$('searchButton').textContent=starting&&!running?'Запуск…':running&&!backgroundChecking()&&$('query').value.trim()===activeQuery?'Остановить':'Найти';}
 const activeStates=['pending','searching','checking'];
+let previewJob=null,previewReady=false,previewBaseline=[],latestImprovement=null;
+function initialComparisonReady(offers,status,shops,p){
+ const usable=offers.filter(o=>Number.isFinite(o.price)&&o.price>0&&days(o)<=p.maxDays);
+ return usable.length>0&&shops.length>0&&shops.every(id=>usable.some(o=>shop(o)===id)||['complete','partial','blocked','error','empty','ok'].includes(status[id]?.state));
+}
+function improvedOffer(previous,current,p){
+ const eligible=rows=>rows.filter(o=>o.price>0&&days(o)<=p.maxDays);
+ const before=eligible(previous),after=eligible(current);
+ if(!before.length)return null;
+ const oldBest=Math.min(...before.map(o=>o.price));
+ const winners=after.filter(o=>o.price<oldBest);
+ if(winners.length){const offer=winners.sort((a,b)=>a.price-b.price||days(a)-days(b))[0];return {offer,saving:oldBest-offer.price,kind:'price'}}
+ // Compare an already observed model (and store) without mixing distinct models.
+ const upgrades=[];
+ for(const o of after){
+  const code=modelCode(o)?.key;
+  const peers=before.filter(b=>shop(b)===shop(o)&&(code?modelCode(b)?.key===code:b.url===o.url));
+  if(!peers.length)continue;
+  const min=Math.min(...peers.map(b=>b.price));
+  if(o.price<min)upgrades.push({offer:o,saving:min-o.price,kind:'price'});
+  else if(peers.some(b=>o.price<=b.price&&days(o)<days(b))&&!before.some(b=>(code?modelCode(b)?.key===code:b.url===o.url)&&b.price<=o.price&&days(b)<=days(o)))upgrades.push({offer:o,saving:0,kind:'delivery'});
+ }
+ return upgrades.sort((a,b)=>b.saving-a.saving||a.offer.price-b.offer.price)[0]||null;
+}
+function resetPreview(){previewJob=jobId;previewReady=false;previewBaseline=[];latestImprovement=null}
+function updatePreview(){
+ if(previewJob!==jobId)resetPreview();
+ const all=offersOf(job||{});
+ if(!previewReady){
+  if(initialComparisonReady(all,job?.markets||{},activeShops,activePolicy)){previewReady=true;previewBaseline=all}
+  return;
+ }
+ const next=improvedOffer(previewBaseline,all,activePolicy);
+ if(next)latestImprovement=next;
+ previewBaseline=all;
+}
+function backgroundChecking(){return running&&previewReady&&previewJob===jobId}
+function renderImprovement(){
+ const el=$('searchImprovement');el.hidden=!latestImprovement;
+ if(!latestImprovement)return;
+ const {offer,saving,kind}=latestImprovement;
+ $('improvementTitle').textContent=kind==='price'?'Нашли выгоднее — '+rub(offer.price):'Нашли более быструю доставку';
+ $('improvementDetail').textContent=[offer.title,markets.find(x=>x[0]===shop(offer))?.[1],deliveryText(offer),saving?'Экономия '+rub(saving):''].filter(Boolean).join(' · ');
+ $('improvementLink').href=link(offer.url);
+}
+$('dismissImprovement').onclick=()=>{latestImprovement=null;renderImprovement()};
+$('stopBackground').onclick=()=>stopSearch();
+const renderedHTML=new WeakMap();
+function updateHTML(el,html){if(renderedHTML.get(el)===html)return;el.innerHTML=html;renderedHTML.set(el,html)}
 function marketStage(m,active){
  if(!m?.state)return active?'Ожидание':'Не проверено';
  if(m.state==='searching')return m.phase==='deep'?'Расширенный поиск':m.phase==='retry'||m.retry_attempt?'Повторяем поиск':'Ищем товары';
@@ -68,7 +117,9 @@ function progressInfo(status,shops){
  return {done,total:rows.length,label:retry?'Повторяем поиск по площадкам':checking?'Проверяем цены и сроки доставки':'Собираем предложения'};
 }
 function renderProgress(){
- const show=starting||running;$('searchProgress').hidden=!show;
+ const background=backgroundChecking();
+ const show=(starting||running)&&!background;$('searchProgress').hidden=!show;
+ $('backgroundCheck').hidden=!background;
  if(!show)return;
  const p=progressInfo(starting&&!running?{}:job?.markets||{},starting&&!running?policy.shops:activeShops.length?activeShops:policy.shops);
  $('progressLabel').textContent=starting&&!running?'Запускаем поиск':p.label;
@@ -85,14 +136,14 @@ async function startSearch(retry=null){
  catch(e){msg(e.message)}
  finally{starting=false;$('searchButton').disabled=false;updateSearchButton();renderProgress()}
 }
-function openJob(id){clearTimeout(timer);stopStream();jobId=id;rememberTabJob(id);job={query:activeQuery,state:'running',offers:retainedOffers.slice(),markets:{...retainedMarkets}};running=true;updateSearchButton();generation++;$('results').hidden=false;$('jobState').textContent='Ищем предложения';$('resultsHeading').textContent=$('query').value.trim()||'Результаты';$('offers').innerHTML='<div class="empty">Поиск выполняется...</div>';$('marketStatuses').innerHTML='';$('count').textContent='';render();saveHistory();subscribe(generation)}
+function openJob(id){clearTimeout(timer);stopStream();jobId=id;resetPreview();rememberTabJob(id);job={query:activeQuery,state:'running',offers:retainedOffers.slice(),markets:{...retainedMarkets}};running=true;updateSearchButton();generation++;$('results').hidden=false;$('jobState').textContent='Ищем предложения';$('resultsHeading').textContent=$('query').value.trim()||'Результаты';$('offers').innerHTML='<div class="empty">Поиск выполняется...</div>';updateHTML($('marketStatuses'),'');$('count').textContent='';render();saveHistory();subscribe(generation)}
 // One live connection per search. A generation change cancels the old
 // subscription; legacy servers/proxies can still use the existing polling API.
 let streamController=null,lastHistoryWrite=0;
 function applySnapshot(data,g){
  if(g!==generation)return false;
  job={...data,query:activeQuery,offers:[...retainedOffers,...(data.offers||[])],markets:{...retainedMarkets,...data.markets}};
- running=job.state==='running';updateSearchButton();render();if(!running||Date.now()-lastHistoryWrite>=2000){saveHistory();lastHistoryWrite=Date.now()}return running;
+ running=job.state==='running';updatePreview();updateSearchButton();render();if(!running||Date.now()-lastHistoryWrite>=2000){saveHistory();lastHistoryWrite=Date.now()}return running;
 }
 function stopStream(){if(streamController){streamController.abort();streamController=null}}
 async function readSnapshots(response,onSnapshot){
@@ -267,7 +318,7 @@ function renderSelection(all,status){
  $('bestSummary').hidden=false;
  $('bestSummary').innerHTML='<span class="muted">Подбор по характеристикам · '+esc(deadline(activePolicy,new Date(scanDate)))+'</span><strong>'+(first?'От '+rub(first.best.price):'Пока не найдено')+'</strong><span>'+esc(summary)+'</span>'+(cheapLate&&(!first||cheapLate.price<first.best.price)?'<span class="muted">Позже можно дешевле — '+rub(cheapLate.price)+' · '+esc(deliveryText(cheapLate))+(!activePolicy.allowLate?' · вне заданного срока':'')+'</span>':'');
  const controls='<div class="compare-toolbar"><strong>В срок · '+modelsInTime.length+'</strong><select id="selectionSort" aria-label="Сортировка"><option value="price">Сначала дешевле</option><option value="delivery">Сначала быстрее</option></select></div>';
- $('marketStatuses').innerHTML=controls+(timely.length?timely.map(g=>'<section class="compare-brand">'+(!g.unknown?'<div class="compare-brand-head"><strong>'+esc(g.brand)+'</strong><span>от '+rub(g.best.price)+'</span></div>':'')+byBrand(g)+'</section>').join(''):'<div class="empty">'+(running?'Ищем подходящие товары…':'В проверенной выдаче нет предложений в срок.')+'</div>')+fasterSelectionSection(modelsInTime)+(modelsLater.length?'<button type="button" class="outline compare-late-toggle" id="selectionLate" aria-expanded="'+showLaterSelection+'">'+(showLaterSelection?'Скрыть поздние предложения':'Показать более дешёвые варианты с поздней доставкой')+' · '+modelsLater.length+'</button>':'')+(showLaterSelection?modelsLater.map(g=>selectionRow(g,true)).join(''):'');
+ updateHTML($('marketStatuses'),controls+(timely.length?timely.map(g=>'<section class="compare-brand">'+(!g.unknown?'<div class="compare-brand-head"><strong>'+esc(g.brand)+'</strong><span>от '+rub(g.best.price)+'</span></div>':'')+byBrand(g)+'</section>').join(''):'<div class="empty">'+(running?'Ищем подходящие товары…':'В проверенной выдаче нет предложений в срок.')+'</div>')+fasterSelectionSection(modelsInTime)+(modelsLater.length?'<button type="button" class="outline compare-late-toggle" id="selectionLate" aria-expanded="'+showLaterSelection+'">'+(showLaterSelection?'Скрыть поздние предложения':'Показать более дешёвые варианты с поздней доставкой')+' · '+modelsLater.length+'</button>':'')+(showLaterSelection?modelsLater.map(g=>selectionRow(g,true)).join(''):''));
  $('marketStatuses').classList.toggle('selection-grid',true);
  const sort=$('selectionSort');if(sort){sort.value=selectionSort;sort.onchange=()=>{selectionSort=sort.value;render()}}
  const later=$('selectionLate');if(later)later.onclick=()=>{showLaterSelection=!showLaterSelection;render()};
@@ -280,10 +331,11 @@ function renderSelection(all,status){
 }
 function render(){
  if(!job)return;
- renderProgress();
+ if(previewJob!==jobId||!previewReady)updatePreview();
+ renderProgress();renderImprovement();
  $('interpretedQuery').hidden=!job.search_query||job.search_query===job.query;
  $('interpretedQuery').textContent=job.search_query&&job.search_query!==job.query?'Ищем: '+job.search_query:'';
- $('resultsHeading').textContent=job.query;$('jobState').textContent=job.state==='running'?'Поиск выполняется':job.state==='finished'?'Поиск завершён':job.state==='cancelled'?'Поиск остановлен':job.error||'Поиск завершён с ошибкой';
+ $('resultsHeading').textContent=job.query;$('jobState').textContent=job.state==='running'?(backgroundChecking()?'Предварительные результаты':'Поиск выполняется'):job.state==='finished'?'Поиск завершён':job.state==='cancelled'?'Поиск остановлен':job.error||'Поиск завершён с ошибкой';
  const all=offersOf(job).sort((a,b)=>a.price-b.price);const status=job.markets||{};
  if(job.comparison_kind==='selection'){renderSelection(all,status);return}
  $('marketStatuses').classList.toggle('selection-grid',false);
@@ -293,10 +345,10 @@ function render(){
  $('coverageNotice').textContent=summary.best?'Показаны лучшие найденные предложения. Возможны более низкие цены.':'Полнота поиска не подтверждена; подходящие предложения могут существовать.';
  $('retryResults').hidden=running||!missingShops().length;$('retryResults').textContent='Повторить поиск там, где нет предложений';
  $('bestSummary').hidden=false;$('bestSummary').innerHTML='<span class="muted">Лучшая найденная цена · '+esc(deadline(activePolicy,new Date(scanDate)))+'</span><strong>'+ (summary.best?rub(summary.best.price):'Пока не найдено')+'</strong>'+(summary.best?'<span class="muted">'+esc(markets.find(x=>x[0]===shop(summary.best))?.[1]||'')+' · '+esc(deliveryText(summary.best))+' · '+(summary.best.verified_detail?'Цена подтверждена':'Цена из выдачи, требует проверки')+'</span>':'');
- $('marketStatuses').innerHTML=markets.filter(([id])=>activeShops.includes(id)||id in status).map(([id,name])=>{
+ updateHTML($('marketStatuses'),markets.filter(([id])=>activeShops.includes(id)||id in status).map(([id,name])=>{
  const group=summary.visible.filter(o=>shop(o)===id&&days(o)<=activePolicy.maxDays),best=group[0],m=status[id]||{};
  return '<article class="market-card"><div class="market-top"><strong>'+name+'</strong><span class="muted">'+esc(best&&!running?'Найдено':marketStage(m,running))+'</span></div>'+(best?'<div class="market-product">'+(img(best,'')||'<div class="product-image blank">Фото</div>')+'<h3>'+esc(best.title)+'</h3></div><div class="market-price">'+rub(best.price)+'</div><div class="market-detail">'+esc(deliveryText(best))+'</div><div class="market-detail">'+(best.verified_detail?'Подтверждено':'Цена из выдачи')+(best.condition?' · '+esc(best.condition):'')+'</div><a href="'+esc(link(best.url))+'" target="_blank" rel="noopener noreferrer">В магазин ↗</a>':'<div class="market-price">—</div><div class="market-detail">'+esc(emptyMarket(m,running))+'</div>')+'</article>';
- }).join('');
+ }).join(''));
  const filtered=all.filter(o=>($('marketFilter').value==='all'||shop(o)===$('marketFilter').value)&&(!$('verifiedFilter').checked||o.verified_detail));
  const selected=chooseOffers(filtered,activePolicy,expanded,$('sortFilter').value==='delivery'),compact=chooseOffers(filtered,activePolicy,false),full=chooseOffers(filtered,activePolicy,true);
  const shownKeys=new Set(summary.visible.filter(o=>days(o)<=activePolicy.maxDays).map(displayKey));

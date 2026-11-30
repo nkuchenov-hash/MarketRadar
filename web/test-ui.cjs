@@ -5,7 +5,7 @@ const memory=new Map();
 const storage={getItem:k=>memory.get(k)??null,setItem:(k,v)=>memory.set(k,v),removeItem:k=>memory.delete(k)};
 const context={document:{getElementById:id=>{assert(elements.has(id),'Missing HTML element: '+id);return elements.get(id)},documentElement:{dataset:{}}},localStorage:storage,sessionStorage:storage,matchMedia:()=>({matches:false,addEventListener(){}}),Intl,Date,URL,URLSearchParams,console,setTimeout,clearTimeout,alert:()=>{}};
 context.globalThis=context;
-const js=fs.readFileSync('web/app.js','utf8').replace(/\}\)\(\);\s*$/, 'globalThis.testApi={chooseOffers,displayKey,days,marketStage,emptyMarket,progressInfo,shopsWithoutOffers,brandGroups,tabJobId,rememberTabJob,selectionSections,selectionEligible,selectionRow:(g,late=false,faster=false)=>{activeShops=defaults.shops.slice();return selectionRow(g,late,faster)},fasterSelectionSection:models=>{activeShops=defaults.shops.slice();return fasterSelectionSection(models)}};})();');
+const js=fs.readFileSync('web/app.js','utf8').replace(/\}\)\(\);\s*$/, 'globalThis.testApi={initialComparisonReady,improvedOffer,chooseOffers,displayKey,days,marketStage,emptyMarket,progressInfo,shopsWithoutOffers,brandGroups,tabJobId,rememberTabJob,selectionSections,selectionEligible,selectionRow:(g,late=false,faster=false)=>{activeShops=defaults.shops.slice();return selectionRow(g,late,faster)},fasterSelectionSection:models=>{activeShops=defaults.shops.slice();return fasterSelectionSection(models)}};})();');
 vm.createContext(context);vm.runInContext(js,context);
 const {chooseOffers}=context.testApi;
 const row=(market_id,price,delivery_days,title,verified_detail=true)=>({market_id,price,delivery_days,title,verified_detail,condition:''});
@@ -171,3 +171,16 @@ assert(!separatedMain.includes('светодиодная, работает с А
 assert(separatedFaster.includes('светодиодная, работает с Алисой, цветная'));
 assert(!separatedFaster.includes('Wildberries'));
 assert.equal(context.testApi.fasterSelectionSection([]),'');
+
+const ready=context.testApi.initialComparisonReady,improve=context.testApi.improvedOffer;
+const phaseRows=[{...row('ym',1014,2,screenBulb),url:'ym1'},{...row('wb',1069,3,screenBulb),url:'wb1'},{...row('ozon',1154,2,screenBulb),url:'oz1'}];
+assert(!ready(phaseRows.slice(0,2),{ozon:{state:'searching'}},['ym','wb','ozon'],policy));
+assert(ready(phaseRows,{},['ym','wb','ozon'],policy));
+assert(ready(phaseRows.slice(0,2),{ozon:{state:'blocked'}},['ym','wb','ozon'],policy));
+assert(!ready([],{},['ym','wb','ozon'],policy));
+assert.equal(improve(phaseRows,phaseRows,policy),null);
+assert.equal(improve(phaseRows,[...phaseRows,row('wb',975,2,screenBulb)],policy).saving,39);
+assert.equal(improve(phaseRows,[...phaseRows,row('wb',1000,7,screenBulb)],policy),null);
+assert.equal(improve(phaseRows,[...phaseRows,row('wb',1050,3,screenBulb)],policy).saving,19);
+assert(html.includes('id="backgroundCheck"'));assert(html.includes('id="searchImprovement"'));
+console.log('Initial comparison readiness and improved offer detection passed');
