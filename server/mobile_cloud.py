@@ -188,8 +188,16 @@ def strong_retail_listing_identity(query, card):
     erase this evidence; explicit contradictory evidence still wins.
     """
     title=str(card.get("title",""))
-    if not exact_product(query,title) or not physical_specs(query):
+    if not retail_exact_product(query,title):
         return False
+    # Short queries may omit the unit. Accept a corroborated numeric
+    # specification from the actual title rather than inventing a unit or
+    # demanding one in the user's query. Explicit specs still must match.
+    if not physical_specs(query):
+        bare={float(w) for w in normalize(query).split() if w.isdecimal() and len(w)<=8}
+        measured=set().union(*physical_specs(title).values())
+        if not bare or not bare.issubset(measured):
+            return False
     if semantic_identity._explicit_conflict(query,str(card.get("context",""))):
         return False
     if not re.search(r"(?<![A-Za-z0-9])[A-Za-z]{2,8}-[A-Za-z0-9]{3,14}(?![A-Za-z0-9])",title):
