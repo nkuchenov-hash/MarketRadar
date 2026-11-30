@@ -48,7 +48,10 @@ async def browser_origin(request:Request,call_next):
     if request.method not in ('GET','HEAD','OPTIONS') and not request.url.path.startswith('/api/device/') and not request.url.path.startswith('/api/stripe/'):
         origin=request.headers.get('origin','')
         if origin and origin.rstrip('/')!=APP_ORIGIN:return JSONResponse(status_code=403,content={'detail':'Неверный Origin'})
-    return await call_next(request)
+    response=await call_next(request)
+    if request.url.path in ("/","/static/app.js","/static/style.css"):
+        response.headers["Cache-Control"]="no-store, max-age=0, must-revalidate"
+    return response
 
 class Register(BaseModel):
     email:str=Field(min_length=5,max_length=200)
