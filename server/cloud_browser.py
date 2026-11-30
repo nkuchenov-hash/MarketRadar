@@ -904,6 +904,8 @@ class CloudBrowser:
                         "links": [], "diagnostic": "Недопустимый редирект"}
             unchanged = 0
             previous = (-1, -1, -1)
+            exhausted_products=None
+            at_end_unchanged=0
             while True:
                 try:
                     snapshot = await page.evaluate(_DOM_SNAPSHOT)
@@ -926,8 +928,11 @@ class CloudBrowser:
                     if observer(list(ledger.values()),bool(navigation.get("sort_ui_selected"))):
                         diagnostic="Остановлено по общему ценовому ориентиру; охват неполный"
                         break
-                progress = (len(ledger), int(snapshot.get("scroll_height", 0)),
-                            len(snapshot.get("body","")))
+                # Dynamic banners, countdowns and ads can change body text
+                # or document height forever. Track unique cards and actual
+                # forward scrolling instead of unrelated text length.
+                progress = (len(ledger), int(snapshot.get("scroll_y", 0))//50,
+                            int(snapshot.get("viewport",0)))
                 if progress == previous:
                     unchanged += 1
                 else:
@@ -958,8 +963,14 @@ class CloudBrowser:
                     break
                 at_end = snapshot.get("scroll_y",0) + snapshot.get("viewport",0) >= \
                     snapshot.get("scroll_height",0) - 100
+                if at_end:
+                    at_end_unchanged=at_end_unchanged+1 if exhausted_products==len(ledger) else 0
+                    exhausted_products=len(ledger)
+                else:
+                    at_end_unchanged=0
+                    exhausted_products=None
                 page_limit=fast and scroll_on_page>=max_scrolls
-                if unchanged>=4 or (at_end and unchanged>=2) or page_limit:
+                if unchanged>=4 or (at_end and at_end_unchanged>=2) or page_limit:
                     controls=snapshot.get("controls",[])
                     next_url=next_listing_page(page.url,controls,visited_pages)
                     if next_url and (not fast or page_count<page_budget):
@@ -970,6 +981,8 @@ class CloudBrowser:
                         await page.wait_for_timeout(1200)
                         unchanged=0
                         previous=(-1,-1,-1)
+                        exhausted_products=None
+                        at_end_unchanged=0
                         scroll_on_page=0
                         continue
                     if page_limit:
@@ -995,6 +1008,8 @@ class CloudBrowser:
                             load_more_count += 1
                             unchanged = 0
                             previous = (-1, -1, -1)
+                            exhausted_products=None
+                            at_end_unchanged=0
                             await page.wait_for_timeout(950)
                             continue
                     complete = at_end and not bool(next_url or more or limited_page)

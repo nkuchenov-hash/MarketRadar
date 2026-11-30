@@ -595,12 +595,27 @@ def exact_discovered_listing(original, code, title):
     return not required or bool(required&retail_terms(title))
 
 
+async def acquire_retail_browser(job,market):
+    """Reuse a storefront context for a batch of model lookups, never across jobs."""
+    holder=job.get("_comparison_browser")
+    if holder is not None and holder.get("engine") is not None:
+        return holder["engine"],False
+    engine=CloudBrowser()
+    engine.market=market
+    engine.deep_scan=True
+    try:
+        await engine.start()
+    except BaseException:
+        await engine.close()
+        raise
+    if holder is not None:holder["engine"]=engine
+    return engine,holder is None
+
+
 async def wb_discovered_listing_search(branch, code, original):
     from .retail_fast import candidates, offer, days, listing_audit
     state=branch["markets"]["wb"]
-    engine=CloudBrowser()
-    engine.market="Wildberries"
-    engine.deep_scan=True
+    engine,owned=await acquire_retail_browser(branch,"Wildberries")
     max_days=branch.get("policy",{}).get("max_days",3)
     def matches(q,title):return exact_discovered_listing(original,code,title)
     ledger={}
@@ -622,13 +637,13 @@ async def wb_discovered_listing_search(branch, code, original):
         return False
     engine.listing_observer=observe
     try:
-        await engine.start()
         data=await engine.snapshot(MARKETS["Wildberries"]["search"].format(q=quote(branch["query"])))
         observe(data.get("links",[]),False)
         state["audit"]={**data.get("audit",{}),"cheapest_matching_listings":listing_audit(data.get("links",[]),branch["query"],matches,max_days)}
         state["state"]="partial" if branch["offers"] else data.get("state","partial")
     finally:
-        await engine.close()
+        engine.listing_observer=None
+        if owned:await engine.close()
         state["coverage_complete"]=False
 
 
@@ -658,11 +673,13 @@ def selection_model_targets(job):
 
 async def compare_discovered_model(job, targets=None):
     if targets is None:targets=selection_model_targets(job)
-    async def lookup(shop,query,code):
+    async def lookup(shop,query,code,holder):
         state=job["markets"][shop]
         previous=dict(state)
+        started=time.monotonic()
         branch={**job,"query":query,"comparison_kind":"model","offers":[],"errors":[],
-                "_shared_offers":job["offers"],"_model_comparison":True,"markets":{shop:{**state,"checked":0,"audit":{}}}}
+                "_shared_offers":job["offers"],"_model_comparison":True,"_comparison_browser":holder,
+                "markets":{shop:{**state,"checked":0,"audit":{}}}}
         def publish(offers):
             matched=[{**o,"matched_selection_model":code} for o in offers
                      if o.get("market_id")==shop and exact_discovered_listing(job["query"],code,str(o.get("title","")))]
@@ -691,14 +708,29 @@ async def compare_discovered_model(job, targets=None):
             job["offers"].extend(matched)
             merge_market_offers(job,shop)
             state.update(previous)
-            state["audit"]={**previous.get("audit",{}),"model_comparison":{"query":query,"offers":len(matched),
-                            "state":result.get("state"),"failure_type":result.get("failure_type"),"audit":result.get("audit",{})}}
+            record={"query":query,"offers":len(matched),"seconds":round(time.monotonic()-started,3),
+                    "state":result.get("state"),"failure_type":result.get("failure_type"),"audit":result.get("audit",{})}
+            history=list(previous.get("audit",{}).get("model_comparisons",[]))
+            history.append({k:v for k,v in record.items() if k!="audit"})
+            state["audit"]={**previous.get("audit",{}),"model_comparison":record,"model_comparisons":history}
             state["checked"]=previous.get("checked",0)+result.get("checked",0)
             state["coverage_complete"]=False
             if matched:
                 state["state"]="partial"
                 state["message"]="Дополнительно найдены предложения модели "+code
-    if targets:await asyncio.gather(*(lookup(*target) for target in targets))
+    async def batch(items):
+        holder={}
+        try:
+            for shop,query,code in items:
+                if job.get("state","running")!="running":break
+                if (shop,query,code) not in selection_model_targets(job):continue
+                await lookup(shop,query,code,holder)
+        finally:
+            if holder.get("engine") is not None:
+                await holder["engine"].close()
+    groups={}
+    for target in targets:groups.setdefault(target[0],[]).append(target)
+    if groups:await asyncio.gather(*(batch(items) for items in groups.values()))
 
 
 def selection_price_reference(job, max_days):
@@ -920,20 +952,23 @@ async def run_deep_market(job:dict,shop_id:str):
     state["state"]="searching"
     state["phase"]="deep"
     url = MARKETS[market]["search"].format(q=quote(retail_transport_query(retail_query_phrase(job["query"])) if shop_id in ("wb","ym") else job["query"]))
-    engine = CloudBrowser()
-    engine.market = market  # Keep existing test/browser adapters constructor-compatible.
-    engine.deep_scan=True
+    engine=None
+    owned=False
     stream_retail=shop_id in ("wb","ym")
     auto_retail=stream_retail and job.get("policy",{}).get("search_mode","auto")=="auto"
     provisional={}
-    if stream_retail:engine.listing_observer=retail_listing_observer(job,shop_id,state,provisional,bounded=auto_retail)
     try:
-        await engine.start()
+        opening=time.monotonic()
+        engine,owned=await acquire_retail_browser(job,market)
+        open_seconds=round(time.monotonic()-opening,3)
+        engine.listing_observer=retail_listing_observer(job,shop_id,state,provisional,bounded=auto_retail) if stream_retail else None
         scan_started=time.monotonic()
         listing = await engine.snapshot(url)
         scan_seconds=round(time.monotonic()-scan_started,3)
         audit = listing.get("audit", {})
         audit["listing_seconds"]=scan_seconds
+        audit["browser_open_seconds"]=open_seconds
+        audit["browser_reused"]=not owned and bool(job.get("_model_comparison"))
         state["audit"] = audit
         state["coverage_complete"] = bool(listing.get("coverage_complete", False))
         state["candidates"] = len(listing.get("links", []))
@@ -1456,7 +1491,9 @@ async def run_deep_market(job:dict,shop_id:str):
         state["failure_type"] = type(exc).__name__
         job["errors"].append(f"{market}: {type(exc).__name__}")
     finally:
-        await engine.close()
+        if engine is not None:
+            engine.listing_observer=None
+            if owned:await engine.close()
         merge_market_offers(job,shop_id)
 
 async def coordinate_market_searches(job, initial_search):
@@ -1464,24 +1501,28 @@ async def coordinate_market_searches(job, initial_search):
     initial={shop:asyncio.create_task(initial_search(shop)) for shop in job["shops"]}
     followups={}
     attempted=set()
-    async def compare(target):
+    async def compare(targets):
         try:
-            await compare_discovered_model(job,[target])
+            await compare_discovered_model(job,targets)
         except asyncio.CancelledError:raise
         except Exception as exc:
             job["errors"].append("Дополнительное сравнение: "+type(exc).__name__)
-            state=job["markets"][target[0]]
+            state=job["markets"][targets[0][0]]
             state.update(state="partial",phase="done",coverage_complete=False,
                          message="Дополнительное сравнение не завершено")
     try:
         while job["state"]=="running":
             if selection_search(job):
+                queued={}
                 for target in selection_model_targets(job):
                     shop,query,code=target
                     if not initial[shop].done() or (shop in followups and not followups[shop].done()) or (shop,code) in attempted:
                         continue
                     attempted.add((shop,code))
-                    followups[shop]=asyncio.create_task(compare(target))
+                    queued.setdefault(shop,[]).append(target)
+                for shop,targets in queued.items():
+                    followups[shop]=asyncio.create_task(compare(targets))
+                job.setdefault("timings",{})["model_lookups_scheduled"]=len(attempted)
             pending=[task for task in [*initial.values(),*followups.values()] if not task.done()]
             if not pending:break
             await asyncio.wait(pending,timeout=.5,return_when=asyncio.FIRST_COMPLETED)

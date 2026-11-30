@@ -1054,3 +1054,27 @@ def test_missing_models_are_compared_on_all_selected_shops():
     assert ("ozon","Polaris PWK 1841CGLD","PWK 1841CGLD") in targets
     assert ("ym","Polaris PWK 1725CGLD","PWK 1725CGLD") in targets
     assert targets[0][0]=="wb"
+
+def test_model_batch_reuses_browser_context_and_compares_every_model(monkeypatch):
+    from server import mobile_cloud as m
+    starts=[];closes=[];queries=[]
+    titles=["Чайник Polaris PWK 1725CGLD Wi-Fi с Алисой","Чайник Polaris PWK 1841CGLD Wi-Fi с Алисой"]
+    class Browser:
+        async def start(self):starts.append(1)
+        async def close(self):closes.append(1)
+        async def snapshot(self,url):
+            title=titles[0] if "1725" in url else titles[1]
+            queries.append(url)
+            card={"url":"https://www.wildberries.ru/catalog/"+str(123456+len(queries))+"/detail.aspx",
+                  "title":title,"price":4000+len(queries),"source":"dom","delivery_hint":"завтра"}
+            self.listing_observer([card],True)
+            return {"state":"ok","links":[card],"audit":{}}
+    monkeypatch.setattr(m,"CloudBrowser",Browser)
+    job={"query":"Чайник Wifi Алиса","comparison_kind":"selection","state":"running","shops":["wb","ym"],
+         "offers":[{"market_id":"ym","title":t,"url":"https://market.yandex.ru/card/example/"+str(i),"price":5000+i,"delivery_days":1} for i,t in enumerate(titles)],
+         "markets":{"wb":{},"ym":{}},"policy":{"max_days":3},"errors":[]}
+    asyncio.run(m.compare_discovered_model(job))
+    assert len(starts)==len(closes)==1
+    assert len(queries)==2
+    assert len([o for o in job["offers"] if o["market_id"]=="wb"])==2
+    assert len(job["markets"]["wb"]["audit"]["model_comparisons"])==2
