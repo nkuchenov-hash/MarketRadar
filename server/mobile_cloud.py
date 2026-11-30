@@ -527,6 +527,56 @@ def selection_model_code(title):
     return next(iter(codes)) if len(codes)==1 else ""
 
 
+def selection_model_brand(seed, code, offers):
+    for o in [seed]+[o for o in offers if selection_model_code(o.get("title"))==code]:
+        brand=str(o.get("brand") or "").strip()
+        if brand and not re.search(r"бренд|verified|unknown",brand,re.I):return brand
+        title=str(o.get("title",""))
+        # Only infer a manufacturer from a known unambiguous title token.
+        for name in ("Polaris","Redmond","Яндекс","Yandex","Samsung","Philips","Xiaomi","Bosch","Tefal","Kitfort"):
+            if re.search(r"(?<!\w)"+re.escape(name)+r"(?!\w)",title,re.I):
+                return "Яндекс" if name=="Yandex" else name
+    return ""
+
+
+def exact_discovered_listing(original, code, title):
+    if selection_model_code(title)!=code:return False
+    t=normalize(title)
+    if _RETAIL_ACCESSORY.search(t) or re.search(r"\b(?:аппликаци[яию]|наклейк[аиу]|арматур[а-я]*|запчаст[а-яь]*)\b",t):return False
+    if retail_identity_evidence(original,title)=="conflict":return False
+    # Require the sold product category, not just a matching code on a part.
+    categories={"чайник","лампа","колонка","пылесос","смартфон","наушник"}
+    required=retail_terms(original,query=True)&categories
+    return not required or bool(required&retail_terms(title))
+
+
+async def wb_discovered_listing_search(branch, code, original):
+    from .retail_fast import candidates, offer, days, listing_audit
+    state=branch["markets"]["wb"]
+    engine=CloudBrowser()
+    engine.market="Wildberries"
+    engine.fast_scrolls=12
+    max_days=branch.get("policy",{}).get("max_days",3)
+    def matches(q,title):return exact_discovered_listing(original,code,title)
+    def observe(cards, sorted_confirmed):
+        rows=candidates(cards,branch["query"],"Wildberries",matches)
+        timely=[c for c in rows if (d:=days(c.get("delivery_hint"))) is not None and 0<=d<=max_days]
+        late=[c for c in rows if (d:=days(c.get("delivery_hint"))) is not None and d>max_days]
+        branch["offers"][:]=[offer("wb",c) for c in timely[:3]+late[:1]]
+        state["candidates"]=len(cards)
+        return False
+    engine.listing_observer=observe
+    try:
+        await engine.start()
+        data=await engine.snapshot(MARKETS["Wildberries"]["search"].format(q=quote(branch["query"])))
+        observe(data.get("links",[]),False)
+        state["audit"]={**data.get("audit",{}),"cheapest_matching_listings":listing_audit(data.get("links",[]),branch["query"],matches,max_days)}
+        state["state"]="partial" if branch["offers"] else data.get("state","partial")
+    finally:
+        await engine.close()
+        state["coverage_complete"]=False
+
+
 def selection_model_targets(job):
     """One bounded follow-up: compare cheapest identified model on missing shops."""
     policy=job.get("policy",{})
@@ -539,9 +589,7 @@ def selection_model_targets(job):
     for seed in candidates:
         code=selection_model_code(seed.get("title"))
         if not code:continue
-        brand=str(seed.get("brand") or "").strip()
-        if not brand or re.search(r"бренд|verified|unknown",brand,re.I):
-            brand=""
+        brand=selection_model_brand(seed,code,job["offers"])
         query=(brand+" "+code).strip()
         existing={o["market_id"] for o in job["offers"] if selection_model_code(o.get("title"))==code
                   and type(o.get("delivery_days")) is int and 0<=o["delivery_days"]<=max_days}
@@ -561,6 +609,8 @@ async def compare_discovered_model(job):
             if shop=="ozon":
                 async with OZON_LIMIT:
                     await asyncio.wait_for(run_market(branch,shop),timeout=100)
+            elif shop=="wb":
+                await asyncio.wait_for(wb_discovered_listing_search(branch,code,job["query"]),timeout=55)
             else:
                 await asyncio.wait_for(run_market(branch,shop),timeout=100)
         except asyncio.CancelledError:raise
@@ -570,7 +620,7 @@ async def compare_discovered_model(job):
             result=branch["markets"][shop]
             matched=[{**o,"matched_selection_model":code} for o in branch["offers"]
                      if o.get("market_id")==shop and selection_model_code(o.get("title"))==code
-                     and retail_identity_evidence(query,str(o.get("title","")))!="conflict"
+                     and exact_discovered_listing(job["query"],code,str(o.get("title","")))
                      and not _RETAIL_ACCESSORY.search(normalize(str(o.get("title",""))))
                      and not re.search(r"\b(?:аппликаци[яию]|наклейк[аиу]|запчасть)\b",normalize(str(o.get("title",""))))]
             job["offers"].extend(matched)
@@ -1083,7 +1133,8 @@ async def run_deep_market(job:dict,shop_id:str):
                      "похоже, нет соединения", "..."))
                 detail_identity_seen = detail_accessible and bool(
                     (page.get("heading") or "").strip() or
-                    (detail_title.strip() and not generic_title))
+                    (detail_title.strip() and not generic_title and
+                     (shop_id!="wb" or page.get("primary_price"))))
                 if not detail_pages_unavailable:
                     if not detail_identity_seen or (fast_wb and not page.get("primary_price")):
                         unavailable_detail_streak += 1

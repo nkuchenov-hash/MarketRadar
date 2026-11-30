@@ -932,3 +932,11 @@ def test_exact_lamp_code_and_price_delivery_tradeoff():
             [("ym",1014,3),("wb",1069,3),("ozon",1154,3),("ym",1170,3),("ozon",1223,0),("ozon",1445,3)]]
     job={"query":"Яндекс лампочка 1300 лм","offers":offers,"policy":{"max_days":3},"comparison_kind":"selection"}
     assert sorted(o["price"] for o in m.selection_visible_offers(job,offers))==[1014,1069,1154,1223]
+
+def test_wb_branded_exact_followup_keeps_real_product_and_rejects_parts():
+    from server import mobile_cloud as m
+    title="Polaris Чайник электрический стеклянный PWK 1725CGLD Wi-Fi IQ Home"
+    assert m.selection_model_brand({"title":title},"PWK 1725CGLD",[])=="Polaris"
+    assert m.exact_discovered_listing("Чайник Wifi Алиса","PWK 1725CGLD","Чайник PWK 1725CGLD WIFI IQ Home")
+    assert not m.exact_discovered_listing("Чайник Wifi Алиса","PWK 1725CGLD","Арматура подсветки чайника PWK 1725CGLD")
+    assert not m.exact_discovered_listing("Чайник Wifi Алиса","PWK 1725CGLD","Polaris PWK 1725CGLD-AP аппликация")
