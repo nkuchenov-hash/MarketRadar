@@ -21,6 +21,7 @@ MARKET_IDS = {v: k for k, v in SHOP_IDS.items()}
 JOBS: dict[str, dict] = {}
 TASKS: dict[str, asyncio.Task] = {}
 JOB_LIMIT = asyncio.Semaphore(2)
+OZON_LIMIT = asyncio.Semaphore(1)
 VALID_STATES = {"pending", "searching", "checking", "complete", "partial", "blocked", "error"}
 
 # Explicit physical quantities are not interchangeable (e.g. watts and lumens).
@@ -1113,7 +1114,7 @@ async def run_job(job: dict):
             requested=job.get("policy",{}).get("comparison_mode","auto")
             job["comparison_kind"]=comparison_kind(job["query"]) if requested=="auto" else requested
             timings["intent_seconds"]=round(time.monotonic()-intent_started,3)
-            async def safe_market(shop):
+            async def execute_market(shop):
                 market_timing=timings.setdefault("markets",{}).setdefault(shop,{})
                 market_timing["start_seconds"]=elapsed()
                 try:
@@ -1132,6 +1133,17 @@ async def run_job(job: dict):
                     job["errors"].append(shop+":"+type(exc).__name__)
                 finally:
                     market_timing["finish_seconds"]=elapsed()
+            async def safe_market(shop):
+                if shop!="ozon" or not os.getenv("MARKETRADAR_OZON_MCP_URL","").strip():
+                    await execute_market(shop)
+                    return
+                state=job["markets"][shop]
+                if OZON_LIMIT.locked():
+                    state.update(state="pending",phase="queue",message="Ozon: ожидание свободного сервиса")
+                async with OZON_LIMIT:
+                    if job["state"]!="running":return
+                    state.update(state="searching",phase="listing",message="Поиск Ozon")
+                    await execute_market(shop)
             await asyncio.gather(*(safe_market(shop) for shop in job["shops"]))
         if job["state"] == "running":
             job["state"] = "finished"
