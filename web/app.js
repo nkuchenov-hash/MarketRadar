@@ -244,12 +244,17 @@ function selectionSections(groups,p,sort='price'){
  late.sort((a,b)=>a.later.price-b.later.price);
  return {timely,late};
 }
-function selectionRow(g,late=false){
- const main=late?g.later:g.best;
- if(!main)return '';
- const rows=g.stores.filter(x=>activeShops.includes(x.id)&&(late?x.later:x.best)).flatMap(x=>[{name:x.name,id:x.id,o:late?x.later:x.best},...(!late&&x.fastest?[{name:x.name+' · быстрее',id:x.id,o:x.fastest}]:[])]).sort((a,b)=>a.o.price-b.o.price);
+function selectionRow(g,late=false,faster=false){
+ const field=faster?'fastest':late?'later':'best';
+ const rows=g.stores.filter(x=>activeShops.includes(x.id)&&x[field]).map(x=>({name:x.name,id:x.id,o:x[field]})).sort((a,b)=>a.o.price-b.o.price);
+ const main=faster?rows[0]?.o:late?g.later:g.best;
+ if(!main||!rows.length)return '';
  const title=g.code?(g.unknown?'':g.brand+' ')+g.code.label:main.title;
  return '<article class="compare-row"><div class="compare-identity">'+(img(main,'compare-photo')||'<div class="compare-photo product-image blank">Фото</div>')+'</div><div class="compare-content"><div class="compare-title"><strong>'+esc(title)+'</strong></div><div class="compare-prices">'+rows.map(({name,id,o})=>'<div class="compare-price-row"><div class="compare-store"><i class="'+esc(id)+'"></i><strong>'+esc(name)+'</strong></div><div class="compare-cost"><strong>'+rub(o.price)+'</strong></div><div class="compare-delivery">'+esc(deliveryText(o))+'</div><a class="compare-link" href="'+esc(link(o.url))+'" target="_blank" rel="noopener noreferrer" aria-label="'+esc('Открыть товар в '+name)+'">В магазин ↗</a><div class="compare-listing-title">'+esc(o.title)+'</div><div class="compare-price-note">'+esc((o.verified_detail?'Цена подтверждена':'Цена из выдачи')+(o.condition?' · '+o.condition:''))+'</div></div>').join('')+'</div></div></article>';
+}
+function fasterSelectionSection(models){
+ const cards=models.map(m=>selectionRow(m,false,true)).filter(Boolean);
+ return cards.length?'<section class="compare-faster"><div class="compare-toolbar"><strong>Быстрее, но дороже · '+cards.length+'</strong></div>'+cards.join('')+'</section>':'';
 }
 function renderSelection(all,status){
  const groups=brandGroups(selectionEligible(all,activePolicy),activePolicy),{timely,late}=selectionSections(groups,activePolicy,selectionSort);
@@ -262,7 +267,7 @@ function renderSelection(all,status){
  $('bestSummary').hidden=false;
  $('bestSummary').innerHTML='<span class="muted">Подбор по характеристикам · '+esc(deadline(activePolicy,new Date(scanDate)))+'</span><strong>'+(first?'От '+rub(first.best.price):'Пока не найдено')+'</strong><span>'+esc(summary)+'</span>'+(cheapLate&&(!first||cheapLate.price<first.best.price)?'<span class="muted">Позже можно дешевле — '+rub(cheapLate.price)+' · '+esc(deliveryText(cheapLate))+(!activePolicy.allowLate?' · вне заданного срока':'')+'</span>':'');
  const controls='<div class="compare-toolbar"><strong>В срок · '+modelsInTime.length+'</strong><select id="selectionSort" aria-label="Сортировка"><option value="price">Сначала дешевле</option><option value="delivery">Сначала быстрее</option></select></div>';
- $('marketStatuses').innerHTML=controls+(timely.length?timely.map(g=>'<section class="compare-brand">'+(!g.unknown?'<div class="compare-brand-head"><strong>'+esc(g.brand)+'</strong><span>от '+rub(g.best.price)+'</span></div>':'')+byBrand(g)+'</section>').join(''):'<div class="empty">'+(running?'Ищем подходящие товары…':'В проверенной выдаче нет предложений в срок.')+'</div>')+(modelsLater.length?'<button type="button" class="outline compare-late-toggle" id="selectionLate" aria-expanded="'+showLaterSelection+'">'+(showLaterSelection?'Скрыть поздние предложения':'Показать более дешёвые варианты с поздней доставкой')+' · '+modelsLater.length+'</button>':'')+(showLaterSelection?modelsLater.map(g=>selectionRow(g,true)).join(''):'');
+ $('marketStatuses').innerHTML=controls+(timely.length?timely.map(g=>'<section class="compare-brand">'+(!g.unknown?'<div class="compare-brand-head"><strong>'+esc(g.brand)+'</strong><span>от '+rub(g.best.price)+'</span></div>':'')+byBrand(g)+'</section>').join(''):'<div class="empty">'+(running?'Ищем подходящие товары…':'В проверенной выдаче нет предложений в срок.')+'</div>')+fasterSelectionSection(modelsInTime)+(modelsLater.length?'<button type="button" class="outline compare-late-toggle" id="selectionLate" aria-expanded="'+showLaterSelection+'">'+(showLaterSelection?'Скрыть поздние предложения':'Показать более дешёвые варианты с поздней доставкой')+' · '+modelsLater.length+'</button>':'')+(showLaterSelection?modelsLater.map(g=>selectionRow(g,true)).join(''):'');
  $('marketStatuses').classList.toggle('selection-grid',true);
  const sort=$('selectionSort');if(sort){sort.value=selectionSort;sort.onchange=()=>{selectionSort=sort.value;render()}}
  const later=$('selectionLate');if(later)later.onclick=()=>{showLaterSelection=!showLaterSelection;render()};
