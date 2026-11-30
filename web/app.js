@@ -38,7 +38,7 @@ $('searchTab').onclick=()=>view('search');
 $('historyTab').onclick=()=>{view('history');loadHistory()};$('shopsTab').onclick=()=>view('shops');
 function historyRows(){try{const rows=JSON.parse(stored('mr_local_history_v22','[]'));return Array.isArray(rows)?rows:[]}catch{return []}}
 function saveHistory(){if(!job||!jobId)return;const rows=historyRows().filter(x=>x.id!==jobId);const old=historyRows().find(x=>x.id===jobId);rows.unshift({id:jobId,query:activeQuery,created:old?.created||Date.now(),policy:activePolicy,shops:activeShops,scanDate,retainedOffers,retainedMarkets,result:{...job,offers:(job.offers||[]).slice(0,100)}});store('mr_local_history_v22',JSON.stringify(rows.slice(0,15)))}
-function loadHistory(){const rows=historyRows();$('history').innerHTML=rows.map(j=>'<button class="historyrow" data-id="'+esc(j.id)+'"><strong>'+esc(j.query)+'</strong><span>'+esc(new Date(j.created).toLocaleDateString('ru-RU'))+'</span></button>').join('')||'<div class="empty">История в этом браузере пока пуста.</div>';for(const el of $('history').querySelectorAll('button'))el.onclick=()=>{const row=rows.find(x=>x.id===el.dataset.id);if(!row)return;view('search');$('query').value=row.query;activeQuery=row.query;clearTimeout(timer);generation++;jobId=row.id;job=row.result;activePolicy=row.policy||readPolicy();activeShops=row.shops||Object.keys(job.markets||{});scanDate=row.scanDate||new Date(row.created).toISOString();retainedOffers=row.retainedOffers||[];retainedMarkets=row.retainedMarkets||{};running=job.state==='running';expanded=false;updateSearchButton();$('results').hidden=false;if(job.state==='running'){render();poll(generation)}else{render();if(job.state==='running')$('jobState').textContent='Последний сохранённый результат'}}}
+function loadHistory(){const rows=historyRows();$('history').innerHTML=rows.map(j=>'<button class="historyrow" data-id="'+esc(j.id)+'"><strong>'+esc(j.query)+'</strong><span>'+esc(new Date(j.created).toLocaleDateString('ru-RU'))+'</span></button>').join('')||'<div class="empty">История в этом браузере пока пуста.</div>';for(const el of $('history').querySelectorAll('button'))el.onclick=()=>{const row=rows.find(x=>x.id===el.dataset.id);if(!row)return;view('search');$('query').value=row.query;activeQuery=row.query;clearTimeout(timer);stopStream();generation++;jobId=row.id;job=row.result;activePolicy=row.policy||readPolicy();activeShops=row.shops||Object.keys(job.markets||{});scanDate=row.scanDate||new Date(row.created).toISOString();retainedOffers=row.retainedOffers||[];retainedMarkets=row.retainedMarkets||{};running=job.state==='running';expanded=false;updateSearchButton();$('results').hidden=false;if(job.state==='running'){render();subscribe(generation)}else{render();if(job.state==='running')$('jobState').textContent='Последний сохранённый результат'}}}
 $('searchForm').onsubmit=e=>{e.preventDefault();if(running)stopSearch();else startSearch()};
 function updateSearchButton(){$('searchButton').textContent=starting&&!running?'Запуск…':running?'Остановить':'Найти';}
 const activeStates=['pending','searching','checking'];
@@ -70,7 +70,7 @@ function renderProgress(){
  $('progressCount').textContent=p.done+' из '+p.total+' площадок обработано';
  $('progressFill').style.width=p.total?100*p.done/p.total+'%':'0%';
 }
-async function stopSearch(){if(!jobId||starting)return;try{await api('/api/mobile/browser/jobs/'+encodeURIComponent(jobId),'DELETE');clearTimeout(timer);generation++;running=false;job={...(job||{}),query:activeQuery,state:'cancelled'};render();saveHistory();updateSearchButton()}catch(e){msg(e.message)}}
+async function stopSearch(){if(!jobId||starting)return;try{await api('/api/mobile/browser/jobs/'+encodeURIComponent(jobId),'DELETE');clearTimeout(timer);stopStream();generation++;running=false;job={...(job||{}),query:activeQuery,state:'cancelled'};render();saveHistory();updateSearchButton()}catch(e){msg(e.message)}}
 async function startSearch(retry=null){
  if(starting)return;msg('');
  const q=retry?activeQuery:$('query').value.trim();if(q.length<3)return;
@@ -80,8 +80,42 @@ async function startSearch(retry=null){
  catch(e){msg(e.message)}
  finally{starting=false;$('searchButton').disabled=false;updateSearchButton();renderProgress()}
 }
-function openJob(id){clearTimeout(timer);jobId=id;job={query:activeQuery,state:'running',offers:retainedOffers.slice(),markets:{...retainedMarkets}};running=true;updateSearchButton();generation++;$('results').hidden=false;$('jobState').textContent='Ищем предложения';$('resultsHeading').textContent=$('query').value.trim()||'Результаты';$('offers').innerHTML='<div class="empty">Поиск выполняется...</div>';$('marketStatuses').innerHTML='';$('count').textContent='';render();saveHistory();poll(generation)}
-async function poll(g){try{const data=await api('/api/mobile/browser/jobs/'+encodeURIComponent(jobId));if(g!==generation)return;job={...data,query:activeQuery,offers:[...retainedOffers,...(data.offers||[])],markets:{...retainedMarkets,...data.markets}};running=job.state==='running';updateSearchButton();render();saveHistory();if(running)timer=setTimeout(()=>poll(g),1500)}catch(e){if(g!==generation)return;$('jobState').textContent=e.status===404?'Серверный поиск больше недоступен · сохранённые результаты':e.message;running=false;if(job){job.state='interrupted';render();saveHistory()}updateSearchButton();renderProgress()}}
+function openJob(id){clearTimeout(timer);stopStream();jobId=id;job={query:activeQuery,state:'running',offers:retainedOffers.slice(),markets:{...retainedMarkets}};running=true;updateSearchButton();generation++;$('results').hidden=false;$('jobState').textContent='Ищем предложения';$('resultsHeading').textContent=$('query').value.trim()||'Результаты';$('offers').innerHTML='<div class="empty">Поиск выполняется...</div>';$('marketStatuses').innerHTML='';$('count').textContent='';render();saveHistory();subscribe(generation)}
+// One live connection per search. A generation change cancels the old
+// subscription; legacy servers/proxies can still use the existing polling API.
+let streamController=null;
+function applySnapshot(data,g){
+ if(g!==generation)return false;
+ job={...data,query:activeQuery,offers:[...retainedOffers,...(data.offers||[])],markets:{...retainedMarkets,...data.markets}};
+ running=job.state==='running';updateSearchButton();render();saveHistory();return running;
+}
+function stopStream(){if(streamController){streamController.abort();streamController=null}}
+async function readSnapshots(response,onSnapshot){
+ if(!response.ok||!response.body||!response.headers.get('content-type')?.includes('application/x-ndjson'))throw Error('Stream unavailable');
+ const reader=response.body.getReader(),decoder=new TextDecoder();let buffer='';
+ try{
+  while(true){
+   const {value,done}=await reader.read();
+   buffer+=decoder.decode(value||new Uint8Array(),{stream:!done});
+   if(buffer.length>4000000)throw Error('Oversized stream frame');
+   let i;while((i=buffer.indexOf('\n'))>=0){
+    const line=buffer.slice(0,i);buffer=buffer.slice(i+1);
+    if(line.trim()&&!onSnapshot(JSON.parse(line)))return;
+   }
+   if(done){if(buffer.trim())onSnapshot(JSON.parse(buffer));return;}
+  }
+ }finally{await reader.cancel().catch(()=>{});reader.releaseLock()}
+}
+async function subscribe(g){
+ stopStream();const c=new AbortController();streamController=c;
+ try{
+  const response=await fetch('/api/mobile/browser/jobs/'+encodeURIComponent(jobId)+'/events',{credentials:'same-origin',cache:'no-store',headers:{'X-MarketRadar-Guest':'1'},signal:c.signal});
+  await readSnapshots(response,data=>applySnapshot(data,g));
+ }catch(e){if(c.signal.aborted||g!==generation)return}
+ finally{if(streamController===c)streamController=null}
+ if(g===generation&&running&&!c.signal.aborted)poll(g);
+}
+async function poll(g){try{const data=await api('/api/mobile/browser/jobs/'+encodeURIComponent(jobId));if(g!==generation)return;if(applySnapshot(data,g))timer=setTimeout(()=>poll(g),1500)}catch(e){if(g!==generation)return;$('jobState').textContent=e.status===404?'Серверный поиск больше недоступен · сохранённые результаты':e.message;running=false;if(job){job.state='interrupted';render();saveHistory()}updateSearchButton();renderProgress()}}
 function link(url){try{const u=new URL(url);return u.protocol==='https:'&&markets.some(([m])=>m==='ozon'?/(^|\.)ozon\.ru$/.test(u.hostname):m==='wb'?/(^|\.)wildberries\.ru$/.test(u.hostname):u.hostname==='market.yandex.ru')?u.href:''}catch{return ''}}
 function image(url){try{const u=new URL(url);return u.protocol==='https:'?u.href:''}catch{return ''}}
 function shop(o){return o.market_id||markets.find(x=>x[1]===o.market)?.[0]||''}
