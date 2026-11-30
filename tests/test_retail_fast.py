@@ -413,6 +413,9 @@ def test_deep_delivery_priority_survives_identity_stage(monkeypatch):
         found={x["url"]:x for x in job["offers"]}
         assert found[timely["url"]]["delivery_days"]==5
         assert found[ambiguous["url"]]["delivery_days"] is None
+        assert found[late["url"]]["delivery_days"]==9
+        assert found[late["url"]]["verified_detail"] is False
+        assert late["url"] not in checked
         assert not any(x["verified_detail"] for x in job["offers"])
 
 
@@ -454,7 +457,7 @@ def test_configured_auto_runs_two_independent_engines(monkeypatch):
             assert not task.done()
             release_deep.set()
             await asyncio.wait_for(task,2)
-            assert job["offers"]==[other,{"market_id":"wb","url":cheap,"price":11700,"delivery_days":2,"verified_detail":True}]
+            assert job["offers"]==[other,{"market_id":"wb","url":cheap,"price":11700,"delivery_days":2,"verified_detail":True},{"market_id":"wb","url":url,"price":11500,"delivery_days":5,"verified_detail":True}]
             assert job["markets"]["wb"]["checked"]==3
             assert job["markets"]["wb"]["audit"]["source"]=="parallel_retail"
             assert not job["markets"]["wb"]["coverage_complete"]
