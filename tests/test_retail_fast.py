@@ -567,3 +567,31 @@ def test_dynamic_cross_shop_pruning_preserves_local_and_late_offers(monkeypatch)
         assert job["markets"][shop]["audit"]["shared_price_frontier"]["pruned_details"]==6
         assert job["markets"][shop]["audit"]["shared_price_frontier"]["source"]=="ozon"
         assert not job["markets"][shop]["coverage_complete"]
+
+
+def test_short_numeric_query_preserves_corroborated_wb_listing(monkeypatch):
+    from server import mobile_cloud,semantic_identity
+    query="Яндекс Лампочка 1300"
+    title="Умная лампочка YNDX-00553 Е27 до 1300 лм, RGB, с Алисой Яндекс"
+    cheap=row(1117208352,1069,"завтра",title)
+    assert mobile_cloud.strong_retail_listing_identity(query,cheap)
+    assert not mobile_cloud.strong_retail_listing_identity(query,{**cheap,"title":title.replace("1300","800")})
+    assert not mobile_cloud.strong_retail_listing_identity(query,{**cheap,"title":title.replace("Яндекс","DEQST")})
+    assert not mobile_cloud.strong_retail_listing_identity(query,{**cheap,"title":title.replace("1300 лм","1300")})
+    assert not mobile_cloud.strong_retail_listing_identity("Яндекс лампочка 1300 вт",cheap)
+    class Engine:
+        async def start(self):pass
+        async def close(self):pass
+        async def snapshot(self,url):
+            if "search" in url:return {"state":"ok","links":[cheap],"audit":{}}
+            return {"state":"blocked"}
+    async def uncertain(query,cards):return ["unclear"]*len(cards)
+    monkeypatch.setattr(mobile_cloud,"CloudBrowser",Engine)
+    monkeypatch.setattr(semantic_identity,"enabled",lambda shop:shop=="wb")
+    monkeypatch.setattr(semantic_identity,"assess",uncertain)
+    job={"query":query,"offers":[],"errors":[],"state":"running","markets":{"wb":{"checked":0}},"policy":{"search_mode":"deep","max_days":3}}
+    asyncio.run(mobile_cloud.run_deep_market(job,"wb"))
+    assert len(job["offers"])==1
+    assert job["offers"][0]["price"]==1069
+    assert not job["offers"][0]["verified_detail"]
+    assert not job["offers"][0]["identity_verified_ai"]
