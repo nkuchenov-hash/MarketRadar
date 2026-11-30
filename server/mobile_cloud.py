@@ -280,7 +280,7 @@ def start_job(query: str, shops: list[str], *, max_days: int = 3, allow_late: bo
         "markets": {s: {"state": "pending", "candidates": 0, "checked": 0,
                         "coverage_complete": False, "message": "", "audit": {}}
                     for s in shops},
-        "offers": [], "errors": [],
+        "offers": [], "errors": [], "timings": {},
     }
     JOBS[job_id] = job
     TASKS[job_id] = asyncio.create_task(run_job(job))
@@ -1048,17 +1048,26 @@ async def run_deep_market(job:dict,shop_id:str):
         merge_market_offers(job,shop_id)
 
 async def run_job(job: dict):
+    timings=job.setdefault("timings",{})
+    started=job.get("created_monotonic",time.monotonic())
+    def elapsed():return round(time.monotonic()-started,3)
     try:
         async with JOB_LIMIT:
+            timings["queue_seconds"]=elapsed()
             original=job.get("original_query",job["query"])
+            intent_started=time.monotonic()
             job["query"],job["intent_source"]=await interpret_query(original)
+            timings["intent_seconds"]=round(time.monotonic()-intent_started,3)
             async def safe_market(shop):
+                market_timing=timings.setdefault("markets",{}).setdefault(shop,{})
+                market_timing["start_seconds"]=elapsed()
                 try:
                     await run_market(job,shop)
                     state=job["markets"][shop]
                     # The Ozon worker is independent; retry a transport error
                     # once, with a short bound, never on an empty valid result.
                     if shop=="ozon" and state.get("state")=="error" and not any(o.get("market_id")==shop for o in job["offers"]):
+                        market_timing["retry_seconds"]=elapsed()
                         state.update(state="searching",message="Повторное подключение",retry_attempt=1)
                         try:await asyncio.wait_for(run_market(job,shop),timeout=35)
                         except asyncio.TimeoutError:state.update(state="error",message="Повторный запрос не завершился",coverage_complete=False)
@@ -1066,6 +1075,8 @@ async def run_job(job: dict):
                 except Exception as exc:
                     job["markets"][shop].update(state="error",message="Не удалось проверить площадку",coverage_complete=False)
                     job["errors"].append(shop+":"+type(exc).__name__)
+                finally:
+                    market_timing["finish_seconds"]=elapsed()
             await asyncio.gather(*(safe_market(shop) for shop in job["shops"]))
         if job["state"] == "running":
             job["state"] = "finished"
@@ -1076,6 +1087,7 @@ async def run_job(job: dict):
         job["state"] = "error"
         job["errors"].append(type(exc).__name__)
     finally:
+        timings["finish_seconds"]=elapsed()
         job["finished"] = int(time.time())
         TASKS.pop(job["id"], None)
 
@@ -1088,7 +1100,7 @@ def job_status(job_id: str) -> dict | None:
         "id":job_id, "state":job["state"], "policy":job.get("policy",{}),
         "original_query":job.get("original_query",job.get("query","")), "search_query":job.get("query",""), "intent_source":job.get("intent_source"),
         "markets":job["markets"], "offers":offers,
-        "errors":job["errors"][:8], "finished":job["finished"]
+        "errors":job["errors"][:8], "finished":job["finished"], "timings":job.get("timings",{})
     }
 
 def cancel_job(job_id: str) -> bool:
