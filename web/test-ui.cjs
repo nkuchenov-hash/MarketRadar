@@ -11,7 +11,7 @@ const {chooseOffers}=context.testApi;
 const row=(market_id,price,delivery_days,title,verified_detail=true)=>({market_id,price,delivery_days,title,verified_detail,condition:''});
 const list=[row('ozon',11630,1,'Mini 3 Pro'),row('wb',11542,3,'Mini 3 Pro'),row('ym',12998,3,'Mini 3 Pro'),row('wb',11542,3,'Mini 3 Pro 123456789'),row('wb',11600,2,'Mini 3 Pro Blue'),row('wb',11650,3,'Mini 3 Pro Green'),row('wb',11700,3,'Mini 3 Pro Gray'),row('ym',13000,3,'Mini 3 Pro Blue'),row('ozon',9000,8,'Mini 3 Pro Red'),row('wb',8000,null,'Mini 3 Pro Black')];
 const policy={maxDays:3,allowLate:false,discount:20};
-let compact=chooseOffers(list,policy,false);assert.equal(compact.visible.length,3);assert.equal(compact.best.price,11542);assert.equal(compact.outside.price,8000);
+let compact=chooseOffers(list,policy,false);assert.equal(compact.visible.length,3);assert.equal(compact.best.price,11542);assert.equal(compact.outside.price,9000);
 let expanded=chooseOffers(list,policy,true);assert.equal(expanded.visible.length,5);assert(!expanded.visible.some(x=>x.price===13000));
 assert.equal(chooseOffers(list,{...policy,allowLate:true},false).best.price,9000);
 assert.equal(chooseOffers(list,{...policy,maxDays:1},false).best.price,11630);
@@ -34,3 +34,9 @@ assert.equal(context.testApi.shopsWithoutOffers(['ozon','wb','ym'],[row('ozon',1
 assert.equal(JSON.stringify(context.testApi.shopsWithoutOffers(['ozon','wb','ym'],[row('ozon',1116,3,'Lamp'),row('wb',1069,5,'Lamp',false)],policy)),JSON.stringify(['wb','ym']));
 assert(!js.includes('Не удалось полностью проверить:'));
 console.log('Result status and retry eligibility tests passed');
+
+const lateListing=[row('wb',670,14,'Lamp',false),row('wb',1069,3,'Lamp',false),row('ozon',1116,3,'Lamp',true)];
+assert.equal(chooseOffers(lateListing,policy,false).outside.price,670);
+assert.equal(chooseOffers(lateListing,policy,false).best.price,1069);
+assert.equal(chooseOffers([row('wb',1200,5,'Lamp'),row('ozon',1116,3,'Lamp')],policy,false).outside,null);
+console.log('Cheaper later delivery comparison tests passed');
