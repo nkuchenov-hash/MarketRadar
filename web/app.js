@@ -144,16 +144,35 @@ function chooseOffers(all,p,more,deliveryFirst=false){
  return {visible,best:visible.filter(o=>days(o)<=p.maxDays||late.includes(o)).sort((a,b)=>a.price-b.price)[0],outside};
 }
 function renderCards(filtered){return filtered.map(o=>'<article class="offer">'+(img(o,'product-image')||'<div class="product-image blank">Фото</div>')+'<div class="offer-main"><div class="offer-meta">'+esc(markets.find(x=>x[0]===o.market_id)?.[1]||o.market)+'</div><h3>'+esc(o.title)+'</h3><div class="offer-meta">'+esc(deliveryText(o))+' · '+(o.verified_detail?'Цена подтверждена':'Цена из выдачи')+'</div></div><div class="offer-price"><strong>'+rub(o.price)+'</strong><small>'+esc(o.condition||'')+'</small><a href="'+esc(link(o.url))+'" target="_blank" rel="noopener noreferrer">В магазин ↗</a></div></article>').join('')||'<div class="empty">'+(job.state==='running'?'Поиск выполняется…':'Подходящих предложений нет.')+'</div>';}
+function cleanBrand(value){
+ const v=String(value||'').trim();
+ // Marketplace badges and verification statuses are not manufacturer names.
+ if(!v||v.length>80||/^(?:бренд\s*(?:проверен|подтвержден|подтверждён|не указан|неизвестен)|нет бренда|без бренда|no brand|unknown|verified brand|brand verified|original|оригинал)$/i.test(v))return '';
+ return v;
+}
+function modelCode(o){
+ const normalizeCode=s=>String(s||'').toUpperCase().replace(/[\s-]+/g,'');
+ const title=String(o.title||'').toUpperCase();
+ // Only use a structured model identifier or a high-specificity
+ // letter/number/letter code observed in the actual product heading.
+ const explicit=String(o.model||'').trim();
+ if(/^[A-ZА-Я]{2,8}[\s-]*\d{2,6}[\s-]*[A-ZА-Я]{1,8}(?:[\s-]*\d{1,3})?$/i.test(explicit))return {key:normalizeCode(explicit),label:explicit.toUpperCase()};
+ const codes=[...title.matchAll(/(?:^|[^\p{L}\p{N}])([A-Z]{2,7})[\s-]*(\d{3,5})[\s-]*([A-Z]{2,8})(?=$|[^\p{L}\p{N}])/gu)]
+ .filter(m=>!['WIFI','USB','TYPE','LED','RGB','SSD','HDD','BLUETOOTH','ZIGBEE','MATTER','HOME','SMART'].includes(m[1])&&!['ML','MAH','WIFI','USB','GB','TB','W','LM','HZ','KW','MM','CM','PRO','MAX','HOME','LED','RGB'].includes(m[3]));
+ const unique=new Map(codes.map(m=>[normalizeCode(m[1]+m[2]+m[3]),m[1]+' '+m[2]+m[3]]));
+ if(unique.size===1){const [key,label]=[...unique][0];return {key,label}}
+ return null;
+}
 function brandGroups(all,p){
  const clean=s=>String(s||'').trim();
  const known=new Map();
- for(const o of all){const brand=clean(o.brand);if(brand&&!/^(?:нет бренда|без бренда|no brand|unknown)$/i.test(brand))known.set(brand.toLowerCase(),brand)}
+ for(const o of all){const brand=cleanBrand(o.brand);if(brand)known.set(brand.toLowerCase(),brand)}
  // Recognize explicit brand names in titles when a store has no brand field.
  // Unrecognized brands stay separate, not merged into a fictitious brand.
  for(const brand of ['WIRLSS','Tinton Life','NoxLab','Redmond','Polaris','Xiaomi','Viomi','Kitfort','Tefal','Bosch','Philips','Samsung','Smeg','Gorenje','Haier','Midea','DeLonghi','LG','Apple','Honor','Huawei','Яндекс','Sber','Aqara','Dreame','Roborock','Scarlett','Vitek','Bork','Maunfeld','Russell Hobbs','Beko','Hyundai','Rondell','Remez','Atvel','BBK','Sencor','Endever','Kambrook','Zigmund & Shtain','Moulinex','Rawmid','Timberk','Aceline','DEXP'])if(!known.has(brand.toLowerCase()))known.set(brand.toLowerCase(),brand);
  const groups=new Map();
  for(const o of all){
-  const title=clean(o.title).toLowerCase(),explicit=clean(o.brand).replace(/^(?:нет бренда|без бренда|no brand|unknown)$/i,'');
+  const title=clean(o.title).toLowerCase(),explicit=cleanBrand(o.brand);
   let brand=explicit;
   if(!brand){
    const hits=[...known.entries()].filter(([k])=>(' '+title.replace(/[^\p{L}\p{N}]+/gu,' ')+' ').includes(' '+k.replace(/[^\p{L}\p{N}]+/gu,' ')+' '));
@@ -168,7 +187,21 @@ function brandGroups(all,p){
   const sorted=g.offers.slice().sort((a,b)=>a.price-b.price||days(a)-days(b)||Number(b.verified_detail)-Number(a.verified_detail));
   const timely=sorted.filter(o=>days(o)<=p.maxDays),late=sorted.filter(o=>days(o)>p.maxDays&&days(o)!==9999);
   const stores=markets.map(([id,name])=>({id,name,best:timely.find(o=>shop(o)===id),later:late.find(o=>shop(o)===id)}));
-  return {...g,stores,best:timely[0],later:late[0],models:new Set(g.offers.map(o=>clean(o.model)||clean(o.title))).size};
+  const buckets=new Map();
+  for(const o of sorted){
+   const code=modelCode(o);
+   // No shared SKU evidence: keep listings separate; equal brand alone is
+   // never evidence that two listings are the same model.
+   const key=code&&!g.unknown?'model:'+code.key:'listing:'+shop(o)+':'+(o.url||o.title);
+   if(!buckets.has(key))buckets.set(key,{code,offers:[]});
+   buckets.get(key).offers.push(o);
+  }
+  const modelGroups=[...buckets.values()].map(m=>{
+   const t=m.offers.filter(o=>days(o)<=p.maxDays),l=m.offers.filter(o=>days(o)>p.maxDays&&days(o)!==9999);
+   return {...m,brand:g.brand,unknown:g.unknown,best:t[0],later:l[0],
+    stores:markets.map(([id,name])=>({id,name,best:t.find(o=>shop(o)===id),later:l.find(o=>shop(o)===id)}))};
+  }).sort((a,b)=>(a.best?.price??Infinity)-(b.best?.price??Infinity)||(a.later?.price??Infinity)-(b.later?.price??Infinity));
+  return {...g,stores,best:timely[0],later:late[0],models:modelGroups.length,modelGroups};
  }).sort((a,b)=>(a.best?.price??Infinity)-(b.best?.price??Infinity)||(a.later?.price??Infinity)-(b.later?.price??Infinity));
 }
 
@@ -184,25 +217,28 @@ function selectionRow(g,late=false){
  const main=late?g.later:g.best;
  if(!main)return '';
  const rows=g.stores.filter(x=>activeShops.includes(x.id)&&(late?x.later:x.best)).map(x=>({name:x.name,id:x.id,o:late?x.later:x.best})).sort((a,b)=>a.o.price-b.o.price);
- const title=g.unknown?main.title:g.brand;
- const model=g.unknown?'':(main.model||main.title);
+ const title=g.code?(g.unknown?'':g.brand+' ')+g.code.label:main.title;
+ const model=g.code?main.title:'';
  return '<article class="compare-row"><div class="compare-identity">'+(img(main,'compare-photo')||'<div class="compare-photo product-image blank">Фото</div>')+'<div class="compare-title"><strong>'+esc(title)+'</strong>'+(model?'<span>'+esc(model)+'</span>':'')+'</div></div><div class="compare-prices">'+rows.map(({name,id,o})=>'<div class="compare-price-row"><div class="compare-store"><i class="'+esc(id)+'"></i><strong>'+esc(name)+'</strong>'+(o.url!==main.url&&o.title!==main.title?'<span title="'+esc(o.title)+'">'+esc(o.model||o.title)+'</span>':'')+'</div><div class="compare-cost"><strong>'+rub(o.price)+'</strong><span>'+esc(o.condition|| (o.verified_detail?'Цена подтверждена':'Цена из выдачи'))+'</span></div><div class="compare-delivery">'+esc(deliveryText(o))+'</div><a class="compare-link" href="'+esc(link(o.url))+'" target="_blank" rel="noopener noreferrer" aria-label="'+esc('Открыть товар в '+name)+'">В магазин ↗</a></div>').join('')+'</div></article>';
 }
 function renderSelection(all,status){
  const groups=brandGroups(all,activePolicy),{timely,late}=selectionSections(groups,activePolicy,selectionSort);
  const first=groups.find(g=>g.best),cheapLate=late[0]?.later;
+ const modelsInTime=timely.flatMap(g=>g.modelGroups.filter(m=>m.best));
+ const modelsLater=groups.flatMap(g=>g.modelGroups.filter(m=>m.later&&(!m.best||m.later.price<m.best.price))).sort((a,b)=>a.later.price-b.later.price);
+ const byBrand=g=>g.modelGroups.filter(m=>m.best).map(m=>selectionRow(m)).join('');
  const bestName=first?markets.find(x=>x[0]===shop(first.best))?.[1]:'';
  const summary=first?'Самый дешёвый вариант в срок — '+rub(first.best.price)+' на '+bestName+'. '+deliveryText(first.best)+'.':'Пока нет предложений с доставкой в срок.';
  $('bestSummary').hidden=false;
  $('bestSummary').innerHTML='<span class="muted">Подбор по характеристикам · '+esc(deadline(activePolicy,new Date(scanDate)))+'</span><strong>'+(first?'От '+rub(first.best.price):'Пока не найдено')+'</strong><span>'+esc(summary)+'</span>'+(cheapLate&&(!first||cheapLate.price<first.best.price)?'<span class="muted">Позже можно дешевле — '+rub(cheapLate.price)+' · '+esc(deliveryText(cheapLate))+'</span>':'');
- const controls='<div class="compare-toolbar"><strong>В срок · '+timely.length+'</strong><select id="selectionSort" aria-label="Сортировка"><option value="price">Сначала дешевле</option><option value="delivery">Сначала быстрее</option></select></div>';
- $('marketStatuses').innerHTML=controls+(timely.length?timely.map(g=>selectionRow(g)).join(''):'<div class="empty">'+(running?'Ищем подходящие товары…':'В проверенной выдаче нет предложений в срок.')+'</div>')+(late.length?'<button type="button" class="outline compare-late-toggle" id="selectionLate" aria-expanded="'+showLaterSelection+'">'+(showLaterSelection?'Скрыть поздние предложения':'Показать предложения с более поздней доставкой')+' · '+late.length+'</button>':'')+(showLaterSelection?late.map(g=>selectionRow(g,true)).join(''):'');
+ const controls='<div class="compare-toolbar"><strong>В срок · '+modelsInTime.length+'</strong><select id="selectionSort" aria-label="Сортировка"><option value="price">Сначала дешевле</option><option value="delivery">Сначала быстрее</option></select></div>';
+ $('marketStatuses').innerHTML=controls+(timely.length?timely.map(g=>'<section class="compare-brand">'+(!g.unknown?'<div class="compare-brand-head"><strong>'+esc(g.brand)+'</strong><span>от '+rub(g.best.price)+'</span></div>':'')+byBrand(g)+'</section>').join(''):'<div class="empty">'+(running?'Ищем подходящие товары…':'В проверенной выдаче нет предложений в срок.')+'</div>')+(modelsLater.length?'<button type="button" class="outline compare-late-toggle" id="selectionLate" aria-expanded="'+showLaterSelection+'">'+(showLaterSelection?'Скрыть поздние предложения':'Показать предложения с более поздней доставкой')+' · '+modelsLater.length+'</button>':'')+(showLaterSelection?modelsLater.map(g=>selectionRow(g,true)).join(''):'');
  $('marketStatuses').classList.toggle('selection-grid',true);
  const sort=$('selectionSort');if(sort){sort.value=selectionSort;sort.onchange=()=>{selectionSort=sort.value;render()}}
  const later=$('selectionLate');if(later)later.onclick=()=>{showLaterSelection=!showLaterSelection;render()};
  $('extraSection').hidden=true;$('moreOffers').hidden=true;
  $('coverageNotice').hidden=running||activeShops.every(id=>status[id]?.coverage_complete===true);
- $('coverageNotice').textContent='Цены сравниваются по брендам; модели могут различаться. Показаны найденные предложения, охват выдачи может быть неполным.';
+ $('coverageNotice').textContent='Одинаковые коды моделей объединены; товары без надёжного кода показаны отдельно. Комплектации и условия цены могут различаться. Охват выдачи неполный.';
  $('retryResults').hidden=running||!missingShops().length;
  renderShops();
 }
