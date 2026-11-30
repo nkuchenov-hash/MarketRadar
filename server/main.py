@@ -8,7 +8,7 @@ from collections import defaultdict,deque
 from dotenv import load_dotenv
 load_dotenv()
 from fastapi import FastAPI, Request, Response, HTTPException, Depends
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, EmailStr, Field
@@ -136,6 +136,39 @@ async def mobile_browser_result(request:Request,job_id:str):
     result=mobile_cloud.job_status(job_id)
     if result is None:raise HTTPException(404,'Поиск не найден')
     return result
+
+# One bounded subscriber per job. Authentication is identical to polling.
+_JOB_STREAMS=set()
+
+@app.get('/api/mobile/browser/jobs/{job_id}/events')
+async def mobile_browser_events(request:Request,job_id:str):
+    guest_job_access(request,job_id)
+    limit(request,'mobile-browser-poll',100,60)
+    if mobile_cloud.job_status(job_id) is None:
+        raise HTTPException(404,'Поиск не найден')
+    if job_id in _JOB_STREAMS or len(_JOB_STREAMS)>=8:
+        raise HTTPException(429,'Поток уже открыт')
+    _JOB_STREAMS.add(job_id)
+    async def events():
+        previous=None
+        last_sent=0.0
+        deadline=time.monotonic()+400
+        try:
+            while time.monotonic()<deadline and not await request.is_disconnected():
+                snapshot=mobile_cloud.job_status(job_id)
+                if snapshot is None:break
+                data=json.dumps(snapshot,ensure_ascii=False,separators=(',',':'))
+                now=time.monotonic()
+                if data!=previous or now-last_sent>=10:
+                    yield data+'\n'
+                    previous=data
+                    last_sent=now
+                if snapshot["state"]!="running":break
+                await asyncio.sleep(.25)
+        finally:
+            _JOB_STREAMS.discard(job_id)
+    return StreamingResponse(events(),media_type="application/x-ndjson",
+        headers={"Cache-Control":"no-store","X-Accel-Buffering":"no"})
 
 @app.delete('/api/mobile/browser/jobs/{job_id}')
 async def mobile_browser_stop(request:Request,job_id:str):
