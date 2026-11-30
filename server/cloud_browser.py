@@ -238,7 +238,10 @@ _DOM_SNAPSHOT = r"""() => {
             const partBefore = /(?:оплата\s+частями|плат[её]ж(?:а|ей|и)?\s+по|в\s+сплит|в\s+рассрочк[а-я]*|рассрочк[а-я]*|в\s+кредит|ежемесячн|за\s+месяц|в\s+мес|частями\s+по)(?:\s|$|[:—-])/i.test(before);
             const multiplied = /\d{1,2}\s*[×xх*]\s*$/i.test(before);
             const partAfter = /^\s*(?:в\s+сплит|сплит|в\s+рассрочк[а-я]*|за\s+месяц|\/\s*мес|в\s+мес|ежемесячно)/i.test(after);
-            return !multiplied && !partAfter && (!partBefore || fullPriceCue);
+            // A WB business-account price is not the consumer Wallet price.
+            const restOfLine=context.slice(m.index+m[0].length,context.indexOf('\n',m.index+m[0].length)<0?context.length:context.indexOf('\n',m.index+m[0].length));
+            const business=/для\s+бизнеса|для\s+юр(?:идических)?\s*лиц/i.test(before+' '+restOfLine);
+            return !business && !multiplied && !partAfter && (!partBefore || fullPriceCue);
         });
         const prices = upfront.map(m => Number(m[1].replace(/\D/g,'')))
             .filter(n => n >= 100 && n <= 50000000);
@@ -358,7 +361,7 @@ _DOM_SNAPSHOT = r"""() => {
     // global minimum or the prices of recommendations.
     const wbDetail=/(^|\.)wildberries\.ru$/.test(location.hostname)
         && /\/catalog\/\d+\/detail/.test(location.pathname);
-    let detailPriceSource='',detailText='',detailDelivery='',detailVisiblePrice=0;
+    let detailPriceSource='',detailText='',detailDelivery='',detailVisiblePrice=0,purchaseEvidence={};
     if(wbDetail){
         const visible=el=>!!el&&el.getClientRects().length>0&&
             getComputedStyle(el).visibility!=='hidden';
@@ -379,7 +382,7 @@ _DOM_SNAPSHOT = r"""() => {
         const areas=roots.length?roots:blocks.length===1?blocks:[];
         if(h1){
             for(const root of areas){
-                for(const el of root.querySelectorAll('.price-block__final-price,[data-testid="final-price"],[data-testid="product-price"],.price-block__price-new')){
+                for(const el of root.querySelectorAll('.price-block__final-price,[data-testid="final-price"],[data-testid="product-price"],.price-block__price-new,[class*="price-block__final"],[class*="priceBlock"][class*="final"],[itemprop="price"]')){
                     const n=readPrice(el);
                     if(n){detailVisiblePrice=n;break;}
                 }
@@ -397,6 +400,9 @@ _DOM_SNAPSHOT = r"""() => {
         const about=[...document.querySelectorAll('.product-page__header,.product-page__characteristics,.product-page__description,.product-page__options,.product-page__details')].filter(visible);
         detailText=[h1,...about.map(el=>el.innerText||'')].join('\n').slice(0,6000);
         const deliveryText=areas.map(el=>el.innerText||'').join('\n');
+        purchaseEvidence={roots:roots.length,blocks:blocks.length,areas:areas.length,
+            visibleFinalPrice:detailVisiblePrice,hasHeading:!!h1,
+            buyboxText:deliveryText.slice(0,500)};
         const delivery=deliveryText.match(/(?:сегодня|завтра|послезавтра|через\s*\d{1,2}\s*дн|\d{1,2}\s*(?:января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря))/i);
         detailDelivery=delivery?delivery[0]:'';
     }
@@ -416,7 +422,7 @@ _DOM_SNAPSHOT = r"""() => {
     }
     return {title:document.title || '', heading:h1, primary_price:primaryPrice,
         primary_image:primaryImg,body,detail_price_source:detailPriceSource,
-        detail_text:detailText,detail_delivery:detailDelivery,
+        detail_text:detailText,detail_delivery:detailDelivery,purchase_evidence:purchaseEvidence,
         products, visible_prices:[...new Set(prices)].sort((a,b)=>a-b).slice(0,100),
         scroll_y:scroll.scrollTop, scroll_height:scroll.scrollHeight,
         viewport:window.innerHeight, controls};
@@ -1028,6 +1034,7 @@ class CloudBrowser:
                 "detail_price_source": last_snapshot.get("detail_price_source",""),
                 "detail_text": str(last_snapshot.get("detail_text",""))[:6000],
                 "detail_delivery": str(last_snapshot.get("detail_delivery",""))[:100],
+                "purchase_evidence": last_snapshot.get("purchase_evidence",{}),
                 "text": page_text[:60000],
                 "links": links,
                 "price_fragments": [str(n)+" ₽" for n in sorted(visual_prices)[:70]],

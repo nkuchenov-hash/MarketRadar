@@ -903,3 +903,22 @@ def test_smart_bulb_brightness_and_model_followup():
     job={"query":q,"comparison_kind":"selection","shops":["ozon","wb","ym"],
          "offers":[{"market_id":"ym","title":good,"brand":"Яндекс","price":1014,"delivery_days":3}],"policy":{"max_days":3}}
     assert m.selection_model_targets(job)==[("ozon","Яндекс YNDX-00553","YNDX-00553"),("wb","Яндекс YNDX-00553","YNDX-00553")]
+
+def test_wb_detail_audit_preserves_listing_and_reports_reason(monkeypatch):
+    from server import mobile_cloud as m
+    class Browser:
+        async def start(self): pass
+        async def close(self): pass
+        async def snapshot(self,url):
+            if "/detail.aspx" not in url:
+                return {"state":"ok","links":[row(1179910009,4039,"завтра","Polaris PWK 1725CGLD Wi-Fi")],"audit":{}}
+            return {"state":"ok","heading":"Polaris PWK 1725CGLD Wi-Fi",
+                    "primary_price":0,"detail_delivery":"завтра","purchase_evidence":{"roots":0,"blocks":0}}
+    monkeypatch.setattr(m,"CloudBrowser",Browser)
+    monkeypatch.setattr(m.semantic_identity,"enabled",lambda _:False)
+    job={"query":"Polaris PWK 1725CGLD","state":"running","comparison_kind":"model",
+         "markets":{"wb":{"state":"pending","checked":0}},"offers":[],"errors":[]}
+    asyncio.run(m.run_deep_market(job,"wb"))
+    assert job["offers"][0]["price"]==4039
+    assert not job["offers"][0]["verified_detail"]
+    assert job["markets"]["wb"]["audit"]["detail_evidence"][0]["purchase_evidence"]["roots"]==0

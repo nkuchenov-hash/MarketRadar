@@ -71,7 +71,8 @@ def obvious_intent(query:str)->str:
         converted=re.sub(r'(?<![\d.,])([1-9]\d{2,})\s*(?:вт|ватт(?:а|ов)?|w)\b',r'\1 лм',query,flags=re.I)
         # Bare brightness in a smart-bulb query, not an embedded product code.
         if converted==query and not physical_specs(query):
-            converted=re.sub(r'(?<![\w.,-])([1-9]\d{2,3})\s*
+            converted=re.sub(r'(?<![\w.,-])([1-9]\d{2,3})\s*\Z',r'\1 лм',query)
+        return converted
     return query
 
 async def interpret_query(query:str):
@@ -978,7 +979,10 @@ async def run_deep_market(job:dict,shop_id:str):
         processed = 0
         unavailable_detail_streak = 0
         detail_pages_unavailable = False
-        batch_size=2 if shop_id in ("wb","ym") else 4
+        # WB detail verification uses one page at a time in the same shopper
+        # context. Listing collection remains independent and progressive.
+        batch_size=1 if shop_id=="wb" else 2 if shop_id=="ym" else 4
+        detail_evidence=[]
         for pos in range(0,len(candidates),batch_size):
             if job["state"] != "running":
                 break
@@ -1005,7 +1009,7 @@ async def run_deep_market(job:dict,shop_id:str):
                 # A cross-store reference only skips expensive DETAIL visits,
                 # after at least one local on-time observation was inspected.
                 # Keep cheaper/unknown-price candidates and all late-policy checks.
-                if shared and (d is None or d<=max_days) and price>(shared[0] if auto_retail else max(shared[0],local))*1.05 and (auto_retail or local):
+                if shared and local and (d is None or d<=max_days) and price>max(shared[0],local)*1.05:
                     shared_pruned+=1
                     pruned+=1
                     continue
@@ -1050,6 +1054,17 @@ async def run_deep_market(job:dict,shop_id:str):
                                 if detail_accessible else "")
                 detail_match = detail_accessible and identity_match(
                     job["query"],detail_title)
+                if shop_id=="wb" and len(detail_evidence)<30 and not detail_pages_unavailable:
+                    data=page if isinstance(page,dict) else {}
+                    detail_evidence.append({"url":candidate["url"],"listing_price":candidate.get("price"),
+                        "state":data.get("state") or type(page).__name__,
+                        "http":data.get("audit",{}).get("http_status"),
+                        "heading":detail_title[:160],"price":data.get("primary_price"),
+                        "price_source":data.get("detail_price_source"),
+                        "delivery":data.get("detail_delivery"),"identity_match":bool(detail_match),
+                        "diagnostic":str(data.get("diagnostic",""))[:160],
+                        "purchase_evidence":data.get("purchase_evidence",{})})
+                    state["audit"]["detail_evidence"]=detail_evidence
                 # A shell page with the generic store title is not a
                 # verified product identity, even when HTTP status is 200.
                 # But an explicit *different* product title must still veto
