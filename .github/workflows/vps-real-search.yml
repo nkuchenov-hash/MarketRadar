@@ -29,10 +29,11 @@ jobs:
           headers={"X-MarketRadar-Guest":"1","Content-Type":"application/json"}
           queries=["Яндекс лампочка 1300 Вт","Яндекс Станция Мини 3 Про","Samsung 990 PRO 1TB"]
           # Test the user-visible automatic mode first, then both engines.
-          cases=[("auto",queries[0])]
+          kettle="Чайник wifi Алиса"
+          cases=[("auto",kettle),("auto",queries[0])]
           if os.getenv("FULL_ACCEPTANCE")=="true":
               cases += [(mode,query) for mode in ("fast","deep") for query in queries]
-          shops=["wb","ym"]
+          default_shops=["wb","ym"]
           reports=[]
           def call(path,method="GET",body=None):
               req=urllib.request.Request(base+path,headers=headers,method=method,data=json.dumps(body,ensure_ascii=False).encode() if body is not None else None)
@@ -43,6 +44,7 @@ jobs:
                       if method!="GET" or attempt==2 or (isinstance(exc,urllib.error.HTTPError) and exc.code not in (502,503,504)):raise
                       time.sleep(3*(attempt+1))
           for mode,query in cases:
+              shops=["ozon","wb","ym"] if query==kettle else default_shops
               start=time.monotonic()
               report={"query":query,"mode":mode,"markets":{}}
               status={}
@@ -60,6 +62,10 @@ jobs:
                       best=min(offers,key=lambda o:o["price"],default=None)
                       report["markets"][shop]={"state":m.get("state"),"candidates":m.get("candidates"),"checked":m.get("checked"),"retry":m.get("retry_attempt",0),"coverage_complete":m.get("coverage_complete",False),"offers":len(offers),"verified":len(verified),"best":{k:best.get(k) for k in ("price","title","url","delivery_days","condition")} if best else None,"audit":m.get("audit",{})}
                   report["state"]=status.get("state")
+                  report["errors"]=status.get("errors",[])
+                  if query==kettle:
+                      report["polaris_case"]={"manual_wallet_price":3992,"manual_delivery_days":2,"offers":[o for o in status.get("offers",[]) if "1725cgld" in "".join(str(o.get("title","")).lower().split())]}
+                      report["ozon_market_status"]=status.get("markets",{}).get("ozon",{})
                   if query==queries[0]:
                       # Historical screenshot reference, never injected into discovery.
                       expected="https://www.wildberries.ru/catalog/1117208352/detail.aspx"
@@ -93,8 +99,10 @@ jobs:
               if (mode,query)!=cases[-1]:time.sleep(max(0,65-(time.monotonic()-start)))
           # A missing offer means cross-shop comparison has not passed this
           # acceptance sample. Finding offers still does not prove a minimum.
-          if any(r.get("state")!="finished" or r.get("effective_mode")!=r["mode"] or any(not r.get("markets",{}).get(s,{}).get("verified") for s in shops) for r in reports):
+          if any(r.get("state")!="finished" or r.get("effective_mode")!=r["mode"] or any(not r.get("markets",{}).get(s,{}).get("verified") for s in default_shops) for r in reports if r["query"]!=kettle):
               raise SystemExit("Incomplete or unverified WB/Yandex results; see evidence")
+          if any(r["query"]==kettle and (r.get("state")!="finished" or not any(o.get("market_id")=="wb" and o.get("price",10**12)<=3992 and 0<=o.get("delivery_days",999)<=3 for o in r.get("polaris_case",{}).get("offers",[])) or not r.get("markets",{}).get("ozon",{}).get("offers")) for r in reports):
+              raise SystemExit("Kettle manual benchmark or Ozon comparison not reproduced; see current evidence")
           if any(r["query"]==queries[0] and not r.get("wb_manual_case",{}).get("offer_observed") for r in reports):
               raise SystemExit("Historical WB regression article not discovered; check current availability independently")
           PY
