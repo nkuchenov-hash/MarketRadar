@@ -66,3 +66,16 @@ assert.deepEqual(inspected,["kettle"]);
 assert.equal(actual.offers[0].price,3000);
 assert.equal(actual.offers[0].eligibility,"timely");
 console.log("Descriptive query and false-reference regression passed");
+
+
+const diverse={
+  getLocation:async()=>({city:"Санкт-Петербург"}),
+  search:async()=>({items:[{...listing("r",2200,kettleName+" Redmond"),brand:"Redmond"},{...listing("p",7000,kettleName+" Polaris"),brand:"Polaris"}]}),
+  details:async({product})=>({sku:product,name:kettleName+(product==="r"?" Redmond":" Polaris"),price:product==="r"?2200:7000,
+      available:true,url:"https://www.ozon.ru/product/"+product+"/",
+      delivery:{options:[{title:"ПВЗ",dateText:"Завтра",priceBadge:"Входит в заказ"}]}})
+};
+const selection=await findOffers({query:kettle,city:"Санкт-Петербург",comparisonKind:"selection"},diverse);
+assert.deepEqual(selection.offers.map(o=>o.price),[2200,7000]);
+assert.deepEqual(selection.offers.map(o=>o.brand),["Redmond","Polaris"]);
+console.log("Category selection preserves brands across price bands");
