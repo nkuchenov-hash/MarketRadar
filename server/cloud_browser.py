@@ -888,6 +888,14 @@ class CloudBrowser:
                 visual_prices.update(snapshot.get("visible_prices", []))
                 for product in snapshot.get("products", []):
                     preserve(product)
+                # Optional consumer of the live listing ledger. The caller
+                # can finish an automatic bounded comparison early; explicit
+                # deep search and Ozon do not install this callback.
+                observer=getattr(self,"listing_observer",None)
+                if search and observer and not blocked_http and not any(w in page_text.lower() for w in BLOCK_WORDS):
+                    if observer(list(ledger.values()),bool(navigation.get("sort_ui_selected"))):
+                        diagnostic="Остановлено по общему ценовому ориентиру; охват неполный"
+                        break
                 progress = (len(ledger), int(snapshot.get("scroll_height", 0)),
                             len(snapshot.get("body","")))
                 if progress == previous:
