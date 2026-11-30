@@ -492,6 +492,7 @@ def test_deep_market_does_not_publish_wrong_brand(monkeypatch):
     monkeypatch.setattr(mobile_cloud,"CloudBrowser",Engine)
     job={"query":"Яндекс лампочка 1300 лм","state":"running","offers":[],"errors":[],"markets":{"ym":{"checked":0}},"policy":{"max_days":3,"search_mode":"deep"}}
     asyncio.run(mobile_cloud.run_deep_market(job,"ym"))
+    assert state.get("state")!="error",state
     assert [o["url"] for o in job["offers"]]==[good["url"]]
 
 
@@ -1035,6 +1036,7 @@ def test_equivalent_search_phrase_and_explicit_features():
     assert m.retail_card_match(query,card)
     assert m.strong_retail_listing_identity(query,card)
     assert not m.retail_card_match(query,{**card,"context":"Не работает с Алисой"})
+    assert not m.retail_card_match(query,{"title":"Чайник Wi-Fi с Алисой","context":"Не работает с Алисой"})
     assert not m.retail_card_match(query,{**card,"context":"Цена 3992 рублей"})
     assert not m.retail_card_match(query,{"title":"Умная лампочка Wi-Fi","context":"Работает с Алисой"})
     assert not m.retail_card_match("Polaris PWK 1725CGLD",{"title":"Чайник Polaris PWK 1841CGLD","context":"PWK 1725CGLD"})

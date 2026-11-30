@@ -294,15 +294,17 @@ def retail_card_match(query,card):
     title=str(card.get("title",""))
     context=str(card.get("context",""))
     if retail_category_conflict(query,title) or semantic_identity._explicit_conflict(query,context):return False
+    q=retail_terms(query,query=True)
+    c=normalize(context)
+    combined=normalize(title+" "+context)
+    if "wifi" in q and re.search(r"\b(?:без|нет|не поддерживает|не работает с|не совместим с)\s+(?:wi\s*fi|вай\s*фай)\b",combined):return False
+    if "алиса" in q and re.search(r"\b(?:без|нет|не поддерживает|не работает с|не совместим с)\s+(?:яндекс\s+)?алис[а-я]*\b",combined):return False
     if retail_exact_product(query,title):return True
     # Missing features may be evidenced by the same product's listing or
     # detail text. Never use context to substitute brand, model or dimensions.
     if comparison_kind(query)!="selection" or retail_identity_evidence(query,title)=="conflict":return False
-    missing=retail_terms(query,query=True)-retail_terms(title)
+    missing=q-retail_terms(title)
     if not missing or not missing.issubset({"алиса","wifi"}):return False
-    c=normalize(context)
-    combined=normalize(title+" "+context)
-    if re.search(r"\b(?:без|нет|не поддерживает|не работает с|не совместим с)\s+(?:wi\s*fi|вай\s*фай|алис[а-я]*)\b",combined):return False
     if "алиса" in missing and not re.search(r"\b(?:работает с|совместим[а-я]* с|поддерживает|управление через|голосов[а-я]* управлен[а-я]* через)\s+(?:яндекс\s+)?алис[а-я]*\b",c):return False
     if "wifi" in missing and not re.search(r"\b(?:wi\s*fi|вай\s*фай)\b",c):return False
     return True

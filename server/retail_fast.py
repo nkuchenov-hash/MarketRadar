@@ -299,8 +299,9 @@ async def run_fast(job,state,shop,exact_product):
 
 async def run_public_catalog(job,state,shop,exact_product):
     """Quick independent public listing source; never starts Chromium."""
+    from .mobile_cloud import retail_transport_query,retail_card_match,retail_exact_product
     market={"wb":"Wildberries","ym":"Яндекс Маркет"}[shop]
-    url=sorted_search_url(MARKETS[market]["search"].format(q=quote(job["query"])))
+    url=sorted_search_url(MARKETS[market]["search"].format(q=quote(retail_transport_query(job["query"]))))
     t=time.monotonic()
     policy=job.get("policy",{})
     state.update(phase="listing",coverage_complete=False,audit={"source":"public_catalog","coverageComplete":False})
