@@ -1,0 +1,61 @@
+name: Ozon click-to-card latency on production
+on:
+  push:
+    branches: ['diagnostics/ozon-ui-latency-20261130']
+    paths: ['.github/workflows/ozon-ui-latency.yml']
+permissions:
+  contents: read
+jobs:
+  browser:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: pip install playwright==1.56.0
+      - run: python -m playwright install --with-deps chromium
+      - name: Measure actual click to visible Ozon result in all-shop mode
+        run: |
+          python -u - <<'PY'
+          import asyncio,time,json
+          from playwright.async_api import async_playwright
+          async def main():
+              async with async_playwright() as pw:
+                  browser=await pw.chromium.launch()
+                  page=await browser.new_page()
+                  t=None
+                  job=None
+                  first=None
+                  requests=[]
+                  async def response(r):
+                      nonlocal job,first
+                      if t is None or "/api/mobile/browser/" not in r.url:return
+                      try:
+                          data=await r.json()
+                          elapsed=round(time.monotonic()-t,3)
+                          if r.url.endswith("/start"):
+                              job=data.get("id")
+                              print(json.dumps({"stage":"start_response","seconds":elapsed,"http":r.status}))
+                          elif r.request.method=="GET":
+                              m=data.get("markets",{}).get("ozon",{})
+                              offers=[o for o in data.get("offers",[]) if o.get("market_id")=="ozon"]
+                              if offers and first is None:
+                                  first=elapsed
+                              print(json.dumps({"stage":"poll","seconds":elapsed,"http":r.status,"ozon":m.get("state"),"retry":m.get("retry_attempt"),"worker_seconds":m.get("audit",{}).get("seconds"),"offers":len(offers),"intent":data.get("intent_source"),"timings":data.get("timings")}))
+                      except Exception as e: print(type(e).__name__)
+                  page.on("response",response)
+                  try:
+                      await page.goto("https://45-147-178-109.sslip.io/?latency=20261130",wait_until="domcontentloaded")
+                      await page.locator("#query").fill("Яндекс Лампочка 1300")
+                      t=time.monotonic()
+                      await page.locator("#searchButton").click()
+                      card=page.locator(".market-card").filter(has=page.get_by_text("Ozon",exact=True))
+                      await card.locator("a").wait_for(state="visible",timeout=90000)
+                      print(json.dumps({"stage":"card_visible","seconds":round(time.monotonic()-t,3),"api_first":first,"text":await card.inner_text()},ensure_ascii=False))
+                  finally:
+                      if job:
+                          try:
+                              await page.evaluate("""async id => {await fetch('/api/mobile/browser/jobs/'+encodeURIComponent(id),{method:'DELETE',headers:{'X-MarketRadar-Guest':'1'}})}""",job)
+                          except Exception:pass
+                      await browser.close()
+          asyncio.run(main())
+          PY
