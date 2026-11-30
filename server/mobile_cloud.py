@@ -214,6 +214,25 @@ def retail_discovery_candidate(query,title):
     q,t=retail_terms(query,query=True),retail_terms(title)
     return bool(q&t)
 
+def comparison_kind(query):
+    """Use global price pruning only for a recognizable concrete model.
+    A bare specification or brand/category combination is not a model.
+    """
+    text=normalize(query)
+    if re.search(r"\b(?:любой|любая|любые|подбери|подбор|варианты|аналоги|разные бренды)\b",text):
+        return "selection"
+    if re.search(r"(?i)\b(?=[a-z0-9-]*[a-z])(?=[a-z0-9-]*\d)[a-z0-9]{2,8}-[a-z0-9-]{2,}\b",query):
+        return "model"
+    if re.search(r"\b(?:iphone|айфон|galaxy|pixel|станци[яию]\s+мини|sonicare|ryzen|core\s+i[3579])\s*[a-zа-я]*\s*\d+\b",text):
+        return "model"
+    if re.search(r"\b\d{2,4}\s*(?:pro|про|evo|ultra|ультра|max|макс)\b",text):
+        return "model"
+    # Conservative default: category/specification searches retain diversity.
+    return "selection"
+
+def selection_search(job):
+    return job.get("comparison_kind")=="selection"
+
 def retail_query_phrase(query):
     kept=[w for w in query.split() if normalize(w) not in (_RETAIL_FILLER-_RETAIL_CONNECTORS)]
     return " ".join(kept) if kept else query
@@ -397,7 +416,7 @@ async def run_parallel_retail(job,shop_id,endpoint):
         # the user has not enabled the late-discount exception.
         outside=[o for o in tmp["offers"] if type(o.get("delivery_days")) is int and o["delivery_days"]>max_days]
         cheapest_late=min(outside,key=lambda o:o["price"],default=None)
-        eligible=timely+late
+        eligible=timely+outside if selection_search(job) else timely+late
         if cheapest_late and cheapest_late not in eligible:eligible.append(cheapest_late)
         job["offers"][:]=[o for o in job["offers"] if o.get("market_id")!=shop_id]+eligible
         snapshots={k:v["markets"][shop_id] for k,v in engines.items()}
@@ -485,7 +504,7 @@ def merge_market_offers(job,shop_id):
 
 def shared_verified_frontier(job, shop_id, max_days):
     """Live per-job price reference from other shops, never from mere tiles."""
-    if shop_id not in ("wb","ym"):
+    if shop_id not in ("wb","ym") or selection_search(job):
         return None
     references=[]
     for o in job.get("_shared_offers",job.get("offers",[])):
@@ -541,7 +560,10 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True):
         rows=[c for c in rows if strong_retail_listing_identity(job["query"],c)]
         timely=publishable(rows,max_days,False)
         late=[c for c in rows if (d:=days(c.get("delivery_hint"))) is not None and d>max_days]
-        selected=timely[:1]+late[:1]
+        if selection_search(job):
+            selected=[c for c in rows if days(c.get("delivery_hint")) is not None]
+        else:
+            selected=timely[:1]+late[:1]
         for c in selected:
             x=offer(shop_id,c)
             old=provisional.get(x["url"])
@@ -552,7 +574,7 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True):
                 old.update(x)
         state["candidates"]=len(cards)
         state["coverage_complete"]=False
-        if not bounded:return False
+        if not bounded or selection_search(job):return False
         reference=shared_verified_frontier(job,shop_id,max_days)
         if not reference or not sorted_confirmed or not timely:
             quiet=0
@@ -615,7 +637,7 @@ async def run_deep_market(job:dict,shop_id:str):
         # original query as the identity gate. Never try on an access denial.
         from .retail_fast import model_query_variants,listing_audit
         if shop_id=="wb" and listing_state=="ok" and not state.get("auto_listing_cutoff") and not (auto_retail and shared_verified_frontier(job,shop_id,job.get("policy",{}).get("max_days",3)) and provisional):
-            variants=model_query_variants(job["query"],all_cards,identity_match)
+            variants=[] if selection_search(job) else model_query_variants(job["query"],all_cards,identity_match)
             if variants:
                 state["audit"]["model_query_variants"]=variants
                 try:
@@ -698,6 +720,7 @@ async def run_deep_market(job:dict,shop_id:str):
             image=str(card.get("image_url",""))
             offer={"market_id":shop_id,"title":str(card.get("title",""))[:240],
                    "url":link,"price":price,"listing_price":price,
+                   "brand":str(card.get("brand") or "")[:120], "model":str(card.get("model") or "")[:120],
                    "image_url":image[:900] if image.startswith("https://") else "",
                    "delivery":str(card.get("delivery_hint",""))[:100],
                    "delivery_days":delivery_days(card),
@@ -799,12 +822,12 @@ async def run_deep_market(job:dict,shop_id:str):
             for candidate in candidates[pos:pos+batch_size]:
                 d=days(candidate.get("delivery_hint"))
                 price=candidate.get("price") or 0
-                ceiling=verified_timely
+                ceiling=0 if selection_search(job) else verified_timely
                 if d is not None and d>max_days:
                     if auto_retail or not allow_late:
                         pruned+=1
                         continue
-                    ceiling=verified_timely*(1-discount/100)
+                    ceiling=0 if selection_search(job) else verified_timely*(1-discount/100)
                 # A cross-store reference only skips expensive DETAIL visits,
                 # after at least one local on-time observation was inspected.
                 # Keep cheaper/unknown-price candidates and all late-policy checks.
@@ -941,6 +964,8 @@ async def run_deep_market(job:dict,shop_id:str):
                     "title":(detail_title if detail_match
                               else candidate.get("title",""))[:240],
                     "url":link, "price":price,
+                    "brand":str(page.get("brand") or candidate.get("brand") or "")[:120],
+                    "model":str(page.get("model") or candidate.get("model") or "")[:120],
                     "image_url":image[:900],
                     "delivery":str((page.get("detail_delivery") if detail_accessible else "") or candidate.get("delivery_hint",""))[:100],
                     "delivery_days":delivery_days({"delivery_hint":(page.get("detail_delivery") if detail_accessible else "") or candidate.get("delivery_hint","")}),
@@ -1082,6 +1107,7 @@ async def run_job(job: dict):
             original=job.get("original_query",job["query"])
             intent_started=time.monotonic()
             job["query"],job["intent_source"]=await interpret_query(original)
+            job["comparison_kind"]=comparison_kind(job["query"])
             timings["intent_seconds"]=round(time.monotonic()-intent_started,3)
             async def safe_market(shop):
                 market_timing=timings.setdefault("markets",{}).setdefault(shop,{})
@@ -1124,6 +1150,7 @@ def job_status(job_id: str) -> dict | None:
     return {
         "id":job_id, "state":job["state"], "policy":job.get("policy",{}),
         "original_query":job.get("original_query",job.get("query","")), "search_query":job.get("query",""), "intent_source":job.get("intent_source"),
+        "comparison_kind":job.get("comparison_kind",comparison_kind(job.get("query",""))),
         "markets":job["markets"], "offers":offers,
         "errors":job["errors"][:8], "finished":job["finished"], "timings":job.get("timings",{})
     }
