@@ -160,6 +160,9 @@ function modelCode(o){
  const codes=[...title.matchAll(/(?:^|[^\p{L}\p{N}])([A-Z]{2,7})[\s-]*(\d{3,5})[\s-]*([A-Z]{2,8})(?=$|[^\p{L}\p{N}])/gu)]
  .filter(m=>!['WIFI','USB','TYPE','LED','RGB','SSD','HDD','BLUETOOTH','ZIGBEE','MATTER','HOME','SMART'].includes(m[1])&&!['ML','MAH','WIFI','USB','GB','TB','W','LM','HZ','KW','MM','CM','PRO','MAX','HOME','LED','RGB'].includes(m[3]));
  const unique=new Map(codes.map(m=>[normalizeCode(m[1]+m[2]+m[3]),m[1]+' '+m[2]+m[3]]));
+ for(const m of (title+' '+explicit.toUpperCase()).matchAll(/(?:^|[^A-Z0-9])([A-Z]{3,8})-(\d{4,8})(?![A-Z0-9-])/g)){
+  if(!['WIFI','USB','TYPE','LED','RGB','SMART','HOME','ZIGBEE','MODEL'].includes(m[1]))unique.set(normalizeCode(m[1]+m[2]),m[1]+'-'+m[2]);
+ }
  if(unique.size===1){const [key,label]=[...unique][0];return {key,label}}
  return null;
 }

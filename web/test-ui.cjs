@@ -121,3 +121,8 @@ assert.equal(JSON.stringify(selectionEligible(lateKettle,{...policy,allowLate:tr
 
 const diverse=[...sameModelComparison,row('wb',14000,2,'Polaris PWK 1725CGLD'),row('wb',8200,1,'Polaris PWK 1841CGLD'),row('wb',6000,7,'Polaris PWK 1841CGLD')];
 assert.equal(JSON.stringify(selectionEligible(diverse,{...policy,allowLate:true}).map(o=>o.price).sort((a,b)=>a-b)),JSON.stringify([3509,4039,4403,6000,8200]));
+
+const bulbs=[{...row('ym',1014,3,'Умная лампочка Яндекс E27 RGB 1300 лм (YNDX-00553)'),brand:'Яндекс'},{...row('wb',950,2,'Лампочка Яндекс YNDX-00553 1300 лм'),brand:'Яндекс'},{...row('ym',774,3,'Лампочка Яндекс YNDX-00558 806 лм'),brand:'Яндекс'}];
+const bulbGroup=context.testApi.brandGroups(bulbs,policy)[0];
+assert.equal(bulbGroup.modelGroups.length,2);
+assert.equal(bulbGroup.modelGroups.find(g=>g.code.key==='YNDX00553').stores.find(s=>s.id==='wb').best.price,950);

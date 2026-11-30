@@ -888,3 +888,18 @@ def test_selection_model_price_frontiers_are_independent():
     assert m.selection_model_reference(job,{"title":b},3,"wb")==8200
     assert m.selection_model_reference(job,{"title":"unknown model"},3,"wb")==0
     assert sorted(o["price"] for o in m.selection_visible_offers(job,offers))==[4000,6000,8200]
+
+def test_smart_bulb_brightness_and_model_followup():
+    from server import mobile_cloud as m
+    q=m.obvious_intent("яндекс лампочка 1300")
+    assert q=="яндекс лампочка 1300 лм"
+    assert m.obvious_intent("Яндекс лампочка YNDX-00553")=="Яндекс лампочка YNDX-00553"
+    good="Умная лампочка Яндекс E27 RGB 1300 лм (YNDX-00553)"
+    bad="Умная лампочка Яндекс E27 RGB 806 лм (YNDX-00558)"
+    assert m.retail_exact_product(q,good)
+    assert not m.retail_exact_product(q,bad)
+    assert m.selection_model_code(good)=="YNDX-00553"
+    assert m.selection_model_code(bad)=="YNDX-00558"
+    job={"query":q,"comparison_kind":"selection","shops":["ozon","wb","ym"],
+         "offers":[{"market_id":"ym","title":good,"brand":"Яндекс","price":1014,"delivery_days":3}],"policy":{"max_days":3}}
+    assert m.selection_model_targets(job)==[("ozon","Яндекс YNDX-00553","YNDX-00553"),("wb","Яндекс YNDX-00553","YNDX-00553")]
