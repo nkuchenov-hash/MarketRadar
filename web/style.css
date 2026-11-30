@@ -44,3 +44,5 @@ dialog{color:var(--text);background:var(--card);border:1px solid var(--line);bor
 .compare-late-toggle{justify-self:center;margin:10px 0;max-width:100%;white-space:normal}
 @media(max-width:850px){.compare-row{grid-template-columns:1fr;gap:8px}.compare-prices{border-top:1px solid var(--line)}}
 @media(max-width:520px){.compare-row{padding:12px}.compare-photo{width:62px;height:62px}.compare-price-row{grid-template-columns:minmax(0,1fr) auto;gap:6px 12px}.compare-cost{text-align:right}.compare-delivery{font-size:12px}.compare-link{text-align:right}.compare-cost strong{font-size:20px}.compare-toolbar select{font-size:12px}}
+
+.compare-brand{display:grid;gap:8px;min-width:0}.compare-brand+.compare-brand{margin-top:8px}.compare-brand-head{display:flex;justify-content:space-between;align-items:center;padding:5px 2px;color:var(--text);font-size:15px}.compare-brand-head span{font-size:13px;color:var(--muted)}
