@@ -303,7 +303,8 @@ async def run_parallel_retail(job,shop_id,endpoint):
     from .retail_fast import run_specialist, run_public_catalog, days
     state=job["markets"][shop_id]
     initial=dict(state)
-    engines={name:{**job,"markets":{shop_id:{**initial,"checked":0,"audit":{}}},"offers":[],"errors":[]} for name in ("fast","deep")}
+    engines={name:{**job,"markets":{shop_id:{**initial,"checked":0,"audit":{}}},"offers":[],"errors":[],
+                   "_shared_offers":job["offers"]} for name in ("fast","deep")}
     policy=job.get("policy",{})
     max_days=policy.get("max_days",3)
     discount=policy.get("discount_percent",20)
@@ -412,6 +413,42 @@ def merge_market_offers(job,shop_id):
         score=lambda x:(x.get("delivery_days") is not None,bool(x.get("verified_detail")),-x.get("price",0))
         if prior is None or score(o)>score(prior):unique[key]=o
     job["offers"][:]=[o for o in job["offers"] if o.get("market_id")!=shop_id]+list(unique.values())
+
+def shared_verified_frontier(job, shop_id, max_days):
+    """Live per-job price reference from other shops, never from mere tiles."""
+    if shop_id not in ("wb","ym"):
+        return None
+    references=[]
+    for o in job.get("_shared_offers",job.get("offers",[])):
+        source=o.get("market_id")
+        if source==shop_id or source not in ("ozon","wb","ym"):
+            continue
+        d=o.get("delivery_days")
+        p=o.get("price")
+        if not o.get("verified_detail") or type(d) is not int or not 0<=d<=max_days:
+            continue
+        if source!="ozon" and o.get("delivery_verified") is not True:
+            continue
+        if type(p) not in (int,float) or not 0<p<=50_000_000:
+            continue
+        # A known shipping charge makes the external reference less strict,
+        # not more strict. Unknown charges remain unknown (product-price comparison).
+        fee=o.get("delivery_fee")
+        if type(fee) in (int,float) and 0<=fee<=50_000_000:
+            p+=fee
+        references.append((p,source))
+    return min(references,default=None)
+
+
+def local_timely_observation(job,shop_id,max_days,attempted_urls):
+    # Keep a credible per-shop comparison before skipping expensive details.
+    # An unconfirmed listing may protect this shop's cheapest known candidate,
+    # but must never lower another shop's price frontier.
+    return min((o["price"] for o in job["offers"]
+                if o.get("market_id")==shop_id and o.get("url") in attempted_urls
+                and type(o.get("delivery_days")) is int and 0<=o["delivery_days"]<=max_days
+                and type(o.get("price")) in (int,float) and o["price"]>0),default=0)
+
 
 async def run_deep_market(job:dict,shop_id:str):
     market=SHOP_IDS[shop_id]
@@ -601,6 +638,8 @@ async def run_deep_market(job:dict,shop_id:str):
         state["detail_total"]=len(candidates)
         verified_timely=0
         pruned=0
+        shared_pruned=0
+        shared_last=None
         best = 0
         best_detail_verified = 0
         # Preserve full search coverage: an arbitrary 180-card ceiling can hide
@@ -619,6 +658,11 @@ async def run_deep_market(job:dict,shop_id:str):
             if job["state"] != "running":
                 break
             batch = []
+            # Re-read other workers before every batch: Ozon can finish while
+            # Chromium is already scanning. Do not wait for it or stop listing pagination.
+            shared=shared_verified_frontier(job,shop_id,max_days)
+            local=local_timely_observation(job,shop_id,max_days,attempted_urls) if shared else 0
+            if shared:shared_last=shared
             for candidate in candidates[pos:pos+batch_size]:
                 d=days(candidate.get("delivery_hint"))
                 price=candidate.get("price") or 0
@@ -628,6 +672,13 @@ async def run_deep_market(job:dict,shop_id:str):
                         pruned+=1
                         continue
                     ceiling=verified_timely*(1-discount/100)
+                # A cross-store reference only skips expensive DETAIL visits,
+                # after at least one local on-time observation was inspected.
+                # Keep cheaper/unknown-price candidates and all late-policy checks.
+                if shared and local and (d is None or d<=max_days) and price>max(shared[0],local)*1.05:
+                    shared_pruned+=1
+                    pruned+=1
+                    continue
                 # Listing prices can change: use a 5% tolerance and report
                 # the heuristic explicitly rather than claim full coverage.
                 if ceiling and price>ceiling*1.05:
@@ -763,6 +814,7 @@ async def run_deep_market(job:dict,shop_id:str):
                     "listing_price":listing_price or None,
                     "detail_price_source":page.get("detail_price_source","") if detail_accessible else "",
                     "verified_detail":price_verified,
+                    **({"delivery_verified":True} if shop_id in ("wb","ym") and price_verified and days(page.get("detail_delivery")) is not None else {}),
                     "identity_verified_ai":semantic and not (shop_id in ("wb","ym") and semantic and verdict!="match"),
                     "identity_evidence":("exact_title_model_and_specs" if semantic and verdict!="match" else "local_nli_and_card_evidence" if semantic and not detail_identity_seen
                                          else "local_nli_and_detail_evidence" if semantic else "title_rules"),
@@ -831,6 +883,10 @@ async def run_deep_market(job:dict,shop_id:str):
                 state["audit"]["late_listing_preserved"]=True
                 best=min(best,observed["price"]) if best else observed["price"]
         state["detail_pruned"]=pruned
+        if shop_id in ("wb","ym"):
+            state["audit"]["shared_price_frontier"]={"price":shared_last[0] if shared_last else None,
+                "source":shared_last[1] if shared_last else None,"pruned_details":shared_pruned,
+                "margin_percent":5,"heuristic":True}
         state["verified_timely_frontier"]=verified_timely or None
         if pruned:state["coverage_complete"]=False
         if cutoff_due_to_limit:
