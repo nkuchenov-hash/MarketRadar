@@ -368,6 +368,12 @@ async def run_specialist(job,state,shop,exact_product,endpoint):
         state["phase"]="done"
 
 
+def clean_worker_brand(value):
+    brand=str(value or "").strip()[:120]
+    if re.fullmatch(r"(?:бренд\s*(?:проверен|подтвержден|подтверждён|не указан|неизвестен)|нет бренда|без бренда|no brand|unknown|verified brand|brand verified|original|оригинал)",brand,re.I):
+        return ""
+    return brand
+
 async def run_ozon_progressive(job,state,exact_product,legacy):
     """Negotiate an optional stream with the existing private Ozon worker.
 
@@ -424,7 +430,7 @@ async def run_ozon_progressive(job,state,exact_product,legacy):
         conditional=type(regular) in (int,float) and regular>p
         x={"market_id":"ozon","title":title[:240],"url":url,"price":p,
            "listing_price":o.get("listingPrice"),"detail_price":p,"detail_price_source":"ozon_mcp",
-           "brand":str(o.get("brand") or "")[:120],"model":str(o.get("model") or "")[:120],
+           "brand":clean_worker_brand(o.get("brand")),"model":str(o.get("model") or "")[:120],
            "image_url":str(o.get("image") or "")[:900],"delivery":str(d.get("date") or "")[:100],
            "delivery_days":n,"delivery_fee":fee,"total_price":p+fee,
            "price_regular":regular,"delivery_city":o.get("city"),"verified_detail":True,
