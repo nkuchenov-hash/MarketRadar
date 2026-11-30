@@ -206,6 +206,10 @@ function brandGroups(all,p){
 }
 
 let showLaterSelection=false,selectionSort='price';
+function selectionEligible(all,p){
+ const best=Math.min(...all.filter(o=>days(o)<=p.maxDays).map(o=>o.price));
+ return all.filter(o=>days(o)<=p.maxDays?o.price<=best*1.05:p.allowLate&&Number.isFinite(best)&&days(o)!==9999&&o.price*100<=best*(100-p.discount));
+}
 function selectionSections(groups,p,sort='price'){
  const timely=groups.filter(g=>g.best);
  const late=groups.filter(g=>g.later&&(!g.best||g.later.price<g.best.price));
@@ -222,7 +226,7 @@ function selectionRow(g,late=false){
  return '<article class="compare-row"><div class="compare-identity">'+(img(main,'compare-photo')||'<div class="compare-photo product-image blank">Фото</div>')+'<div class="compare-title"><strong>'+esc(title)+'</strong>'+(model?'<span>'+esc(model)+'</span>':'')+'</div></div><div class="compare-prices">'+rows.map(({name,id,o})=>'<div class="compare-price-row"><div class="compare-store"><i class="'+esc(id)+'"></i><strong>'+esc(name)+'</strong>'+(o.url!==main.url&&o.title!==main.title?'<span title="'+esc(o.title)+'">'+esc(o.model||o.title)+'</span>':'')+'</div><div class="compare-cost"><strong>'+rub(o.price)+'</strong><span>'+esc((o.verified_detail?'Цена подтверждена':'Цена из выдачи')+(o.condition?' · '+o.condition:''))+'</span></div><div class="compare-delivery">'+esc(deliveryText(o))+'</div><a class="compare-link" href="'+esc(link(o.url))+'" target="_blank" rel="noopener noreferrer" aria-label="'+esc('Открыть товар в '+name)+'">В магазин ↗</a></div>').join('')+'</div></article>';
 }
 function renderSelection(all,status){
- const groups=brandGroups(all,activePolicy),{timely,late}=selectionSections(groups,activePolicy,selectionSort);
+ const groups=brandGroups(selectionEligible(all,activePolicy),activePolicy),{timely,late}=selectionSections(groups,activePolicy,selectionSort);
  const first=groups.find(g=>g.best),cheapLate=late[0]?.later;
  const modelsInTime=timely.flatMap(g=>g.modelGroups.filter(m=>m.best));
  const modelsLater=groups.flatMap(g=>g.modelGroups.filter(m=>m.later&&(!m.best||m.later.price<m.best.price))).sort((a,b)=>a.later.price-b.later.price);

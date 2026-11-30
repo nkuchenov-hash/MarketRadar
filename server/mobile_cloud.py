@@ -506,6 +506,39 @@ def merge_market_offers(job,shop_id):
         if prior is None or score(o)>score(prior):unique[key]=o
     job["offers"][:]=[o for o in job["offers"] if o.get("market_id")!=shop_id]+list(unique.values())
 
+def selection_price_reference(job, max_days):
+    """Lowest currently observed matching on-time price, across this job only."""
+    offers = list(job.get("offers", [])) + list(job.get("_shared_offers", []))
+    return min((o["price"] for o in offers
+                if type(o.get("price")) in (int,float) and o["price"]>0
+                and type(o.get("delivery_days")) is int and 0<=o["delivery_days"]<=max_days
+                and (not job.get("query") or retail_exact_product(job["query"],str(o.get("title",""))))),default=0)
+
+
+def selection_candidate_competitive(job, card, reference):
+    from .retail_fast import days
+    policy=job.get("policy",{})
+    max_days=policy.get("max_days",3)
+    d=days(card.get("delivery_hint"))
+    price=card.get("price") or 0
+    if d is not None and d>max_days:
+        return bool(policy.get("allow_late",False) and
+                    (not reference or not price or price*100<=reference*(100-policy.get("discount_percent",20))))
+    # Unknown price/delivery still deserves discovery; 5% protects close listings
+    # against price changes between the listing and product page.
+    return not reference or not price or price<=reference*1.05
+
+
+def selection_visible_offers(job, offers):
+    policy=job.get("policy",{})
+    max_days=policy.get("max_days",3)
+    reference=selection_price_reference(job,max_days)
+    return [o for o in offers if type(o.get("delivery_days")) is int and
+            ((0<=o["delivery_days"]<=max_days and (not reference or o["price"]<=reference*1.05))
+             or (o["delivery_days"]>max_days and policy.get("allow_late",False)
+                 and reference and o["price"]*100<=reference*(100-policy.get("discount_percent",20))))]
+
+
 def shared_verified_frontier(job, shop_id, max_days):
     """Live per-job price reference from other shops, never from mere tiles."""
     if shop_id not in ("wb","ym") or selection_search(job):
@@ -565,7 +598,8 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True):
         timely=publishable(rows,max_days,False)
         late=[c for c in rows if (d:=days(c.get("delivery_hint"))) is not None and d>max_days]
         if selection_search(job):
-            selected=[c for c in rows if days(c.get("delivery_hint")) is not None]
+            reference=selection_price_reference(job,max_days)
+            selected=[c for c in rows if days(c.get("delivery_hint")) is not None and selection_candidate_competitive(job,c,reference)]
         else:
             selected=timely[:1]+late[:1]
         for c in selected:
@@ -578,9 +612,13 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True):
                 old.update(x)
         state["candidates"]=len(cards)
         state["coverage_complete"]=False
-        if not bounded or selection_search(job):return False
-        reference=shared_verified_frontier(job,shop_id,max_days)
-        if not reference or not sorted_confirmed or not timely:
+        if not bounded:return False
+        if selection_search(job):
+            price=selection_price_reference(job,max_days)
+            reference=(price,"selection") if price else None
+        else:
+            reference=shared_verified_frontier(job,shop_id,max_days)
+        if not reference or not sorted_confirmed or (not timely and not selection_search(job)):
             quiet=0
             reference_started=None
             return False
@@ -589,7 +627,8 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True):
         now=time.monotonic()
         if reference_started is None:reference_started=now
         competitive={(c["url"],c.get("price"),c.get("delivery_hint")) for c in cards
-                     if not c.get("price") or c["price"]<=reference[0]*1.05}
+                     if (selection_candidate_competitive(job,c,reference[0]) if selection_search(job)
+                         else not c.get("price") or c["price"]<=reference[0]*1.05)}
         if competitive-seen:quiet=0
         else:quiet+=1
         seen.update(competitive)
@@ -747,7 +786,12 @@ async def run_deep_market(job:dict,shop_id:str):
                     if job["state"] != "running":
                         return
                     batch = candidates[offset:offset+24]
-                    if auto_retail:
+                    if auto_retail and selection_search(job):
+                        selection_reference=selection_price_reference(job,job.get("policy",{}).get("max_days",3))
+                        kept=[c for c in batch if selection_candidate_competitive(job,c,selection_reference)]
+                        state["selection_ai_pruned"]=state.get("selection_ai_pruned",0)+len(batch)-len(kept)
+                        batch=kept
+                    elif auto_retail:
                         reference=shared_verified_frontier(job,shop_id,job.get("policy",{}).get("max_days",3))
                         if reference:
                             batch=[c for c in batch if not c.get("price") or c["price"]<=reference[0]*1.05]
@@ -826,9 +870,14 @@ async def run_deep_market(job:dict,shop_id:str):
             for candidate in candidates[pos:pos+batch_size]:
                 d=days(candidate.get("delivery_hint"))
                 price=candidate.get("price") or 0
+                if selection_search(job) and auto_retail:
+                    selection_reference=selection_price_reference(job,max_days)
+                    if not selection_candidate_competitive(job,candidate,selection_reference):
+                        pruned+=1
+                        continue
                 ceiling=0 if selection_search(job) else verified_timely
                 if d is not None and d>max_days:
-                    if auto_retail or not allow_late:
+                    if (auto_retail and not selection_search(job)) or not allow_late:
                         pruned+=1
                         continue
                     ceiling=0 if selection_search(job) else verified_timely*(1-discount/100)
@@ -1163,6 +1212,8 @@ def job_status(job_id: str) -> dict | None:
     if job is None:
         return None
     offers = sorted(job["offers"],key=lambda item: (item["price"], item["market_id"]))
+    if selection_search(job):
+        offers=selection_visible_offers(job,offers)
     return {
         "id":job_id, "state":job["state"], "policy":job.get("policy",{}),
         "original_query":job.get("original_query",job.get("query","")), "search_query":job.get("query",""), "intent_source":job.get("intent_source"),
