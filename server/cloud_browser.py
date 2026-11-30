@@ -167,6 +167,8 @@ def network_products(payload, origin: str, max_nodes=60000, market: str | None =
                         if isinstance(node.get(k), str) and node[k].strip()]
         products.append({"url": canonical(candidate_url), "title": title[:240],
                          "context": " | ".join(descriptions)[:1800], "price": amount, "source": "network",
+                         "brand": str(node.get("brand") or "")[:120] if isinstance(node.get("brand"),str) else "",
+                         "model": str(node.get("model") or node.get("vendorCode") or "")[:120] if isinstance(node.get("model") or node.get("vendorCode"),str) else "",
                          "image_url": image_url})
     return products, visited
 
@@ -737,11 +739,14 @@ class CloudBrowser:
             if existing is None:
                 ledger[key] = {"url": key, "title": str(item.get("title",""))[:300],
                                "context": str(item.get("context",""))[:1800],
+                               "brand": str(item.get("brand") or "")[:120], "model": str(item.get("model") or "")[:120],
                                "price": amount, "source": item.get("source","unknown"),
                                "price_condition": str(item.get("price_condition",""))[:100],
                                "image_url": str(item.get("image_url",""))[:900],
                                "delivery_hint": str(item.get("delivery_hint",""))[:100]}
             else:
+                for field in ("brand","model"):
+                    if not existing.get(field) and item.get(field):existing[field]=str(item[field])[:120]
                 new_title=str(item.get("title",""))[:300]
                 def quality(s):
                     if not s.strip():
