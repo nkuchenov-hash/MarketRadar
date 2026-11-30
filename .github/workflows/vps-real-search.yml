@@ -31,10 +31,17 @@ jobs:
           base="https://45-147-178-109.sslip.io"
           expected_html=Path("web/index.html").read_bytes()
           def verify_release():
-              req=urllib.request.Request(base+"/?acceptance="+str(time.time_ns()),headers={"Cache-Control":"no-cache"})
-              with urllib.request.urlopen(req,timeout=20) as r:
-                  if r.read()!=expected_html:
-                      raise SystemExit("Release superseded: acceptance results cannot be assigned to this revision")
+              for attempt in range(3):
+                  try:
+                      req=urllib.request.Request(base+"/?acceptance="+str(time.time_ns()),headers={"Cache-Control":"no-cache"})
+                      with urllib.request.urlopen(req,timeout=20) as r:
+                          if r.read()!=expected_html:
+                              raise SystemExit("Release superseded: acceptance results cannot be assigned to this revision")
+                      return
+                  except (urllib.error.URLError,TimeoutError) as exc:
+                      if isinstance(exc,urllib.error.HTTPError) and exc.code not in (502,503,504):raise
+                      if attempt==2:raise
+                      time.sleep(3*(attempt+1))
           verify_release()
           client=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
           headers={"X-MarketRadar-Guest":"1","Content-Type":"application/json"}

@@ -1146,3 +1146,46 @@ def test_listing_observer_caches_identity_until_card_changes(monkeypatch):
     observe([{**card,"price":3992}],False)
     assert calls==[4039,3992]
     assert job["offers"][0]["price"]==3992
+
+def test_model_reconciliation_uses_original_listing_without_duplicate_search():
+    from server import mobile_cloud as m
+    title="Чайник Polaris PWK 1725CGLD Wi-Fi с Алисой"
+    card=row(1179910009,3992,"завтра","Чайник Polaris PWK 1725CGLD Wi-Fi IQ Home")
+    other=row(1179910010,1500,"завтра","Чайник Polaris PWK 1841CGLD Wi-Fi")
+    seed={"market_id":"ym","title":title,"url":"https://market.yandex.ru/card/example/12345678","price":4403,"delivery_days":1}
+    job={"query":"Чайник Wifi Алиса","comparison_kind":"selection","shops":["wb","ym"],
+         "offers":[seed],"markets":{"wb":{},"ym":{}},"policy":{"max_days":3},
+         "_listing_ledgers":{"wb":[card,other]}}
+    assert len(m.selection_model_targets(job))==1
+    m.reconcile_discovered_listings(job)
+    assert m.selection_model_targets(job)==[]
+    assert [o["price"] for o in job["offers"] if o["market_id"]=="wb"]==[3992]
+    assert not job["offers"][-1]["verified_detail"]
+
+def test_selection_does_not_run_nli_on_insufficient_listing_but_checks_detail(monkeypatch):
+    from server import mobile_cloud as m, semantic_identity
+    query="Чайник Wifi Алиса"
+    title="Чайник Polaris PWK 1725CGLD Wi-Fi с Алисой"
+    card=row(1179910009,3992,"завтра","Чайник Polaris PWK 1725CGLD")
+    called=[]
+    detail=[]
+    class Browser:
+        async def start(self):pass
+        async def close(self):pass
+        async def snapshot(self,url):
+            if "search" in url:return {"state":"ok","links":[card],"audit":{}}
+            detail.append(url)
+            return {"state":"ok","heading":title,"primary_price":3992,"detail_price_source":"wb_visible_buybox","detail_delivery":"завтра"}
+    async def assess(q,rows):
+        called.extend(rows)
+        return ["match"]*len(rows)
+    monkeypatch.setattr(m,"CloudBrowser",Browser)
+    monkeypatch.setattr(semantic_identity,"enabled",lambda s:True)
+    monkeypatch.setattr(semantic_identity,"assess",assess)
+    job={"query":query,"comparison_kind":"selection","state":"running","markets":{"wb":{"checked":0}},
+         "offers":[],"errors":[],"policy":{"search_mode":"auto","max_days":3}}
+    asyncio.run(m.run_deep_market(job,"wb"))
+    assert not called
+    assert len(detail)==1
+    assert job["offers"][0]["verified_detail"]
+    assert job["markets"]["wb"]["identity_deferred_cards"]==1

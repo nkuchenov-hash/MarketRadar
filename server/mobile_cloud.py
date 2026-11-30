@@ -700,6 +700,44 @@ async def retail_discovered_listing_search(branch, shop, code, original):
         state["coverage_complete"]=False
 
 
+def reconcile_discovered_listings(job):
+    """Reuse the original shop ledger before launching another model query.
+    A known compatible model is identified elsewhere by positive evidence;
+    the local card must still identify the same model/category without conflict.
+    """
+    from .retail_fast import candidates,offer,days
+    ledgers=job.get("_listing_ledgers",{})
+    seen=job.setdefault("_ledger_reconciled",set())
+    max_days=job.get("policy",{}).get("max_days",3)
+    for shop,query,code in selection_model_targets(job):
+        cards=ledgers.get(shop)
+        if not cards or (shop,code) in seen:continue
+        seen.add((shop,code))
+        def matches(q,title):return exact_discovered_listing(job["query"],code,title)
+        rows=candidates(cards,query,SHOP_IDS[shop],matches,
+            card_matches=lambda q,c:matches(q,c.get("title","")) and
+            not semantic_identity._explicit_conflict(job["query"],str(c.get("context",""))))
+        timely=[c for c in rows if (d:=days(c.get("delivery_hint"))) is not None and 0<=d<=max_days]
+        late=[c for c in rows if (d:=days(c.get("delivery_hint"))) is not None and d>max_days]
+        picks=timely[:1]+late[:1]
+        if timely:
+            fastest=min(timely,key=lambda c:(days(c.get("delivery_hint")),c["price"]))
+            if days(fastest.get("delivery_hint"))<days(timely[0].get("delivery_hint")):picks.append(fastest)
+        # A contradicted/checked product must not be reintroduced by the raw
+        # listing cache. The positive card evidence remains listing-only.
+        detail=job.get("_detail_cache",{}).get(shop,{})
+        existing={o.get("url") for o in job["offers"] if o.get("market_id")==shop}
+        reused=0
+        for c in picks:
+            if c["url"] in existing or c["url"] in detail:continue
+            job["offers"].append({**offer(shop,c),"matched_selection_model":code})
+            reused+=1
+        if reused:
+            merge_market_offers(job,shop)
+            audit=job["markets"][shop].setdefault("audit",{})
+            audit["reused_model_listings"]=audit.get("reused_model_listings",0)+reused
+
+
 def selection_model_targets(job):
     """Compare each independently identified model on every missing selected shop."""
     policy=job.get("policy",{})
@@ -1076,6 +1114,8 @@ async def run_deep_market(job:dict,shop_id:str):
                     state["audit"]["model_search_cards"]=len(extra.get("links",[]))
                 except Exception as e:
                     state["audit"]["model_search_error"]=type(e).__name__
+        if stream_retail and selection_search(job):
+            job.setdefault("_listing_ledgers",{})[shop_id]=all_cards
         state["audit"]["cheapest_matching_listings"]=listing_audit(all_cards,job["query"],identity_match,job.get("policy",{}).get("max_days",3))
         # Preserve the entire ledger, even cards whose search snippets are
         # truncated or whose price is missing. Only likely accessories can be
@@ -1177,14 +1217,21 @@ async def run_deep_market(job:dict,shop_id:str):
                     if auto_retail and selection_search(job):
                         # Deterministic complete evidence does not need repeated NLI.
                         # Missing features and ambiguous titles still go through AI.
-                        verdicts=["structural" if strong_retail_listing_identity(job["query"],c) else None for c in batch]
+                        # A missing requested feature cannot be supplied by
+                        # a language classifier. Such a card still enters the
+                        # detail queue, but NLI on its insufficient snippet
+                        # cannot publish it or change the detail eligibility.
+                        verdicts=["structural" if strong_retail_listing_identity(job["query"],c)
+                                  else None if retail_card_match(job["query"],c)
+                                  else "deferred_detail" for c in batch]
                         unresolved=[i for i,v in enumerate(verdicts) if v is None]
+                        state["identity_deferred_cards"]=state.get("identity_deferred_cards",0)+sum(v=="deferred_detail" for v in verdicts)
                         if unresolved:
                             checked=await semantic_identity.assess(job["query"],[batch[i] for i in unresolved])
                             if len(checked)!=len(unresolved):raise RuntimeError("Missing semantic decisions")
                             for i,v in zip(unresolved,checked):verdicts[i]=v
                         state["identity_ai_inference_cards"]=state.get("identity_ai_inference_cards",0)+len(unresolved)
-                        state["identity_structural_cards"]=state.get("identity_structural_cards",0)+len(batch)-len(unresolved)
+                        state["identity_structural_cards"]=state.get("identity_structural_cards",0)+sum(v=="structural" for v in verdicts)
                     else:
                         verdicts = await semantic_identity.assess(job["query"], batch)
                     if len(verdicts) != len(batch):
@@ -1383,9 +1430,12 @@ async def run_deep_market(job:dict,shop_id:str):
                     if detail_identity_seen:
                         detail_card = {"title":detail_title,
                                        "context":str(page.get("detail_text") or page.get("text",""))[:1800]}
-                        detail_verdicts = await semantic_identity.assess(
-                            job["query"], [detail_card])
-                        verdict = detail_verdicts[0] if detail_verdicts else "unclear"
+                        if auto_retail and selection_search(job) and strong_retail_listing_identity(job["query"],detail_card):
+                            verdict="structural"
+                        else:
+                            detail_verdicts = await semantic_identity.assess(
+                                job["query"], [detail_card])
+                            verdict = detail_verdicts[0] if detail_verdicts else "unclear"
                     structural_listing=(shop_id in ("wb","ym") and verdict!="match" and strong_retail_listing_identity(job["query"],detail_card if detail_identity_seen else candidate))
                     if verdict != "match" and not structural_listing:
                         # Explicitly contradictory detail evidence must retract
@@ -1585,6 +1635,7 @@ async def coordinate_market_searches(job, initial_search):
     """Start independent model comparisons as soon as their shop is idle."""
     job.setdefault("_detail_cache",{})
     job.setdefault("_detail_access_limited",{})
+    job.setdefault("_listing_ledgers",{})
     initial={shop:asyncio.create_task(initial_search(shop)) for shop in job["shops"]}
     followups={}
     attempted=set()
@@ -1600,6 +1651,10 @@ async def coordinate_market_searches(job, initial_search):
     try:
         while job["state"]=="running":
             if selection_search(job):
+                # Only use a completed shop's ledger: its detail inspection
+                # may still retract or revise an earlier observation.
+                ready={s:cards for s,cards in job.get("_listing_ledgers",{}).items() if initial[s].done() and not (s in followups and not followups[s].done())}
+                if ready:reconcile_discovered_listings({**job,"_listing_ledgers":ready,"_ledger_reconciled":job.setdefault("_ledger_reconciled",set())})
                 queued={}
                 for target in selection_model_targets(job):
                     shop,query,code=target
@@ -1678,6 +1733,8 @@ async def run_job(job: dict):
         job["finished"] = int(time.time())
         job.pop("_detail_cache",None)
         job.pop("_detail_access_limited",None)
+        job.pop("_listing_ledgers",None)
+        job.pop("_ledger_reconciled",None)
         TASKS.pop(job["id"], None)
 
 def job_status(job_id: str) -> dict | None:
