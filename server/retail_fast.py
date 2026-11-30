@@ -384,6 +384,19 @@ async def run_ozon_progressive(job,state,exact_product,legacy):
         async with httpx.AsyncClient(timeout=1.5,trust_env=False) as probe:
             health=await probe.get(endpoint+"/health")
             capabilities=health.json() if health.is_success else {}
+            # A cancelled earlier job can leave its browser call running.
+            # Wait for the worker's own readiness signal, never spam /search.
+            until=time.monotonic()+125
+            while capabilities.get("busy") is True and time.monotonic()<until:
+                if job["state"]!="running":return
+                state.update(state="pending",phase="queue",message="Ozon: ожидание свободного сервиса")
+                await asyncio.sleep(2)
+                health=await probe.get(endpoint+"/health")
+                capabilities=health.json() if health.is_success else {}
+            if capabilities.get("busy") is True:
+                state.update(state="partial",phase="done",coverage_complete=False,
+                             message="Ozon занят предыдущим запросом")
+                return
             streaming=capabilities.get("streaming") is True
             supported=requested_kind in capabilities.get("comparisonKinds",["model"])
     except Exception:
