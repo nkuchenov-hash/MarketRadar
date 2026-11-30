@@ -461,6 +461,27 @@ class CloudSearchTests(unittest.TestCase):
                     await browser.close()
         asyncio.run(run())
 
+    def test_duplicate_anchors_share_extraction_but_distinct_tiles_keep_prices(self):
+        async def run():
+            from playwright.async_api import async_playwright
+            async with async_playwright() as p:
+                browser=await p.chromium.launch(headless=True)
+                try:
+                    page=await browser.new_page()
+                    await page.set_content("""<article>
+                      <a href='https://market.yandex.ru/card/example/12345678'><img src='https://avatars.mds.yandex.net/example.jpg'></a>
+                      <a href='https://market.yandex.ru/card/example/12345678?from=search'>Чайник Polaris PWK 1725CGLD</a>
+                      <div>4 403 ₽ Завтра</div></article>
+                      <article><a href='https://market.yandex.ru/card/example/12345678'>Чайник Polaris PWK 1725CGLD</a><div>4 800 ₽ Сегодня</div></article>""")
+                    result=await page.evaluate(_DOM_SNAPSHOT)
+                    self.assertEqual(3,result["product_anchor_count"])
+                    self.assertEqual(2,len(result["products"]))
+                    self.assertEqual([4403,4800],[v["price"] for v in result["products"]])
+                    self.assertTrue(all("Polaris" in v["title"] for v in result["products"]))
+                finally:
+                    await browser.close()
+        asyncio.run(run())
+
     def test_wb_detail_waits_for_visible_purchase_price(self):
         async def run():
             with patch.dict(os.environ,{"CLOUD_BROWSER_ENABLED":"true","CLOUD_BROWSER_PERSISTENT":"false",

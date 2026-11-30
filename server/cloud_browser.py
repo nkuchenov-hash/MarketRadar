@@ -179,24 +179,30 @@ _DOM_SNAPSHOT = r"""() => {
     const products = [];
     const path = /\/(?:product\/|product--|card\/|offer\/|catalog\/\d+\/detail)/i;
     const price = /(\d{1,3}(?:[\s\u00a0\u202f]\d{3})+|\d{3,6})\s*(?:₽|руб)/gi;
-    const productLinks = [...document.querySelectorAll('a[href]')]
-        .filter(a => { try {return new URL(a.href).protocol === 'https:' &&
-            path.test(new URL(a.href).pathname);} catch(e) {return false;} });
-    // A tile ancestor is visited by multiple links in one DOM snapshot.
-    // Cache its cardinality only for this evaluation; the next scroll reads fresh data.
-    const counts=new WeakMap();
-    const uniqueProducts=node=>{
-        if(counts.has(node))return counts.get(node);
-        const count=new Set(
-            [...node.querySelectorAll('a[href]')].filter(a=>{
-                try{return path.test(new URL(a.href).pathname);}catch(e){return false;}
-            }).map(a=>{
-                try{const u=new URL(a.href);return u.origin+u.pathname.replace(/\/$/,'');}
-                catch(e){return a.href;}
-            })
-        ).size;
-        counts.set(node,count);
-        return count;
+    // Index product cardinality bottom-up once, instead of repeatedly
+    // traversing the entire growing grid for each anchor and ancestor.
+    const counts=new WeakMap(), keys=new WeakMap(), productLinks=[];
+    for(const a of document.querySelectorAll('a[href]')){
+        try{
+            const u=new URL(a.href);
+            if(!path.test(u.pathname))continue;
+            const key=u.origin+u.pathname.replace(/\/$/,'');
+            keys.set(a,key);
+            if(u.protocol==='https:')productLinks.push(a);
+            for(let node=a;node;node=node.parentElement){
+                const prior=counts.get(node);
+                if(prior===2||prior===key)break;
+                counts.set(node,prior===undefined?key:2);
+            }
+        }catch(e){}
+    }
+    const uniqueProducts=node=>{const n=counts.get(node);return n===2?2:n===undefined?0:1;};
+    const tileRecords=new WeakMap();
+    const textCache=new WeakMap();
+    const readText=node=>{
+        if(!node)return '';
+        if(!textCache.has(node))textCache.set(node,node.innerText||'');
+        return textCache.get(node);
     };
     for (const a of productLinks) {
         let tile = a.closest('[data-testid*="product"],[data-nm-id],article,li,.product-card');
@@ -205,8 +211,8 @@ _DOM_SNAPSHOT = r"""() => {
             let node = a;
             for(let i = 0; i < 8 && node.parentElement; i++) {
                 node = node.parentElement;
-                const txt = (node.innerText || '').trim();
                 if(uniqueProducts(node)>1)break;
+                const txt = readText(node).trim();
                 price.lastIndex = 0;
                 if(txt.length > 12 && txt.length < 2200 && price.test(txt)){
                     tile = node; break;
@@ -215,9 +221,9 @@ _DOM_SNAPSHOT = r"""() => {
         }
         // Never attribute the cheapest price of a multi-product list to
         // every child anchor. Unknown price is preferable to a false minimum.
-        const fallback = uniqueProducts(a.parentElement||a)>1 ? a.innerText :
-            (a.parentElement?.innerText||a.innerText);
-        const context = (tile?.innerText || fallback || '')
+        const fallback = uniqueProducts(a.parentElement||a)>1 ? readText(a) :
+            (readText(a.parentElement)||readText(a));
+        const context = (readText(tile) || fallback || '')
             .trim().slice(0,2200);
         const titleCandidates = [
             a.getAttribute('title'), a.getAttribute('aria-label'), a.innerText,
@@ -231,6 +237,17 @@ _DOM_SNAPSHOT = r"""() => {
         };
         const title = (titleCandidates.find(properTitle) ||
             titleCandidates.find(s=>!!(s||'').trim()) || '').trim().slice(0,300);
+        // Photo, title and CTA anchors often refer to the same tile. Keep
+        // different tiles independent because seller/price/delivery can differ.
+        const recordRoot=tile||a;
+        let records=tileRecords.get(recordRoot);
+        if(!records){records=new Map();tileRecords.set(recordRoot,records);}
+        const key=keys.get(a);
+        const prior=records.get(key);
+        if(prior&&prior.context===context){
+            if(properTitle(title)&&(!properTitle(prior.title)||title.length>prior.title.length))prior.title=title;
+            continue;
+        }
         price.lastIndex = 0;
         const matches = [...context.matchAll(price)];
         // A split/instalment payment is not the full purchase price.
@@ -314,12 +331,14 @@ _DOM_SNAPSHOT = r"""() => {
         // Do not infer a discount merely from the marketplace name.
         const priceCondition=/(^|\.)wildberries\.ru$/.test(location.hostname) &&
             /с\s+WB\s+кошельком/i.test(context) ? 'с WB Кошельком':'';
-        products.push({url:a.href, title, context,
+        const record={url:a.href, title, context,
             price_condition:priceCondition,
             price:prices.length ? Math.min(...prices) : 0,
             image_url:/^https:\/\//i.test(imageUrl)?imageUrl:'',
             delivery_hint:date?date[0]:'',
-            source:'dom'});
+            source:'dom'};
+        records.set(key,record);
+        products.push(record);
     }
     const body = (document.body?.innerText || '').slice(0,120000);
     price.lastIndex = 0;
@@ -432,7 +451,7 @@ _DOM_SNAPSHOT = r"""() => {
     return {title:document.title || '', heading:h1, primary_price:primaryPrice,
         primary_image:primaryImg,body,detail_price_source:detailPriceSource,
         detail_text:detailText,detail_delivery:detailDelivery,purchase_evidence:purchaseEvidence,
-        products, visible_prices:[...new Set(prices)].sort((a,b)=>a-b).slice(0,100),
+        products, product_anchor_count:productLinks.length, visible_prices:[...new Set(prices)].sort((a,b)=>a-b).slice(0,100),
         scroll_y:scroll.scrollTop, scroll_height:scroll.scrollHeight,
         viewport:window.innerHeight, controls};
 }"""
@@ -715,6 +734,7 @@ class CloudBrowser:
         page = await self.context.new_page()
         ledger = {}
         raw_count = 0
+        raw_dom_anchors=0
         unchanged_observations=0
         observation_signatures={}
         network_count = 0
@@ -918,6 +938,7 @@ class CloudBrowser:
                 if not page_text or len(snapshot.get("body","")) > len(page_text):
                     page_text = snapshot.get("body","")
                 visual_prices.update(snapshot.get("visible_prices", []))
+                raw_dom_anchors+=snapshot.get("product_anchor_count",len(snapshot.get("products",[])))
                 for product in snapshot.get("products", []):
                     preserve(product)
                 # Optional consumer of the live listing ledger. The caller
@@ -1090,6 +1111,7 @@ class CloudBrowser:
                                           ),
                 "audit": {
                     "raw_seen": raw_count, "unique_products": len(ledger),
+                    "raw_dom_anchors":raw_dom_anchors,
                     "unchanged_observations_skipped":unchanged_observations,
                     "network_products": network_count,
                      "network_truncated_responses": network_truncated[0],
