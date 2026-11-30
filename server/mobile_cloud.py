@@ -501,7 +501,7 @@ def local_timely_observation(job,shop_id,max_days,attempted_urls):
                 and type(o.get("price")) in (int,float) and o["price"]>0),default=0)
 
 
-def retail_listing_observer(job,shop_id,state,provisional):
+def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True):
     """Stream best on-time and cheaper late observations from the SAME crawl.
     Bound automatic scanning only after a confirmed external price and
     repeated observations without a new competitive candidate.
@@ -530,6 +530,7 @@ def retail_listing_observer(job,shop_id,state,provisional):
                 old.update(x)
         state["candidates"]=len(cards)
         state["coverage_complete"]=False
+        if not bounded:return False
         reference=shared_verified_frontier(job,shop_id,max_days)
         if not reference or not sorted_confirmed or not timely:
             quiet=0
@@ -562,9 +563,10 @@ async def run_deep_market(job:dict,shop_id:str):
     engine = CloudBrowser()
     engine.market = market  # Keep existing test/browser adapters constructor-compatible.
     engine.deep_scan=True
-    auto_retail=shop_id in ("wb","ym") and job.get("policy",{}).get("search_mode","auto")=="auto"
+    stream_retail=shop_id in ("wb","ym")
+    auto_retail=stream_retail and job.get("policy",{}).get("search_mode","auto")=="auto"
     provisional={}
-    if auto_retail:engine.listing_observer=retail_listing_observer(job,shop_id,state,provisional)
+    if stream_retail:engine.listing_observer=retail_listing_observer(job,shop_id,state,provisional,bounded=auto_retail)
     try:
         await engine.start()
         listing = await engine.snapshot(url)
@@ -870,14 +872,14 @@ async def run_deep_market(job:dict,shop_id:str):
                     if verdict != "match" and not structural_listing:
                         # Explicitly contradictory detail evidence must retract
                         # the provisional offer; mere missing detail must not.
-                        if (fast_wb or auto_retail) and detail_identity_seen and verdict=="reject":
+                        if (fast_wb or stream_retail) and detail_identity_seen and verdict=="reject":
                             old=provisional.pop(candidate["url"],None)
                             if old in job["offers"]:job["offers"].remove(old)
                         state["coverage_complete"] = False
                         state["identity_ai_unconfirmed"] = state.get("identity_ai_unconfirmed",0)+1
                         continue
                 if not (detail_match or listing_only):
-                    if (fast_wb or auto_retail) and detail_identity_seen and not detail_match:
+                    if (fast_wb or stream_retail) and detail_identity_seen and not detail_match:
                         old=provisional.pop(candidate["url"],None)
                         if old in job["offers"]:job["offers"].remove(old)
                     continue
@@ -938,7 +940,7 @@ async def run_deep_market(job:dict,shop_id:str):
                         if listing_price and (not structured or listing_price<structured)
                         else "Цена из данных страницы товара"),
                 }
-                if (fast_wb or auto_retail) and link in provisional:
+                if (fast_wb or stream_retail) and link in provisional:
                     # Preserve the real listing-price condition. A different
                     # unqualified buybox amount is not proof the wallet offer
                     # has vanished. Expose both and mark the conditional
