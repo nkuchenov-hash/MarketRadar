@@ -6,7 +6,7 @@ let busy=false, warmed=false;
 const api={search,details,getLocation,setCity};
 const server=http.createServer(async(req,res)=>{
   const reply=(code,body)=>{res.writeHead(code,{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store"});res.end(JSON.stringify(body));};
-  if(req.method==="GET"&&req.url==="/health")return reply(200,{ok:true,busy,warmed});
+  if(req.method==="GET"&&req.url==="/health")return reply(200,{ok:true,busy,warmed,streaming:true});
   if(req.method!=="POST"||req.url!=="/search")return reply(404,{error:"not found"});
   if(busy)return reply(429,{error:"busy"});
   busy=true;
@@ -19,11 +19,18 @@ const server=http.createServer(async(req,res)=>{
     if(typeof cfg?.query!=="string"||cfg.query.trim().length<3||cfg.query.length>180||
       (cfg.alternateQuery!=null&&(typeof cfg.alternateQuery!=="string"||cfg.alternateQuery.length>80))||
       (cfg.city!=null&&(typeof cfg.city!=="string"||cfg.city.length>100)))return reply(400,{error:"invalid search"});
+    const stream=String(req.headers.accept??"").includes("application/x-ndjson");
+    if(stream){
+      res.writeHead(200,{"Content-Type":"application/x-ndjson; charset=UTF-8","Cache-Control":"no-store","X-Accel-Buffering":"no"});
+      res.flushHeaders();
+    }
+    const emit=event=>{if(stream&&!res.destroyed&&!res.writableEnded)res.write(JSON.stringify(event)+"\n");};
     const result=await findOffers({query:cfg.query.trim(),alternateQuery:cfg.alternateQuery,
-      city:cfg.city??"Санкт-Петербург",maxDays:3,lateRatio:.2,pages:5},api);
+      city:cfg.city??"Санкт-Петербург",maxDays:3,lateRatio:.2,pages:5},api,emit);
     warmed=true;
-    reply(200,result);
-  }catch(e){console.error(e);reply(502,{error:"upstream search failed"});}
+    if(stream){emit({event:"done",result});if(!res.destroyed)res.end();}
+    else reply(200,result);
+  }catch(e){console.error(e);if(res.headersSent){if(!res.destroyed)res.end(JSON.stringify({event:"error",error:"upstream search failed"})+"\n");}else reply(502,{error:"upstream search failed"});}
   finally{clearTimeout(timer);busy=false;}
 });
 server.requestTimeout=15000;
