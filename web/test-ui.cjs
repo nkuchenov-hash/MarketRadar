@@ -5,7 +5,7 @@ const memory=new Map();
 const storage={getItem:k=>memory.get(k)??null,setItem:(k,v)=>memory.set(k,v),removeItem:k=>memory.delete(k)};
 const context={document:{getElementById:id=>{assert(elements.has(id),'Missing HTML element: '+id);return elements.get(id)},documentElement:{dataset:{}}},localStorage:storage,sessionStorage:storage,matchMedia:()=>({matches:false,addEventListener(){}}),Intl,Date,URL,console,setTimeout,clearTimeout,alert:()=>{}};
 context.globalThis=context;
-const js=fs.readFileSync('web/app.js','utf8').replace(/\}\)\(\);\s*$/, 'globalThis.testApi={chooseOffers,displayKey,days,marketStage,emptyMarket,progressInfo,shopsWithoutOffers,brandGroups};})();');
+const js=fs.readFileSync('web/app.js','utf8').replace(/\}\)\(\);\s*$/, 'globalThis.testApi={chooseOffers,displayKey,days,marketStage,emptyMarket,progressInfo,shopsWithoutOffers,brandGroups,tabJobId,rememberTabJob};})();');
 vm.createContext(context);vm.runInContext(js,context);
 const {chooseOffers}=context.testApi;
 const row=(market_id,price,delivery_days,title,verified_detail=true)=>({market_id,price,delivery_days,title,verified_detail,condition:''});
@@ -57,3 +57,16 @@ assert.equal(red.later.price,1000);
 assert.equal(pol.best.price,7000);
 assert(groups.some(g=>g.unknown));
 console.log('Brand grouping and independent delivery window passed');
+
+
+// Opening the base site must not adopt a search from another tab's shared history.
+context.location={href:'https://example.test/',hash:''};
+context.history={replaceState(_s,_t,href){context.location.href=href;context.location.hash=new URL(href).hash}};
+assert.equal(context.testApi.tabJobId(),null);
+context.testApi.rememberTabJob('first-job');
+assert.equal(context.testApi.tabJobId(),'first-job');
+context.location={href:'https://example.test/',hash:''};
+assert.equal(context.testApi.tabJobId(),null);
+context.testApi.rememberTabJob('second-job');
+assert.equal(context.testApi.tabJobId(),'second-job');
+console.log('Independent tab search pointers passed');
