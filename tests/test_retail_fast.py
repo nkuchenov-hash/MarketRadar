@@ -1189,3 +1189,36 @@ def test_selection_does_not_run_nli_on_insufficient_listing_but_checks_detail(mo
     assert len(detail)==1
     assert job["offers"][0]["verified_detail"]
     assert job["markets"]["wb"]["identity_deferred_cards"]==1
+
+def test_resource_audit_records_peaks_and_counter_deltas():
+    from server.mobile_cloud import update_resource_audit
+    audit={}
+    update_resource_audit(audit,{"container_memory_bytes":100,"host_available_bytes":500,"cpu_usage_usec":200,"memory_event_oom_kill":2})
+    update_resource_audit(audit,{"container_memory_bytes":250,"host_available_bytes":300,"cpu_usage_usec":350,"memory_event_oom_kill":3},17)
+    update_resource_audit(audit,{"container_memory_bytes":110,"host_available_bytes":450,"cpu_usage_usec":400,"memory_event_oom_kill":3},2)
+    assert audit["samples"]==3
+    assert audit["container_memory_peak_bytes"]==250
+    assert audit["host_available_min_bytes"]==300
+    assert audit["event_loop_lag_max_ms"]==17
+    assert audit["cpu_usage_usec_delta"]==200
+    assert audit["memory_event_oom_kill_delta"]==1
+
+def test_targeted_model_observer_avoids_rechecking_unchanged_cards(monkeypatch):
+    from server import mobile_cloud as m
+    title="Чайник Polaris PWK 1725CGLD Wi-Fi с Алисой"
+    card=row(1179910009,4039,"завтра",title)
+    published=[]
+    class Browser:
+        async def start(self):pass
+        async def close(self):pass
+        async def snapshot(self,url):
+            for _ in range(10):self.listing_observer([card],True)
+            updated={**card,"price":3992}
+            self.listing_observer([updated],True)
+            return {"state":"ok","links":[updated],"audit":{}}
+    monkeypatch.setattr(m,"CloudBrowser",Browser)
+    branch={"query":"Polaris PWK 1725CGLD","markets":{"wb":{}},"offers":[],"policy":{"max_days":3},
+            "_publish_model_offers":lambda offers:published.append([o["price"] for o in offers])}
+    asyncio.run(m.retail_discovered_listing_search(branch,"wb","PWK 1725CGLD","Чайник Wifi Алиса"))
+    assert published==[[4039],[3992]]
+    assert branch["markets"]["wb"]["audit"]["matching_cache_reuses"]>=9

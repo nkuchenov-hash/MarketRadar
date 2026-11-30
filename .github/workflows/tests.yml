@@ -1,7 +1,7 @@
 name: tests
 on:
   push:
-    branches: [main]
+    branches: [main, performance-next]
   pull_request:
 jobs:
   python-tests:

@@ -78,7 +78,7 @@ jobs:
                       if elapsed-last_progress>=60:
                           verify_release()
                           last_progress=elapsed
-                          print("LIVE PROGRESS "+json.dumps({"query":query,"seconds":round(elapsed,1),"state":status.get("state"),"shops":{s:{"state":m.get("state"),"phase":m.get("phase"),"checked":m.get("checked"),"message":m.get("message"),"model_comparisons":m.get("audit",{}).get("model_comparisons",[])} for s,m in status.get("markets",{}).items()}},ensure_ascii=False),flush=True)
+                          print("LIVE PROGRESS "+json.dumps({"query":query,"seconds":round(elapsed,1),"state":status.get("state"),"resources":status.get("timings",{}).get("resources",{}),"shops":{s:{"state":m.get("state"),"phase":m.get("phase"),"checked":m.get("checked"),"message":m.get("message"),"model_comparisons":m.get("audit",{}).get("model_comparisons",[])} for s,m in status.get("markets",{}).items()}},ensure_ascii=False),flush=True)
                       timely=[o for o in status.get("offers",[]) if isinstance(o.get("delivery_days"),int) and 0<=o["delivery_days"]<=3]
                       for o in timely:
                           report["first_offer_seconds"].setdefault(o.get("market_id"),round(time.monotonic()-start,1))

@@ -10,6 +10,7 @@ import os
 import re
 import secrets
 import time
+from pathlib import Path
 from urllib.parse import quote
 from pydantic import BaseModel, ConfigDict
 from .core import MARKETS, model_match, normalize
@@ -338,6 +339,65 @@ def strong_retail_listing_identity(query, card):
             return False
     return True
 
+def resource_snapshot():
+    """Read aggregate Linux/cgroup counters; never expose paths or secrets."""
+    result={}
+    def read(path):
+        try:return Path(path).read_text(encoding="utf-8").strip()
+        except (OSError,ValueError):return ""
+    def number(path):
+        value=read(path)
+        try:return int(value)
+        except ValueError:return None
+    def pairs(path):
+        out={}
+        for line in read(path).splitlines():
+            fields=line.split()
+            if len(fields)<2:continue
+            try:out[fields[0].rstrip(":")]=int(fields[1])
+            except ValueError:continue
+        return out
+    mem=pairs("/proc/meminfo")
+    for key,label in (("MemTotal","host_total_bytes"),("MemAvailable","host_available_bytes"),("SwapTotal","host_swap_total_bytes"),("SwapFree","host_swap_free_bytes")):
+        if key in mem:result[label]=mem[key]*1024
+    for name,path in (("container_memory_bytes","/sys/fs/cgroup/memory.current"),
+                      ("container_memory_limit_bytes","/sys/fs/cgroup/memory.max"),
+                      ("container_swap_bytes","/sys/fs/cgroup/memory.swap.current")):
+        value=number(path)
+        if value is not None:result[name]=value
+    for key,value in pairs("/sys/fs/cgroup/memory.events").items():
+        if key in ("high","max","oom","oom_kill"):result["memory_event_"+key]=value
+    for key,value in pairs("/sys/fs/cgroup/cpu.stat").items():
+        if key in ("usage_usec","throttled_usec","nr_throttled"):result["cpu_"+key]=value
+    return result
+
+
+def update_resource_audit(audit,sample,lag_ms=0):
+    """Fixed-size counters: retain peaks and deltas, not an unbounded timeline."""
+    audit["samples"]=audit.get("samples",0)+1
+    audit["event_loop_lag_max_ms"]=max(audit.get("event_loop_lag_max_ms",0),round(lag_ms,1))
+    audit["last"]=dict(sample)
+    if "container_memory_bytes" in sample:
+        audit["container_memory_peak_bytes"]=max(audit.get("container_memory_peak_bytes",0),sample["container_memory_bytes"])
+    if "host_available_bytes" in sample:
+        audit["host_available_min_bytes"]=min(audit.get("host_available_min_bytes",sample["host_available_bytes"]),sample["host_available_bytes"])
+    if "container_memory_limit_bytes" in sample:audit["container_memory_limit_bytes"]=sample["container_memory_limit_bytes"]
+    baseline=audit.setdefault("baseline",{})
+    for k,v in sample.items():
+        if k.startswith("memory_event_") or k.startswith("cpu_"):
+            baseline.setdefault(k,v)
+            audit[k+"_delta"]=max(0,v-baseline[k])
+
+
+async def sample_job_resources(audit, interval=5):
+    while True:
+        before=time.monotonic()
+        await asyncio.sleep(interval)
+        lag=max(0,(time.monotonic()-before-interval)*1000)
+        sample=await asyncio.to_thread(resource_snapshot)
+        update_resource_audit(audit,sample,lag)
+
+
 def _job(job_id):
     return JOBS.get(job_id)
 
@@ -628,12 +688,28 @@ async def retail_discovered_listing_search(branch, shop, code, original):
     ledger={}
     rejected=set()
     confirmed={}
+    matching_cache={}
+    last_publication=None
+    reused_matches=0
     def card_match(q,c):
         if not matches(q,c.get("title","")):return False
         return not semantic_identity._explicit_conflict(original,str(c.get("context","")))
     def rows_now():
-        return candidates([c for u,c in ledger.items() if u not in rejected],branch["query"],market,matches,card_matches=card_match)
+        nonlocal reused_matches
+        rows=[]
+        for u,c in ledger.items():
+            if u in rejected:continue
+            signature=tuple(c.get(k) for k in ("title","context","price","delivery_hint","source","brand","model","price_condition"))
+            prior=matching_cache.get(u)
+            if prior is None or prior[0]!=signature:
+                prior=(signature,bool(candidates([c],branch["query"],market,matches,card_matches=card_match)))
+                matching_cache[u]=prior
+            else:
+                reused_matches+=1
+            if prior[1]:rows.append(c)
+        return sorted(rows,key=lambda c:amount(c["price"]))
     def observe(cards, sorted_confirmed):
+        nonlocal last_publication
         for c in cards:
             if c.get("url"):ledger[c["url"]]=c
         rows=rows_now()
@@ -647,7 +723,10 @@ async def retail_discovered_listing_search(branch, shop, code, original):
         branch["offers"][:]=[confirmed.get(c["url"]) or offer(shop,c) for c in picks]+[o for u,o in confirmed.items() if u not in {c["url"] for c in picks}]
         state["candidates"]=len(ledger)
         publish=branch.get("_publish_model_offers")
-        if publish:publish(branch["offers"])
+        signature=tuple(tuple(o.get(k) for k in ("url","title","price","delivery_days","delivery","condition","image_url","verified_detail","detail_price")) for o in branch["offers"])
+        if publish and signature!=last_publication:
+            last_publication=signature
+            publish(branch["offers"])
         return False
     engine.listing_observer=observe
     try:
@@ -692,7 +771,8 @@ async def retail_discovered_listing_search(branch, shop, code, original):
         observe([],False)
         state["checked"]=checked
         state["audit"]={**data.get("audit",{}),"cheapest_matching_listings":listing_audit(list(ledger.values()),branch["query"],matches,max_days),
-                        "detail_reused":reused,"detail_checked":checked,"detail_access_limited":access_limited,"targeted_model_search":True}
+                        "detail_reused":reused,"detail_checked":checked,"detail_access_limited":access_limited,
+                        "matching_cache_reuses":reused_matches,"targeted_model_search":True}
         state["state"]="partial" if branch["offers"] else data.get("state","partial")
     finally:
         engine.listing_observer=None
@@ -1680,9 +1760,13 @@ async def run_job(job: dict):
     timings=job.setdefault("timings",{})
     started=job.get("created_monotonic",time.monotonic())
     def elapsed():return round(time.monotonic()-started,3)
+    sampler=None
     try:
         async with JOB_LIMIT:
             timings["queue_seconds"]=elapsed()
+            resources=timings.setdefault("resources",{})
+            update_resource_audit(resources,await asyncio.to_thread(resource_snapshot))
+            sampler=asyncio.create_task(sample_job_resources(resources))
             original=job.get("original_query",job["query"])
             intent_started=time.monotonic()
             job["query"],job["intent_source"]=await interpret_query(original)
@@ -1729,6 +1813,10 @@ async def run_job(job: dict):
         job["state"] = "error"
         job["errors"].append(type(exc).__name__)
     finally:
+        if sampler is not None:
+            sampler.cancel()
+            await asyncio.gather(sampler,return_exceptions=True)
+            update_resource_audit(timings["resources"],await asyncio.to_thread(resource_snapshot))
         timings["finish_seconds"]=elapsed()
         job["finished"] = int(time.time())
         job.pop("_detail_cache",None)
