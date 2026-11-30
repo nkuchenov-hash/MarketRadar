@@ -99,7 +99,8 @@ function chooseOffers(all,p,more,deliveryFirst=false){
  if(more&&best)for(const o of timely){if(visible.length>=12)break;if(o.price*100>best*105)break;if((extras[shop(o)]||0)>=2)continue;if(add(o))extras[shop(o)]=(extras[shop(o)]||0)+1}
  const late=[];if(p.allowLate&&confirmedBest)for(const o of sorted){if(late.length>=2)break;if(!o.verified_detail||days(o)<=p.maxDays||days(o)===9999||o.price*100>confirmedBest*(100-p.discount))continue;if(add(o))late.push(o)}
  // An absolute minimum outside the delivery window is not a recommended offer.
- const absolute=sorted[0];const outside=absolute&&days(absolute)>p.maxDays&&!seen.has(displayKey(absolute))?absolute:null;
+ const cheaperOutside=sorted.filter(o=>days(o)>p.maxDays&&days(o)!==9999&&(!best||o.price<best));
+ const outside=cheaperOutside.find(o=>!seen.has(displayKey(o)))||null;
  visible.sort((a,b)=>Number(days(a)>p.maxDays)-Number(days(b)>p.maxDays)||(deliveryFirst?days(a)-days(b)||a.price-b.price:a.price-b.price||days(a)-days(b)));
  return {visible,best:visible.filter(o=>days(o)<=p.maxDays||late.includes(o)).sort((a,b)=>a.price-b.price)[0],outside};
 }
@@ -127,7 +128,7 @@ function render(){
  const timely=selected.visible.filter(o=>days(o)<=activePolicy.maxDays&&!shownKeys.has(displayKey(o))),late=selected.visible.filter(o=>days(o)>activePolicy.maxDays);
  $('extraSection').hidden=!expanded&&!late.length&&!selected.outside;
  $('offersHeading').textContent='Другие предложения';$('count').textContent=(timely.length+late.length+(selected.outside?1:0))+' предлож.';
- $('offers').innerHTML=(timely.length?renderCards(timely):'')+(late.length?'<h3 class="group-title">Позже, но дешевле</h3>'+renderCards(late):'')+(selected.outside?'<h3 class="group-title">Минимальная цена вне условий поиска</h3>'+renderCards([selected.outside]):'');
+ $('offers').innerHTML=(timely.length?renderCards(timely):'')+(late.length?'<h3 class="group-title">Позже, но дешевле</h3>'+renderCards(late):'')+(selected.outside?'<h3 class="group-title">Дешевле, но доставка дольше</h3>'+renderCards([selected.outside]):'');
  const extra=full.visible.filter(o=>days(o)<=activePolicy.maxDays&&!shownKeys.has(displayKey(o))).length;$('moreOffers').hidden=extra<=0;$('moreOffers').textContent=expanded?'Скрыть дополнительные предложения':'Показать выгодные варианты · '+extra;
  renderShops();
 }
