@@ -219,14 +219,14 @@ function selectionRow(g,late=false){
  const rows=g.stores.filter(x=>activeShops.includes(x.id)&&(late?x.later:x.best)).map(x=>({name:x.name,id:x.id,o:late?x.later:x.best})).sort((a,b)=>a.o.price-b.o.price);
  const title=g.code?(g.unknown?'':g.brand+' ')+g.code.label:main.title;
  const model=g.code?main.title:'';
- return '<article class="compare-row"><div class="compare-identity">'+(img(main,'compare-photo')||'<div class="compare-photo product-image blank">Фото</div>')+'<div class="compare-title"><strong>'+esc(title)+'</strong>'+(model?'<span>'+esc(model)+'</span>':'')+'</div></div><div class="compare-prices">'+rows.map(({name,id,o})=>'<div class="compare-price-row"><div class="compare-store"><i class="'+esc(id)+'"></i><strong>'+esc(name)+'</strong>'+(o.url!==main.url&&o.title!==main.title?'<span title="'+esc(o.title)+'">'+esc(o.model||o.title)+'</span>':'')+'</div><div class="compare-cost"><strong>'+rub(o.price)+'</strong><span>'+esc(o.condition|| (o.verified_detail?'Цена подтверждена':'Цена из выдачи'))+'</span></div><div class="compare-delivery">'+esc(deliveryText(o))+'</div><a class="compare-link" href="'+esc(link(o.url))+'" target="_blank" rel="noopener noreferrer" aria-label="'+esc('Открыть товар в '+name)+'">В магазин ↗</a></div>').join('')+'</div></article>';
+ return '<article class="compare-row"><div class="compare-identity">'+(img(main,'compare-photo')||'<div class="compare-photo product-image blank">Фото</div>')+'<div class="compare-title"><strong>'+esc(title)+'</strong>'+(model?'<span>'+esc(model)+'</span>':'')+'</div></div><div class="compare-prices">'+rows.map(({name,id,o})=>'<div class="compare-price-row"><div class="compare-store"><i class="'+esc(id)+'"></i><strong>'+esc(name)+'</strong>'+(o.url!==main.url&&o.title!==main.title?'<span title="'+esc(o.title)+'">'+esc(o.model||o.title)+'</span>':'')+'</div><div class="compare-cost"><strong>'+rub(o.price)+'</strong><span>'+esc((o.verified_detail?'Цена подтверждена':'Цена из выдачи')+(o.condition?' · '+o.condition:''))+'</span></div><div class="compare-delivery">'+esc(deliveryText(o))+'</div><a class="compare-link" href="'+esc(link(o.url))+'" target="_blank" rel="noopener noreferrer" aria-label="'+esc('Открыть товар в '+name)+'">В магазин ↗</a></div>').join('')+'</div></article>';
 }
 function renderSelection(all,status){
  const groups=brandGroups(all,activePolicy),{timely,late}=selectionSections(groups,activePolicy,selectionSort);
  const first=groups.find(g=>g.best),cheapLate=late[0]?.later;
  const modelsInTime=timely.flatMap(g=>g.modelGroups.filter(m=>m.best));
  const modelsLater=groups.flatMap(g=>g.modelGroups.filter(m=>m.later&&(!m.best||m.later.price<m.best.price))).sort((a,b)=>a.later.price-b.later.price);
- const byBrand=g=>g.modelGroups.filter(m=>m.best).map(m=>selectionRow(m)).join('');
+ const byBrand=g=>g.modelGroups.filter(m=>m.best).sort((a,b)=>selectionSort==='delivery'?days(a.best)-days(b.best)||a.best.price-b.best.price:a.best.price-b.best.price).map(m=>selectionRow(m)).join('');
  const bestName=first?markets.find(x=>x[0]===shop(first.best))?.[1]:'';
  const summary=first?'Самый дешёвый вариант в срок — '+rub(first.best.price)+' на '+bestName+'. '+deliveryText(first.best)+'.':'Пока нет предложений с доставкой в срок.';
  $('bestSummary').hidden=false;
