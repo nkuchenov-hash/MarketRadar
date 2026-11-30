@@ -83,11 +83,11 @@ async function startSearch(retry=null){
 function openJob(id){clearTimeout(timer);stopStream();jobId=id;job={query:activeQuery,state:'running',offers:retainedOffers.slice(),markets:{...retainedMarkets}};running=true;updateSearchButton();generation++;$('results').hidden=false;$('jobState').textContent='Ищем предложения';$('resultsHeading').textContent=$('query').value.trim()||'Результаты';$('offers').innerHTML='<div class="empty">Поиск выполняется...</div>';$('marketStatuses').innerHTML='';$('count').textContent='';render();saveHistory();subscribe(generation)}
 // One live connection per search. A generation change cancels the old
 // subscription; legacy servers/proxies can still use the existing polling API.
-let streamController=null;
+let streamController=null,lastHistoryWrite=0;
 function applySnapshot(data,g){
  if(g!==generation)return false;
  job={...data,query:activeQuery,offers:[...retainedOffers,...(data.offers||[])],markets:{...retainedMarkets,...data.markets}};
- running=job.state==='running';updateSearchButton();render();saveHistory();return running;
+ running=job.state==='running';updateSearchButton();render();if(!running||Date.now()-lastHistoryWrite>=2000){saveHistory();lastHistoryWrite=Date.now()}return running;
 }
 function stopStream(){if(streamController){streamController.abort();streamController=null}}
 async function readSnapshots(response,onSnapshot){
@@ -174,8 +174,8 @@ function renderShops(){const status=job?.markets||{};const homes={ozon:'https://
 }
 $('moreOffers').onclick=()=>{expanded=!expanded;render()};
 $('retryMissing').onclick=$('retryResults').onclick=()=>{if(!running&&missingShops().length)startSearch(missingShops())};
-$('showReport').onclick=()=>{if(!job){alert('Поиск ещё не запускался');return}const report=JSON.stringify({query:activeQuery,policy:activePolicy,markets:job.markets,errors:job.errors},null,2);const url=URL.createObjectURL(new Blob([report],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='marketradar-search-report.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)};
+$('showReport').onclick=()=>{if(!job){alert('Поиск ещё не запускался');return}const report=JSON.stringify({query:activeQuery,policy:activePolicy,markets:job.markets,errors:job.errors,timings:job.timings},null,2);const url=URL.createObjectURL(new Blob([report],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='marketradar-search-report.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)};
 
 for(const id of ['marketFilter','sortFilter','verifiedFilter'])$(id).onchange=render;
-const last=historyRows()[0];if(last){$('query').value=last.query;activeQuery=last.query;activePolicy=last.policy||readPolicy();activeShops=last.shops||Object.keys(last.result?.markets||{});scanDate=last.scanDate||new Date(last.created).toISOString();jobId=last.id;job=last.result;retainedOffers=last.retainedOffers||[];retainedMarkets=last.retainedMarkets||{};$('results').hidden=false;render();if(last.result?.state==='running'){running=true;updateSearchButton();poll(++generation)}}
+const last=historyRows()[0];if(last){$('query').value=last.query;activeQuery=last.query;activePolicy=last.policy||readPolicy();activeShops=last.shops||Object.keys(last.result?.markets||{});scanDate=last.scanDate||new Date(last.created).toISOString();jobId=last.id;job=last.result;retainedOffers=last.retainedOffers||[];retainedMarkets=last.retainedMarkets||{};$('results').hidden=false;render();if(last.result?.state==='running'){running=true;updateSearchButton();subscribe(++generation)}}
 })();
