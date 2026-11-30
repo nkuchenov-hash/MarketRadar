@@ -86,3 +86,21 @@ assert.equal(organized.late[0].brand,'Tinton Life');
 assert(!js.includes('Для этого бренда не найдено'));
 assert(fs.readFileSync('web/style.css','utf8').includes('#marketStatuses.selection-grid'));
 console.log('Compact comparison, recognized kettle brands and separate late alternatives passed');
+
+
+const polaris=[
+ {...row('ozon',4395,1,'POLARIS Чайник электрический стеклянный PWK 1725CGLD WIFI IQ Home',true),brand:'Бренд проверен',url:'https://www.ozon.ru/product/123456789/'},
+ {...row('ym',4403,1,'Чайник Polaris PWK 1725 CGLD WI-FI IQ Home 1,7л',false),url:'https://market.yandex.ru/card/example/123456'},
+ {...row('wb',6665,2,'Электрочайник с Алисой PWK 1716CGLD WIFI IQ Home POLARIS',false),url:'https://www.wildberries.ru/catalog/12345678/detail.aspx'}
+];
+const pg=context.testApi.brandGroups(polaris,policy);
+assert.equal(pg.length,1);
+assert.equal(pg[0].brand,'Polaris');
+assert.equal(pg[0].modelGroups.length,2);
+const same=pg[0].modelGroups.find(m=>m.code.key==='PWK1725CGLD');
+assert.equal(same.stores.find(x=>x.id==='ozon').best.price,4395);
+assert.equal(same.stores.find(x=>x.id==='ym').best.price,4403);
+assert.equal(same.stores.find(x=>x.id==='wb').best,undefined);
+assert.equal(pg[0].modelGroups.find(m=>m.code.key==='PWK1716CGLD').best.price,6665);
+assert.equal(context.testApi.brandGroups(kettles,policy).find(g=>g.brand==='WIRLSS').modelGroups.length,2);
+console.log('Polaris model identity and false brand badge regression passed');
