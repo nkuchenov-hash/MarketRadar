@@ -292,7 +292,9 @@ def strong_retail_listing_identity(query, card):
 def _job(job_id):
     return JOBS.get(job_id)
 
-def start_job(query: str, shops: list[str], *, max_days: int = 3, allow_late: bool = False, discount_percent: int = 20, search_mode: str = 'auto') -> dict:
+def start_job(query: str, shops: list[str], *, max_days: int = 3, allow_late: bool = False, discount_percent: int = 20, search_mode: str = 'auto', comparison_mode: str = 'auto') -> dict:
+    if comparison_mode not in ("auto","model","selection"):
+        raise ValueError("Неизвестный тип сравнения")
     if search_mode not in ("auto","fast","deep"):
         raise ValueError("Неизвестный режим поиска")
     now = time.monotonic()
@@ -311,7 +313,8 @@ def start_job(query: str, shops: list[str], *, max_days: int = 3, allow_late: bo
     job = {
         "id": job_id, "query": query, "original_query":query, "shops": shops,
         "policy": {"max_days": max(0,min(90,int(max_days))), "allow_late": bool(allow_late),
-                   "discount_percent": max(1,min(90,int(discount_percent))), "search_mode":search_mode},
+                   "discount_percent": max(1,min(90,int(discount_percent))), "search_mode":search_mode, "comparison_mode":comparison_mode},
+        "comparison_kind":comparison_kind(query) if comparison_mode=="auto" else comparison_mode,
         "state": "running", "created_monotonic": now,
         "started": int(time.time()), "finished": None,
         "markets": {s: {"state": "pending", "candidates": 0, "checked": 0,
@@ -1107,7 +1110,8 @@ async def run_job(job: dict):
             original=job.get("original_query",job["query"])
             intent_started=time.monotonic()
             job["query"],job["intent_source"]=await interpret_query(original)
-            job["comparison_kind"]=comparison_kind(job["query"])
+            requested=job.get("policy",{}).get("comparison_mode","auto")
+            job["comparison_kind"]=comparison_kind(job["query"]) if requested=="auto" else requested
             timings["intent_seconds"]=round(time.monotonic()-intent_started,3)
             async def safe_market(shop):
                 market_timing=timings.setdefault("markets",{}).setdefault(shop,{})
