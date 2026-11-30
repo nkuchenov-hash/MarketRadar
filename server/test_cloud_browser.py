@@ -476,7 +476,7 @@ class CloudSearchTests(unittest.TestCase):
                     '<h1>Яндекс Станция Мини 3 Про</h1><div class="product-page__aside"><div class="price-block"><del class="price-block__old-price">15990 ₽</del><span class="price-block__final-price">12 884 ₽</span><span>4 × 3221 ₽</span></div>Послезавтра</div><div class="product-page__description">Оригинальная умная колонка</div>';},2500);</script>
                     </body></html>"""
                     async def route_handler(route):
-                        await route.fulfill(status=200,content_type="text/html",body=html)
+                        await route.fulfill(status=200,content_type="text/html; charset=utf-8",body=html)
                     await engine.context.route("https://www.wildberries.ru/**",route_handler)
                     result=await engine.snapshot("https://www.wildberries.ru/catalog/1581330974/detail.aspx")
                     self.assertEqual("Яндекс Станция Мини 3 Про",result["heading"])
@@ -527,8 +527,11 @@ class CloudSearchTests(unittest.TestCase):
                     else:
                         await route.fulfill(status=200,content_type="text/html",body=html)
                 await engine.context.route("https://market.yandex.ru/**",route_handler)
-                result=await engine.snapshot(
-                    "https://market.yandex.ru/search?text=Яндекс%20Станция%20Мини%203%20Про")
+                # This fixture supplies a listing and JSON endpoint, not a home
+                # page with a search form. Real shopper UI is tested separately.
+                with patch.dict(os.environ,{"CLOUD_BROWSER_HUMAN_FLOW":"false"}):
+                    result=await engine.snapshot(
+                        "https://market.yandex.ru/search?text=Яндекс%20Станция%20Мини%203%20Про")
                 self.assertEqual("ok",result["state"])
                 self.assertTrue(result["coverage_complete"])
                 self.assertEqual(3,len(result["links"]))

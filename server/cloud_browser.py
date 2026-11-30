@@ -991,7 +991,8 @@ class CloudBrowser:
                     more = next((x for x in controls if x.get("tag") in ("BUTTON", "DIV")
                                  and "ещ" in x.get("label","").lower()), None)
                     if more:
-                        current=(len(ledger),int(snapshot.get("scroll_height",0)))
+                        # Dynamic ad heights must not reset a failed load-more attempt.
+                        current=(len(ledger),str(more.get("label","")))
                         stalled_more=stalled_more+1 if current==more_progress else 0
                         more_progress=current
                         if stalled_more>=2:

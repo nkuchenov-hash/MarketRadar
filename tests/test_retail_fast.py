@@ -1104,3 +1104,26 @@ def test_targeted_market_search_uses_cached_detail_and_no_full_pipeline(monkeypa
     asyncio.run(m.retail_discovered_listing_search(branch,"ym","PWK 1725CGLD","Чайник Wifi Алиса"))
     assert not branch["offers"][0]["verified_detail"]
     assert branch["markets"]["ym"]["audit"]["detail_checked"]==0
+
+def test_suspicious_late_unqualified_tile_is_checked_against_real_price(monkeypatch):
+    from server import mobile_cloud as m, semantic_identity
+    q="Яндекс Станция Мини 3 Про"
+    low=row(1581330974,3221,"через 14 дней",q)
+    regular=row(1442561058,10470,"послезавтра",q)
+    checked=[]
+    class Browser:
+        async def start(self):pass
+        async def close(self):pass
+        async def snapshot(self,url):
+            if "search" in url:return {"state":"ok","links":[low,regular],"audit":{}}
+            checked.append(url)
+            return {"state":"ok","heading":q,"primary_price":12884 if "1581330974" in url else 10470,
+                    "detail_price_source":"wb_visible_buybox","detail_delivery":"послезавтра"}
+    monkeypatch.setattr(m,"CloudBrowser",Browser)
+    monkeypatch.setattr(semantic_identity,"enabled",lambda s:False)
+    job={"query":q,"comparison_kind":"model","state":"running","markets":{"wb":{"checked":0}},
+         "offers":[],"errors":[],"policy":{"search_mode":"auto","max_days":3,"allow_late":False}}
+    asyncio.run(m.run_deep_market(job,"wb"))
+    assert len(checked)==2
+    assert sorted(o["price"] for o in job["offers"])==[10470,12884]
+    assert all(o["verified_detail"] for o in job["offers"])

@@ -655,6 +655,7 @@ async def retail_discovered_listing_search(branch, shop, code, original):
         observe(data.get("links",[]),False)
         reused=0
         checked=0
+        failures=0
         # The primary category crawl already attempted product pages. Do not
         # repeat full semantic/detail scans for every independently known SKU.
         # Inspect only candidates able to improve this model's price or arrival.
@@ -667,11 +668,19 @@ async def retail_discovered_listing_search(branch, shop, code, original):
             if u in cache:
                 page=cache[u];reused+=1
             else:
-                try:page=await asyncio.wait_for(engine.snapshot(u),timeout=30)
-                except Exception:continue
-                if isinstance(page,dict):cache[u]=page
                 checked+=1
-            if not isinstance(page,dict) or page.get("state")!="ok":continue
+                try:page=await asyncio.wait_for(engine.snapshot(u),timeout=30)
+                except Exception as exc:page={"state":"error","failure_type":type(exc).__name__}
+                if isinstance(page,dict):cache[u]=page
+            if not isinstance(page,dict) or page.get("state")!="ok" or not amount(page.get("primary_price")) or days(page.get("detail_delivery")) is None:
+                failures+=1
+                if failures>=8:
+                    access_limited=True
+                    branch.setdefault("_detail_access_limited",{})[shop]=True
+                    break
+                if not isinstance(page,dict) or page.get("state")!="ok":continue
+            else:
+                failures=0
             title=page.get("heading") or page.get("title") or ""
             if meaningful_detail_heading(title) and retail_identity_evidence(original,title)=="conflict":
                 rejected.add(u)
@@ -1250,10 +1259,18 @@ async def run_deep_market(job:dict,shop_id:str):
                         continue
                 ceiling=0 if selection_search(job) else verified_timely
                 if d is not None and d>max_days:
-                    if (auto_retail and not selection_search(job)) or not allow_late:
+                    # An exceptionally cheap unqualified WB tile may represent
+                    # an installment and may also have an outdated arrival date.
+                    # Inspect it against a verified same-model timely observation;
+                    # do not confuse a delivery display rule with identity/price.
+                    suspicious_tile=(shop_id=="wb" and not selection_search(job)
+                        and verified_timely>0 and 0<price*2<verified_timely
+                        and not candidate.get("price_condition")
+                        and identity_match(job["query"],candidate.get("title","")))
+                    if not suspicious_tile and ((auto_retail and not selection_search(job)) or not allow_late):
                         pruned+=1
                         continue
-                    ceiling=0 if selection_search(job) else verified_timely*(1-discount/100)
+                    ceiling=0 if suspicious_tile or selection_search(job) else verified_timely*(1-discount/100)
                 # A cross-store reference only skips expensive DETAIL visits,
                 # after at least one local on-time observation was inspected.
                 # Keep cheaper/unknown-price candidates and all late-policy checks.
