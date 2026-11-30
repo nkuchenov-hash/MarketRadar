@@ -293,7 +293,8 @@ async def run_market(job: dict, shop_id: str):
     mode=job.get("policy",{}).get("search_mode","auto")
     if shop_id == "ozon" and os.getenv("MARKETRADAR_OZON_MCP_URL", "").strip():
         from .ozon_mcp import run_ozon_mcp
-        await run_ozon_mcp(job, state, exact_product)
+        from .retail_fast import run_ozon_progressive
+        await run_ozon_progressive(job, state, exact_product, run_ozon_mcp)
         original=job["query"]
         alternate=capacity_variant(original)
         if (state.get("state")=="partial" and not state.get("candidates")
@@ -304,8 +305,8 @@ async def run_market(job: dict, shop_id: str):
             # Other market workers keep the original search query.
             variant={**job,"query":alternate}
             try:
-                await asyncio.wait_for(run_ozon_mcp(variant,state,
-                    lambda _q,title:exact_product(original,title)),timeout=35)
+                await asyncio.wait_for(run_ozon_progressive(variant,state,
+                    lambda _q,title:exact_product(original,title),run_ozon_mcp),timeout=35)
             except asyncio.TimeoutError:
                 state.update(state="partial",message="Повторный поиск не завершился",coverage_complete=False)
             state.setdefault("audit",{})["original_query_audit"]=first_audit
