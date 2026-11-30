@@ -3,17 +3,31 @@ const months = "января февраля марта апреля мая ию�
 const canon = s => String(s??"").normalize("NFKC").toLowerCase().replace(/ё/g,"е")
   .replace(/\bmini\b/g,"мини").replace(/\bpro\b/g,"про").replace(/\bmax\b/g,"макс")
   .replace(/[^\p{L}\p{N}]+/gu," ").trim();
-const words = s => canon(s).split(" ").filter(Boolean);
-const editions = new Set(["про","макс","лайт","lite","ультра","ultra","plus","плюс"]);
-const accessories = /^(?:чехол|кронштейн|держатель|подставка|крепление|кабель|адаптер|блок питания|защитное стекло|климатический модуль|аккумулятор|пульт|сумка)(?:\s|$)/u;
+const filler=new Set("купить найти ищу нужен нужна нужно нужны хочу пожалуйста цена цену стоимость сколько стоит товар недорого дешево самый самая самое дешевый дешевая дешевое с со в на и из для with and for of the buy find price".split(" "));
+const aliases=new Map(Object.entries({"алисой":"алиса","алисы":"алиса","алису":"алиса","алисе":"алиса","электрочайник":"чайник","электрочайники":"чайник","чайники":"чайник","чайника":"чайник","чайником":"чайник","kettle":"чайник","лампа":"лампочка","лампочку":"лампочка","лампочки":"лампочка","yandex":"яндекс","яндекса":"яндекс","станцию":"станция","станции":"станция","айфон":"iphone","самсунг":"samsung","филипс":"philips","сяоми":"xiaomi","наушников":"наушники","наушника":"наушники","щетку":"щетка"}));
+const words=s=>canon(s).replace(/(?:^| )wi fi(?= |$)/gu," wifi").replace(/(?:^| )вай фай(?= |$)/gu," wifi")
+  .replace(/(\d+)\s*(?:тб|tb)(?= |$)/gu,"$1tb").replace(/(\d+)\s*(?:гб|gb)(?= |$)/gu,"$1gb")
+  .replace(/(\d+)\s*(?:люменов|люмен|лм|lm)(?= |$)/gu,"$1 лм")
+  .replace(/(\d+)\s*(?:ватт|вт|w)(?= |$)/gu,"$1 вт")
+  .replace(/(\d)(?=(?!tb(?: |$)|gb(?: |$))[\p{L}])/gu,"$1 ")
+  .replace(/([\p{L}])(?=\d)/gu,"$1 ").trim().split(/\s+/u).filter(Boolean).map(w=>aliases.get(w)??w);
+const editions = new Set(["про","макс","лайт","lite","ультра","ultra","plus","плюс","evo"]);
+const accessories = /^(?:чехол|кронштейн|держатель|подставка|крепление|кабель|адаптер|блок питания|защитное стекло|климатический модуль|аккумулятор|пульт|сумка|насадка|насадки|запчасть|муляж|макет|реплика|упаковка)(?:\s|$)/u;
+const features=new Set("wifi bluetooth алиса умная умный умное электрическая электрический беспроводной rgb matter zigbee".split(" "));
 export function matches(query,title) {
-  const q=words(query), t=words(title), ts=new Set(t), qs=new Set(q);
+  const q=words(query).filter(w=>!filler.has(w)), t=words(title), ts=new Set(t), qs=new Set(q);
   if (!q.length || !t.length) return false;
-  if (accessories.test(canon(title)) && !accessories.test(canon(query))) return false;
-  if (q.some(w=>(/\d/.test(w)||editions.has(w))&&!ts.has(w))) return false;
+  const heading=canon(title), requested=canon(query);
+  if (accessories.test(heading) && !accessories.test(requested)) return false;
   if (t.some(w=>editions.has(w)&&!qs.has(w))) return false;
-  if (q.length===1) return ts.has(q[0]);
-  return q.filter(w=>ts.has(w)).length >= Math.max(2,q.length-1);
+  if (!q.every(w=>ts.has(w))) return false;
+  const relation=/(?:^| )(?:для|for|compatible with|совместимый с|совместим с)(?: |$)/u.exec(heading);
+  if(relation){
+    const identity=q.filter(w=>!features.has(w)&&!/^\d+$/u.test(w));
+    const before=new Set(words(heading.slice(0,relation.index)));
+    if(identity.length&&!identity.some(w=>before.has(w)))return false;
+  }
+  return true;
 }
 export function shippingCost(value) {
   const s=String(value??"").replace(/\s/g," ").trim();
