@@ -30,7 +30,8 @@ jobs:
           queries=["Яндекс лампочка 1300 Вт","Яндекс Станция Мини 3 Про","Samsung 990 PRO 1TB"]
           # Test the user-visible automatic mode first, then both engines.
           kettle="Чайник wifi Алиса"
-          cases=[("auto",kettle),("auto",queries[0])]
+          kettles={kettle,"Чайник Wifi с Алисой"}
+          cases=[("auto",kettle),("auto","Чайник Wifi с Алисой"),("auto",queries[0])]
           if os.getenv("FULL_ACCEPTANCE")=="true":
               cases += [(mode,query) for mode in ("fast","deep") for query in queries]
           default_shops=["wb","ym"]
@@ -44,15 +45,21 @@ jobs:
                       if method!="GET" or attempt==2 or (isinstance(exc,urllib.error.HTTPError) and exc.code not in (502,503,504)):raise
                       time.sleep(3*(attempt+1))
           for mode,query in cases:
-              shops=["ozon","wb","ym"] if query==kettle else default_shops
+              shops=["ozon","wb","ym"] if mode=="auto" else default_shops
               start=time.monotonic()
-              report={"query":query,"mode":mode,"markets":{}}
+              report={"query":query,"mode":mode,"markets":{},"first_offer_seconds":{},"first_all_shops_seconds":None}
               status={}
               job=None
               try:
                   job=call("/api/mobile/browser/start","POST",{"query":query,"shops":shops,"max_days":3,"allow_late":False,"search_mode":mode})
                   while True:
                       status=call("/api/mobile/browser/jobs/"+job["id"])
+                      timely=[o for o in status.get("offers",[]) if isinstance(o.get("delivery_days"),int) and 0<=o["delivery_days"]<=3]
+                      for o in timely:
+                          report["first_offer_seconds"].setdefault(o.get("market_id"),round(time.monotonic()-start,1))
+                      if all(s in report["first_offer_seconds"] for s in shops) and report["first_all_shops_seconds"] is None:
+                          report["first_all_shops_seconds"]=round(time.monotonic()-start,1)
+                          report["first_comparison_best"]=min(o["price"] for o in timely)
                       if status.get("state")!="running":break
                       time.sleep(5)
                   for shop in shops:
@@ -64,7 +71,7 @@ jobs:
                   report["state"]=status.get("state")
                   report["errors"]=status.get("errors",[])
                   report["timings"]=status.get("timings",{})
-                  if query==kettle:
+                  if query in kettles:
                       report["polaris_case"]={"manual_wallet_price":3992,"manual_delivery_days":2,"offers":[o for o in status.get("offers",[]) if "1725cgld" in "".join(str(o.get("title","")).lower().split())]}
                       report["ozon_market_status"]=status.get("markets",{}).get("ozon",{})
                   if query==queries[0]:
@@ -99,10 +106,12 @@ jobs:
               if (mode,query)!=cases[-1]:time.sleep(max(0,65-(time.monotonic()-start)))
           # A missing offer means cross-shop comparison has not passed this
           # acceptance sample. Finding offers still does not prove a minimum.
-          if any(r.get("state")!="finished" or r.get("effective_mode")!=r["mode"] or any(not r.get("markets",{}).get(s,{}).get("verified") for s in default_shops) for r in reports if r["query"]!=kettle):
+          if any(r.get("state")!="finished" or r.get("effective_mode")!=r["mode"] or any(not r.get("markets",{}).get(s,{}).get("verified") for s in default_shops) for r in reports if r["query"] not in kettles):
               raise SystemExit("Incomplete or unverified WB/Yandex results; see evidence")
-          if any(r["query"]==kettle and (r.get("state")!="finished" or not any(o.get("market_id")=="wb" and o.get("price",10**12)<=3992 and 0<=o.get("delivery_days",999)<=3 for o in r.get("polaris_case",{}).get("offers",[])) or not r.get("markets",{}).get("ozon",{}).get("offers")) for r in reports):
+          if any(r["query"] in kettles and (r.get("state")!="finished" or not any(o.get("market_id")=="wb" and o.get("price",10**12)<=3992 and 0<=o.get("delivery_days",999)<=3 for o in r.get("polaris_case",{}).get("offers",[])) or any(not r.get("markets",{}).get(s,{}).get("offers") for s in ("ozon","wb","ym"))) for r in reports):
               raise SystemExit("Kettle manual benchmark or Ozon comparison not reproduced; see current evidence")
+          if any(r["query"]==queries[0] and r["mode"]=="auto" and not r.get("markets",{}).get("ozon",{}).get("offers") for r in reports):
+              raise SystemExit("Ozon lamp comparison not reproduced")
           if any(r["query"]==queries[0] and not r.get("wb_manual_case",{}).get("offer_observed") for r in reports):
               raise SystemExit("Historical WB regression article not discovered; check current availability independently")
           PY

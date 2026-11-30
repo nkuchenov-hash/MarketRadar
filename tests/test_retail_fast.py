@@ -492,7 +492,7 @@ def test_deep_market_does_not_publish_wrong_brand(monkeypatch):
     monkeypatch.setattr(mobile_cloud,"CloudBrowser",Engine)
     job={"query":"Яндекс лампочка 1300 лм","state":"running","offers":[],"errors":[],"markets":{"ym":{"checked":0}},"policy":{"max_days":3,"search_mode":"deep"}}
     asyncio.run(mobile_cloud.run_deep_market(job,"ym"))
-    assert state.get("state")!="error",state
+    assert job["markets"]["ym"].get("state")!="error",job["markets"]["ym"]
     assert [o["url"] for o in job["offers"]]==[good["url"]]
 
 
@@ -507,6 +507,7 @@ def test_public_catalog_never_launches_browser(monkeypatch):
     job={"query":q,"offers":[],"policy":{"max_days":3}}
     state={}
     asyncio.run(r.run_public_catalog(job,state,"ym",retail_exact_product))
+    assert state.get("state")!="error",state
     assert [o["url"] for o in job["offers"]]==[good["url"]]
     assert not job["offers"][0]["verified_detail"]
     assert state["audit"]["source"]=="public_catalog"
