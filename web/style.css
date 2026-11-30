@@ -19,3 +19,12 @@ dialog{color:var(--text);background:var(--card);border:1px solid var(--line);bor
 .coverage-notice,.query-suggestion{font-size:14px;color:var(--muted);margin:12px 0;line-height:1.45}.query-suggestion .link{padding:4px 8px}.market-card{display:flex;flex-direction:column;gap:6px}.market-card .market-top{align-items:flex-start}.market-card .market-top .muted{text-align:right}.market-product{display:flex;align-items:center;gap:12px;margin:8px 0}.market-card .market-product img,.market-product .product-image{float:none;margin:0;width:90px;height:90px;flex-shrink:0}.market-product h3{font-size:14px;font-weight:600;line-height:1.4;margin:0;overflow-wrap:anywhere}.market-price{margin:6px 0 0}.market-card a{margin-top:auto;padding-top:8px}.product-image{width:105px;height:105px}.best-summary{padding:14px 18px;gap:4px}.best-summary strong{font-size:29px}
 @media(max-width:680px){.intro{padding:24px 0 20px}.progress-top{flex-wrap:wrap}.market-product h3{font-size:15px}.product-image{width:78px;height:78px}.offer-main{flex-basis:calc(100% - 90px)}}
 @media(prefers-reduced-motion:reduce){.spinner,.progress-track:after{animation:none}.progress-fill{transition:none}}
+
+/* Category comparison: one brand row, three comparable store columns. */
+.market-cards.selection-grid{grid-template-columns:1fr}
+.selection-group{min-width:0}
+.selection-stores{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-top:12px}
+.selection-store{min-width:0;display:flex;flex-direction:column;gap:8px}
+.selection-store+.selection-store{border-left:1px solid var(--line,#d9e2ef);padding-left:16px}
+.selection-store .market-product{min-height:84px}
+@media(max-width:680px){.selection-stores{grid-template-columns:1fr}.selection-store+.selection-store{border-left:0;border-top:1px solid var(--line,#d9e2ef);padding:12px 0 0}.selection-store .market-product{min-height:0}}
