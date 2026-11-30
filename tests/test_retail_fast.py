@@ -595,3 +595,45 @@ def test_short_numeric_query_preserves_corroborated_wb_listing(monkeypatch):
     assert job["offers"][0]["price"]==1069
     assert not job["offers"][0]["verified_detail"]
     assert not job["offers"][0]["identity_verified_ai"]
+
+
+def test_retail_free_form_query_identity_across_categories():
+    from server.mobile_cloud import retail_identity_evidence,retail_discovery_candidate,retail_query_phrase,strong_retail_listing_identity
+    cases=[
+        ("Хочу купить Samsung SSD 990 Pro 2TB недорого","Внутренний SSD Samsung 990PRO 2 ТБ", "SSD Samsung 990 PRO 1 ТБ"),
+        ("Ищу айфон 15 про","Apple iPhone15 Pro 128GB", "Apple iPhone15 Pro Max 128GB"),
+        ("Нужна электрическая щетка Philips Sonicare 3100","Электрическая щётка Philips Sonicare 3100", "Сменные насадки Philips Sonicare 3100"),
+        ("Купить Яндекс лампочку 1300","Умная лампа Yandex YNDX-00553 1300 лм", "Лампа DEQST 1300 лм"),
+        ("Хочу обогреватель 2 кВт","Обогреватель 2000 Вт", "Обогреватель 1000 Вт"),
+    ]
+    for query,good,bad in cases:
+        assert retail_identity_evidence(query,good)=="match",(query,good)
+        assert retail_identity_evidence(query,bad)!="match",(query,bad)
+    assert retail_identity_evidence("Samsung SSD 990 Pro 2TB","SSD 990 PRO")=="unknown"
+    assert retail_discovery_candidate("Samsung SSD 990 Pro 2TB","SSD 990 PRO")
+    assert not retail_discovery_candidate("Samsung SSD 990 Pro 2TB","SSD Samsung 990 PRO 1 ТБ")
+    assert retail_query_phrase("Хочу купить Samsung SSD 990 Pro 2TB недорого")=="Samsung SSD 990 Pro 2TB"
+    assert strong_retail_listing_identity("Samsung SSD 990 Pro 2TB",{"title":"SSD Samsung 990PRO 2 ТБ"})
+    assert not strong_retail_listing_identity("Samsung SSD 990 Pro 2TB",{"title":"SSD Kingston 990PRO 2 ТБ"})
+
+
+def test_retail_incomplete_listing_recovered_from_detail(monkeypatch):
+    from server import mobile_cloud,semantic_identity
+    query="Хочу купить Samsung SSD 990 Pro 2TB"
+    card={"url":"https://www.wildberries.ru/catalog/12345678/detail.aspx","title":"SSD 990 PRO","price":12000,"delivery_hint":"завтра","source":"dom"}
+    class Engine:
+        async def start(self):pass
+        async def close(self):pass
+        async def snapshot(self,url):
+            if "search" in url:
+                return {"state":"ok","links":[card],"audit":{}}
+            return {"state":"ok","heading":"SSD Samsung 990PRO 2 ТБ","primary_price":12000,"detail_delivery":"завтра","detail_price_source":"wb_visible_buybox"}
+    async def advisory(query,cards):return ["reject"]*len(cards)
+    monkeypatch.setattr(mobile_cloud,"CloudBrowser",Engine)
+    monkeypatch.setattr(semantic_identity,"enabled",lambda shop:shop=="wb")
+    monkeypatch.setattr(semantic_identity,"assess",advisory)
+    job={"query":query,"offers":[],"errors":[],"state":"running","markets":{"wb":{"checked":0}},"policy":{"search_mode":"deep","max_days":3}}
+    asyncio.run(mobile_cloud.run_deep_market(job,"wb"))
+    assert len(job["offers"])==1
+    assert job["offers"][0]["verified_detail"]
+    assert not job["offers"][0]["identity_verified_ai"]
