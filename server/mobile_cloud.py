@@ -154,7 +154,10 @@ _RETAIL_ALIASES={"mini":"мини","pro":"про","max":"макс","yandex":"я�
                  "наушники":"наушник","наушников":"наушник","наушника":"наушник",
                  "беспроводные":"беспроводной","беспроводную":"беспроводной",
                  "смартфона":"смартфон","смартфоны":"смартфон","айфон":"iphone",
-                 "самсунг":"samsung","филипс":"philips","сяоми":"xiaomi"}
+                 "самсунг":"samsung","филипс":"philips","сяоми":"xiaomi",
+                 "алисой":"алиса","алисы":"алиса","алису":"алиса","алисе":"алиса",
+                 "электрочайник":"чайник","электрочайники":"чайник","чайники":"чайник","чайника":"чайник","чайником":"чайник",
+                 "kettle":"чайник","wiﬁ":"wifi"}
 _RETAIL_ACCESSORY=re.compile(r"\b(?:чех[оа]л[а-я]*|насадк[а-я]*|кронштейн[а-я]*|держател[а-яь]*|"
     r"подставк[а-я]*|креплен[а-я]*|кабел[а-яь]*|адаптер[а-я]*|"
     r"климатическ[а-я]* модул[а-яь]*|модуль для|запчаст[а-яь]*|защитное стекло|"
@@ -163,6 +166,7 @@ _RETAIL_ACCESSORY=re.compile(r"\b(?:чех[оа]л[а-я]*|насадк[а-я]*|
 
 def retail_terms(value, *, query=False):
     value=normalize(match_text(value))
+    value=re.sub(r"\bwi\s+fi\b|\bвай\s*фай\b","wifi",value)
     value=re.sub(r"(?<=\d)(?=(?!tb\b|gb\b)[a-zа-я])|(?<=[a-zа-я])(?=\d)", " ", value)
     terms={_RETAIL_ALIASES.get(w,w) for w in value.split()}
     return terms-_RETAIL_FILLER if query else terms
@@ -172,6 +176,16 @@ def retail_identity_evidence(query, title):
     q,t=retail_terms(query,query=True),retail_terms(title)
     if not q or not t:return "unknown"
     qtext,ttext=normalize(query),normalize(title)
+    # A product sold FOR another product is not the requested object.
+    # Require the requested non-feature identity in the sold-object portion.
+    relation=re.search(r"\b(?:для|совместим\w* с|for|compatible with)\b",ttext)
+    if relation:
+        identity=q-{"wifi","bluetooth","алиса","умная","умный","умное","электрическая","электрический","беспроводной","rgb","matter","zigbee"}
+        identity={w for w in identity if not w.isdecimal()}
+        before=retail_terms(ttext[:relation.start()])
+        after=retail_terms(ttext[relation.end():])
+        if identity and identity.issubset(after|before) and not identity.intersection(before):
+            return "conflict"
     qa,ta=_RETAIL_ACCESSORY.search(qtext),_RETAIL_ACCESSORY.search(ttext)
     if ta and not qa and (ta.start()<40 or re.search(r"\b(?:для|совместим\w* с)\b",ttext[ta.start():])):
         return "conflict"
@@ -237,7 +251,11 @@ def strong_retail_listing_identity(query, card):
         return False
     q=retail_terms(query,query=True)
     numeric={w for w in q if any(c.isdigit() for c in w)}
-    if not numeric or not (q-numeric):
+    if not numeric:
+        # Category plus explicitly stated requested features is sufficient
+        # listing evidence for a non-model query. Never call it SKU verification.
+        return len(q)>=2
+    if not (q-numeric):
         return False
     if not physical_specs(query) and not capacities(query):
         bare={float(w) for w in numeric if w.isdecimal() and len(w)<=8}
@@ -294,7 +312,7 @@ async def run_market(job: dict, shop_id: str):
     if shop_id == "ozon" and os.getenv("MARKETRADAR_OZON_MCP_URL", "").strip():
         from .ozon_mcp import run_ozon_mcp
         from .retail_fast import run_ozon_progressive
-        await run_ozon_progressive(job, state, exact_product, run_ozon_mcp)
+        await run_ozon_progressive(job, state, retail_exact_product, run_ozon_mcp)
         original=job["query"]
         alternate=capacity_variant(original)
         if (state.get("state")=="partial" and not state.get("candidates")
@@ -306,7 +324,7 @@ async def run_market(job: dict, shop_id: str):
             variant={**job,"query":alternate}
             try:
                 await asyncio.wait_for(run_ozon_progressive(variant,state,
-                    lambda _q,title:exact_product(original,title),run_ozon_mcp),timeout=35)
+                    lambda _q,title:retail_exact_product(original,title),run_ozon_mcp),timeout=35)
             except asyncio.TimeoutError:
                 state.update(state="partial",message="Повторный поиск не завершился",coverage_complete=False)
             state.setdefault("audit",{})["original_query_audit"]=first_audit
@@ -472,6 +490,10 @@ def shared_verified_frontier(job, shop_id, max_days):
     references=[]
     for o in job.get("_shared_offers",job.get("offers",[])):
         source=o.get("market_id")
+        # Price verification is not product identity verification. Re-check
+        # every cross-shop reference against the requested product before use.
+        if job.get("query") and not retail_exact_product(job["query"],str(o.get("title",""))):
+            continue
         if source==shop_id or source not in ("ozon","wb","ym"):
             continue
         d=o.get("delivery_days")
