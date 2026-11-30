@@ -6,7 +6,7 @@ let busy=false, warmed=false;
 const api={search,details,getLocation,setCity};
 const server=http.createServer(async(req,res)=>{
   const reply=(code,body)=>{res.writeHead(code,{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store"});res.end(JSON.stringify(body));};
-  if(req.method==="GET"&&req.url==="/health")return reply(200,{ok:true,busy,warmed,streaming:true});
+  if(req.method==="GET"&&req.url==="/health")return reply(200,{ok:true,busy,warmed,streaming:true,comparisonKinds:["model","selection"]});
   if(req.method!=="POST"||req.url!=="/search")return reply(404,{error:"not found"});
   if(busy)return reply(429,{error:"busy"});
   busy=true;
@@ -26,7 +26,7 @@ const server=http.createServer(async(req,res)=>{
     }
     const emit=event=>{if(stream&&!res.destroyed&&!res.writableEnded)res.write(JSON.stringify(event)+"\n");};
     const result=await findOffers({query:cfg.query.trim(),alternateQuery:cfg.alternateQuery,
-      city:cfg.city??"Санкт-Петербург",maxDays:3,lateRatio:.2,pages:5},api,emit);
+      city:cfg.city??"Санкт-Петербург",maxDays:3,lateRatio:.2,pages:5,comparisonKind:cfg.comparison_kind==="selection"?"selection":"model"},api,emit);
     warmed=true;
     if(stream){emit({event:"done",result});if(!res.destroyed)res.end();}
     else reply(200,result);
