@@ -139,22 +139,70 @@ def exact_product(query: str, title: str) -> bool:
         return False
     return True
 
-def retail_exact_product(query: str, title: str) -> bool:
-    """Retail titles need positive evidence for the entire requested identity.
+# Search language and evidence of product identity are different things.
+_RETAIL_FILLER={"купить","найти","ищу","нужен","нужна","нужно","нужны","хочу","пожалуйста",
+                "цена","цену","стоимость","сколько","стоит","товар","недорого","дешево",
+                "самый","самая","самое","дешевый","дешевая","дешевое",
+                "с","со","в","на","и","из","для","with","and","for","of","the","buy","find","price"}
+_RETAIL_CONNECTORS={"с","со","в","на","и","из","для","with","and","for","of","the"}
+_RETAIL_EDITION={"про","макс","лайт","lite","ультра","ultra","плюс","plus","evo"}
+# Linguistic aliases only; no predefined manufacturer codes or model prices.
+_RETAIL_ALIASES={"mini":"мини","pro":"про","max":"макс","yandex":"яндекс","yandeks":"яндекс",
+                 "яндекса":"яндекс","станцию":"станция","станции":"станция",
+                 "умную":"умная","умной":"умная","колонку":"колонка","колонки":"колонка",
+                 "щетку":"щетка","щетки":"щетка","электрическую":"электрическая",
+                 "наушники":"наушник","наушников":"наушник","наушника":"наушник",
+                 "беспроводные":"беспроводной","беспроводную":"беспроводной",
+                 "смартфона":"смартфон","смартфоны":"смартфон","айфон":"iphone",
+                 "самсунг":"samsung","филипс":"philips","сяоми":"xiaomi"}
+_RETAIL_ACCESSORY=re.compile(r"\b(?:чех[оа]л[а-я]*|насадк[а-я]*|кронштейн[а-я]*|держател[а-яь]*|"
+    r"подставк[а-я]*|креплен[а-я]*|кабел[а-яь]*|адаптер[а-я]*|"
+    r"климатическ[а-я]* модул[а-яь]*|модуль для|запчаст[а-яь]*|защитное стекло|"
+    r"блок питания|сменный корпус|муляж|макет|реплика|упаковка|пленк[а-я]*|"
+    r"аккумулятор|батарея|пауэрбанк|powerbank|накладк[а-я]*|case|replacement)\b")
 
-    A shared product type and numeric specification are not enough: e.g.
-    unrelated manufacturers can sell goods with the same wattage or capacity.
-    A truncated title can still be inspected by plausible_listing, but cannot
-    become an offer until the missing identity is corroborated.
-    """
-    if not exact_product(query,title):
-        return False
-    def tokens(value):
-        return set(normalize(match_text(value)).replace("mini","мини").replace("pro","про").split())
-    # Ignore grammatical connector words, not brand/model/category tokens.
-    connectors={"с","со","в","на","и","из","для","with","and","for","of","the"}
-    required=tokens(query)-connectors
-    return required.issubset(tokens(title))
+def retail_terms(value, *, query=False):
+    value=normalize(match_text(value))
+    value=re.sub(r"(?<=\d)(?=(?!tb\b|gb\b)[a-zа-я])|(?<=[a-zа-я])(?=\d)", " ", value)
+    terms={_RETAIL_ALIASES.get(w,w) for w in value.split()}
+    return terms-_RETAIL_FILLER if query else terms
+
+def retail_identity_evidence(query, title):
+    """Match, missing evidence, or explicit conflict, independently of discovery."""
+    q,t=retail_terms(query,query=True),retail_terms(title)
+    if not q or not t:return "unknown"
+    qtext,ttext=normalize(query),normalize(title)
+    qa,ta=_RETAIL_ACCESSORY.search(qtext),_RETAIL_ACCESSORY.search(ttext)
+    if ta and not qa and (ta.start()<40 or re.search(r"\b(?:для|совместим\w* с)\b",ttext[ta.start():])):
+        return "conflict"
+    if re.search(r"\b(?:уценка|восстановленный|refurbished|б у)\b",ttext) and not re.search(r"\b(?:уценка|восстановленный|refurbished|б у)\b",qtext):
+        return "conflict"
+    if (t&_RETAIL_EDITION)-(q&_RETAIL_EDITION):
+        return "conflict"
+    requested,actual=physical_specs(query),physical_specs(title)
+    if any(kind in actual and not values.issubset(actual[kind]) for kind,values in requested.items()):
+        return "conflict"
+    capacity,observed=capacities(query),capacities(title)
+    if capacity and observed and not capacity.issubset(observed):
+        return "conflict"
+    if any(not values.issubset(actual.get(kind,set())) for kind,values in requested.items()) or not capacity.issubset(observed):
+        return "unknown"
+    return "match" if q.issubset(t) else "unknown"
+
+def retail_exact_product(query: str, title: str) -> bool:
+    return retail_identity_evidence(query,title)=="match"
+
+def retail_discovery_candidate(query,title):
+    # A missing brand/model in a truncated title is a reason to inspect,
+    # never enough evidence to publish or set a price frontier.
+    if not title.strip():return True
+    if retail_identity_evidence(query,title)=="conflict":return False
+    q,t=retail_terms(query,query=True),retail_terms(title)
+    return bool(q&t)
+
+def retail_query_phrase(query):
+    kept=[w for w in query.split() if normalize(w) not in (_RETAIL_FILLER-_RETAIL_CONNECTORS)]
+    return " ".join(kept) if kept else query
 
 def plausible_listing(query: str, title: str) -> bool:
     """A truncated title is a reason to inspect the product, not lose it."""
@@ -181,33 +229,27 @@ def plausible_listing(query: str, title: str) -> bool:
 
 
 def strong_retail_listing_identity(query, card):
-    """Corroborated listing title, not an independent product-page verification.
-
-    Restrict the exception to exact brand/type/specification matches with
-    an explicit manufacturer model. An uncertain NLI score alone cannot
-    erase this evidence; explicit contradictory evidence still wins.
-    """
+    """Positive evidence independent of the NLI classifier and SKU spelling."""
     title=str(card.get("title",""))
     if not retail_exact_product(query,title):
         return False
-    # Short queries may omit the unit. Accept a corroborated numeric
-    # specification from the actual title rather than inventing a unit or
-    # demanding one in the user's query. Explicit specs still must match.
-    if not physical_specs(query):
-        bare={float(w) for w in normalize(query).split() if w.isdecimal() and len(w)<=8}
-        measured=set().union(*physical_specs(title).values())
-        if not bare or not bare.issubset(measured):
-            return False
     if semantic_identity._explicit_conflict(query,str(card.get("context",""))):
         return False
-    if not re.search(r"(?<![A-Za-z0-9])[A-Za-z]{2,8}-[A-Za-z0-9]{3,14}(?![A-Za-z0-9])",title):
+    q=retail_terms(query,query=True)
+    numeric={w for w in q if any(c.isdigit() for c in w)}
+    if not numeric or not (q-numeric):
         return False
-    q=set(normalize(match_text(query)).split())
-    given=set(normalize(match_text(title)).split())
-    if not q.issubset(given):
-        return False
-    if re.search(r"\b(?:зарядка|зарядное устройство|запчасть|муляж|макет|упаковка)\b",normalize(title)) and not re.search(r"\b(?:зарядка|зарядное устройство|запчасть|муляж|макет|упаковка)\b",normalize(query)):
-        return False
+    if not physical_specs(query) and not capacities(query):
+        bare={float(w) for w in numeric if w.isdecimal() and len(w)<=8}
+        measured=set().union(*physical_specs(title).values())
+        model_anchor=bool(q&_RETAIL_EDITION) or any(not w.isdecimal() for w in numeric)
+        # A bare number must be corroborated by actual measured data,
+        # explicit model wording or a contiguous named model in the title.
+        phrase=normalize(retail_query_phrase(query))
+        literal=bool(phrase and f" {phrase} " in f" {normalize(title)} ")
+        explicit_model=bool(re.search(r"\b(?:модель|model|серия|series)\s+\d+\b",title,re.I))
+        if bare and not bare.issubset(measured) and not (model_anchor or literal or explicit_model):
+            return False
     return True
 
 def _job(job_id):
@@ -464,7 +506,7 @@ async def run_deep_market(job:dict,shop_id:str):
     state=job["markets"][shop_id]
     state["state"]="searching"
     state["phase"]="deep"
-    url = MARKETS[market]["search"].format(q=quote(job["query"]))
+    url = MARKETS[market]["search"].format(q=quote(retail_query_phrase(job["query"]) if shop_id in ("wb","ym") else job["query"]))
     engine = CloudBrowser()
     engine.market = market  # Keep existing test/browser adapters constructor-compatible.
     engine.deep_scan=True
@@ -518,7 +560,7 @@ async def run_deep_market(job:dict,shop_id:str):
         # truncated or whose price is missing. Only likely accessories can be
         # skipped without requesting another product page.
         candidates = [card for card in all_cards
-                      if card.get("url") and plausible_listing(job["query"],
+                      if card.get("url") and (retail_discovery_candidate if shop_id in ("wb","ym") else plausible_listing)(job["query"],
                                                                card.get("title",""))]
         def delivery_days(card):
             if shop_id in ("wb","ym"):
@@ -567,7 +609,7 @@ async def run_deep_market(job:dict,shop_id:str):
         def publish_listing(card):
             link=card["url"]
             verdict=decisions.get(link)
-            structural=(shop_id in ("wb","ym") and verdict=="unclear" and strong_retail_listing_identity(job["query"],card))
+            structural=(shop_id in ("wb","ym") and verdict!="match" and strong_retail_listing_identity(job["query"],card))
             if link in provisional or (verdict!="match" and not structural):
                 return
             price=int(card.get("price") or 0)
@@ -620,7 +662,7 @@ async def run_deep_market(job:dict,shop_id:str):
                 state["identity_ai_rejected"] = sum(v=="reject" for v in decisions.values())
                 state["identity_ai_unclear"] = sum(v=="unclear" for v in decisions.values())
                 candidates = [card for card in candidates
-                              if decisions.get(card["url"]) != "reject"]
+                              if decisions.get(card["url"]) != "reject" or (shop_id in ("wb","ym") and not semantic_identity._explicit_conflict(job["query"],str(card.get("context",""))))]
             except Exception as exc:
                 # Do not silently revert to title matching when AI was required.
                 state["identity_ai_state"] = "unavailable"
@@ -765,7 +807,7 @@ async def run_deep_market(job:dict,shop_id:str):
                         detail_verdicts = await semantic_identity.assess(
                             job["query"], [detail_card])
                         verdict = detail_verdicts[0] if detail_verdicts else "unclear"
-                    structural_listing=(shop_id in ("wb","ym") and verdict=="unclear" and not detail_identity_seen and strong_retail_listing_identity(job["query"],candidate))
+                    structural_listing=(shop_id in ("wb","ym") and verdict!="match" and strong_retail_listing_identity(job["query"],detail_card if detail_identity_seen else candidate))
                     if verdict != "match" and not structural_listing:
                         # Explicitly contradictory detail evidence must retract
                         # the provisional offer; mere missing detail must not.
@@ -882,7 +924,7 @@ async def run_deep_market(job:dict,shop_id:str):
                    and (dd:=days(c.get("delivery_hint"))) is not None and dd>max_days
                    and not semantic_identity._explicit_conflict(job["query"],str(c.get("context","")))
                    and (not semantic or decisions.get(c["url"])=="match" or
-                        (decisions.get(c["url"])=="unclear" and strong_retail_listing_identity(job["query"],c)))]
+                        strong_retail_listing_identity(job["query"],c))]
             if later:
                 observed=listing_offer(shop_id,later[0])
                 observed["note"]="Цена из выдачи; доставка позже заданного срока, карточка товара не проверена"
