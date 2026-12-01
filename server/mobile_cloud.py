@@ -161,6 +161,8 @@ def exact_product(query: str, title: str) -> bool:
     """Conservative deterministic match; only actual product pages may pass."""
     if not query or not title:
         return False
+    if sold_object_relation_conflict(query,title):
+        return False
     if not capacities(query).issubset(capacities(title)):
         return False
     required={**physical_specs(query),**general_specs(query)}
@@ -570,10 +572,21 @@ def sold_object_relation_conflict(query,title):
     before=retail_terms(t[:tr.start()])
     after=retail_terms(t[tr.end():])
     if not primary:return False
-    # Positive proof that the complete requested object occurs only as
-    # the target. An unknown synonym is not a negative decision.
-    return (not lexical_missing(primary,after) and
-            len(lexical_missing(primary,before))==len(primary))
+    missing_before=lexical_missing(primary,before)
+    if not missing_before:return False
+    # A manufacturer or other shared word can appear on both sides of
+    # a relation. It does not establish that the referenced object is sold.
+    if not lexical_missing(primary,after):return True
+    # If the shared manufacturer appears only before the relation, require
+    # a concrete model anchor on the target side, not arbitrary attributes.
+    # This avoids rejecting ordinary purpose statements in product names.
+    if lexical_missing(missing_before,after):return False
+    primary_text=q[:qr.start()] if qr else q
+    pairs=edition_number_pairs(primary_text)
+    if pairs and pairs.issubset(edition_number_pairs(t[tr.end():])) and not pairs.issubset(edition_number_pairs(t[:tr.start()])):
+        return True
+    code=selection_model_code(primary_text)
+    return bool(code and code==selection_model_code(t[tr.end():]) and code!=selection_model_code(t[:tr.start()]))
 
 def retail_identity_evidence(query, title):
     """Match, missing evidence, or explicit conflict, independently of discovery."""
