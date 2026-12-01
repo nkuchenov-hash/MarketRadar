@@ -870,7 +870,7 @@ async def run_market(job: dict, shop_id: str):
         from .ozon_mcp import run_ozon_mcp
         from .retail_fast import run_ozon_progressive
         original=job["query"]
-        transport=retail_transport_query(original)
+        transport=retail_transport_query(job.get("_transport_query") or original)
         def current_identity():
             # The retrieval phrase may omit a noun, but the identity gate
             # must retain it. A corroborated spelling correction arriving
@@ -883,7 +883,7 @@ async def run_market(job: dict, shop_id: str):
         await run_ozon_progressive(variant,state,matches,run_ozon_mcp)
         alternate=capacity_variant(transport)
         # A product-independent rewrite, never a table of named products.
-        if not job.get("_model_comparison") and state.get("state")=="partial" and not any(o.get("market_id")=="ozon" for o in job["offers"]) and job["state"]=="running" and alternate==transport:
+        if not job.get("_transport_query") and not job.get("_model_comparison") and state.get("state")=="partial" and not any(o.get("market_id")=="ozon" for o in job["offers"]) and job["state"]=="running" and alternate==transport:
             variants=await alternate_search_phrases(original)
             if variants:alternate=variants[0]
             elif job.get("_retrieval_variants",{}).get("query"):
@@ -1635,7 +1635,8 @@ async def run_deep_market(job:dict,shop_id:str):
     state=job["markets"][shop_id]
     state["state"]="searching"
     state["phase"]="deep"
-    url = MARKETS[market]["search"].format(q=quote(retail_transport_query(retail_query_phrase(job["query"])) if shop_id in ("wb","ym") else job["query"]))
+    transport_query=job.get("_transport_query") or job["query"]
+    url = MARKETS[market]["search"].format(q=quote(retail_transport_query(retail_query_phrase(transport_query)) if shop_id in ("wb","ym") else transport_query))
     engine=None
     owned=False
     stream_retail=shop_id in ("wb","ym")
@@ -1822,6 +1823,15 @@ async def run_deep_market(job:dict,shop_id:str):
                     return (day-today).days
                 except ValueError:pass
             return None
+        # Taxonomy is optional; use it only to prioritize inspection within
+        # the existing evidence tier, never to accept or exclude any card.
+        taxonomy=job.get("_taxonomy_index")
+        taxonomy_context={}
+        if taxonomy is not None:
+            from .product_taxonomy import inspection_context,inspection_category_score
+            taxonomy_context=inspection_context(taxonomy,job["query"],[
+                c for c in all_cards if strong_retail_listing_identity(job["query"],c)])
+            state["audit"]["taxonomy_context"]=taxonomy_context
         def priority(c):
             days=delivery_days(c)
             evidence=retail_card_match(job["query"],c) if stream_retail else identity_match(job["query"],c.get("title",""))
@@ -1834,7 +1844,8 @@ async def run_deep_market(job:dict,shop_id:str):
                 title_terms=retail_terms(c.get("title",""))
                 rank=0 if evidence else 1 if len(q&title_terms)>=min(2,len(q)) or metadata_retrieval_score(job["query"],c)>=2 else 2
             return (0 if days is not None and days<=job.get("policy",{}).get("max_days",3) else 1 if days is None else 2,
-                    rank,not bool(c.get("price",0)),c.get("price",0) or 10**12,c["url"])
+                    rank,not bool(c.get("price",0)),c.get("price",0) or 10**12,
+                    -inspection_category_score(taxonomy,taxonomy_context,c) if taxonomy is not None else 0,c["url"])
         # First verify cheap timely offers on WB, rather than spending the
         # entire detail-access budget on suspicious late-delivery cards.
         # Keep late offers for the configured discount exception.
@@ -2359,16 +2370,23 @@ async def coordinate_market_searches(job, initial_search, corrected_search=None)
     automatic_started=time.monotonic()
     automatic_budget=float(job.get("timings",{}).get("automatic_budget_seconds",60))
     automatic_lookup_seconds=6.0
-    async def retry_spelling(shop,corrected):
+    async def retry_spelling(shop,corrected,*,transport_only=False):
         before=dict(job["markets"][shop])
         started=time.monotonic()
-        branch={**job,"query":corrected,"offers":[],"errors":[],"timings":{},
+        branch={**job,"query":job["query"] if transport_only else corrected,
+                **({"_transport_query":corrected} if transport_only else {}),
+                "offers":[],"errors":[],"timings":{},
                 "markets":{shop:{**before,"audit":{},"checked":0,"candidates":0}}}
         task=asyncio.create_task(corrected_search(shop,branch))
         def sync():
-            # Only replace offers from the retried market; all other shops
-            # continue their own search and publication independently.
-            job["offers"][:]=[o for o in job["offers"] if o.get("market_id")!=shop]+list(branch["offers"])
+            # A retry starts only after an empty result. Preserve independent
+            # observations, including any subsequently confirmed offers.
+            existing={o.get("url"):o for o in job["offers"] if o.get("market_id")==shop}
+            for o in branch["offers"]:
+                old=existing.get(o.get("url"))
+                if old is None or o.get("verified_detail") or not old.get("verified_detail"):
+                    existing[o.get("url")]=o
+            job["offers"][:]=[o for o in job["offers"] if o.get("market_id")!=shop]+list(existing.values())
             merge_market_offers(job,shop)
             job["markets"][shop].update(branch["markets"][shop])
         try:
@@ -2377,7 +2395,11 @@ async def coordinate_market_searches(job, initial_search, corrected_search=None)
                 sync()
             await task
             sync()
-            job["markets"][shop].setdefault("audit",{})["original_spelling_search"]=before
+            audit=job["markets"][shop].setdefault("audit",{})
+            audit["original_spelling_search"]=before
+            audit["retry_transport_query"]=corrected
+            audit["retry_identity_query"]=branch["query"]
+            audit["retry_transport_only"]=transport_only
             job["errors"].extend(branch["errors"])
         except asyncio.CancelledError:raise
         except Exception as exc:
@@ -2408,7 +2430,10 @@ async def coordinate_market_searches(job, initial_search, corrected_search=None)
         while job["state"]=="running":
             corrected=job.get("_query_spelling",{}).get("query")
             comparison_job={**job,"query":corrected or job["query"]}
-            if corrected_search and corrected and corrected!=job["query"]:
+            variant=job.get("_retrieval_variants",{}).get("query")
+            alternative=corrected or variant
+            transport_only=not bool(corrected)
+            if corrected_search and alternative and alternative!=job["query"]:
                 for shop,task in initial.items():
                     state=job["markets"][shop]
                     # Retry a completed empty result once, never a blocked
@@ -2418,8 +2443,14 @@ async def coordinate_market_searches(job, initial_search, corrected_search=None)
                             or state.get("state") not in ("partial","complete")
                             or any(o.get("market_id")==shop for o in job["offers"])):
                         continue
+                    # Do not repeat a transport alternative already used by
+                    # the original worker. Bound the total number of retries.
+                    audit=state.get("audit",{})
+                    deep=audit.get("deep",{}) if isinstance(audit.get("deep"),dict) else {}
+                    if alternative in (audit.get("alternate_query"),deep.get("alternate_query")):
+                        continue
                     correction_attempted.add(shop)
-                    followups[shop]=asyncio.create_task(retry_spelling(shop,corrected))
+                    followups[shop]=asyncio.create_task(retry_spelling(shop,alternative,transport_only=transport_only))
             if selection_search(job):
                 # Only use a completed shop's ledger: its detail inspection
                 # may still retract or revise an earlier observation.
@@ -2478,6 +2509,12 @@ async def run_job(job: dict):
             sampler=asyncio.create_task(sample_job_resources(resources))
             original=job.get("original_query",job["query"])
             intent_started=time.monotonic()
+            from .product_taxonomy import configured_index
+            try:
+                # The default (no configured snapshot) does not load data.
+                job["_taxonomy_index"]=await asyncio.to_thread(configured_index)
+            except Exception as exc:
+                timings["taxonomy_error"]=type(exc).__name__
             job["query"],job["intent_source"]=await interpret_query(original)
             requested=job.get("policy",{}).get("comparison_mode","auto")
             job["comparison_kind"]=comparison_kind(job["query"]) if requested=="auto" else requested
@@ -2559,6 +2596,7 @@ async def run_job(job: dict):
             update_resource_audit(timings["resources"],await asyncio.to_thread(resource_snapshot))
         timings["finish_seconds"]=elapsed()
         job["finished"] = int(time.time())
+        job.pop("_taxonomy_index",None)
         job.pop("_detail_cache",None)
         job.pop("_detail_access_limited",None)
         job.pop("_listing_ledgers",None)

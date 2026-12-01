@@ -1,5 +1,5 @@
 import unittest
-from server.product_taxonomy import CategoryIndex, category_evidence, features
+from server.product_taxonomy import CategoryIndex, category_evidence, features, inspection_context, inspection_category_score
 
 class TaxonomyTests(unittest.TestCase):
     def setUp(self):
@@ -30,6 +30,18 @@ class TaxonomyTests(unittest.TestCase):
     def test_numeric_only_input_does_not_invent_category(self):
         self.assertEqual(features("12345"),set())
         self.assertEqual(self.index.rank("12345"),[])
+
+    def test_context_requires_distinct_agreeing_records(self):
+        a={"url":"one","category":"Water Filters","identity_metadata_source":"product_record"}
+        b={**a,"url":"two","category":"Фильтры для воды"}
+        c={**a,"url":"three","category":"Kettles"}
+        for rows in ([a],[a,a],[a,b,c],[a,{**b,"identity_metadata_source":""}]):
+            self.assertIsNone(inspection_context(self.index,"unknown model",rows)["corroborated_category"])
+        context=inspection_context(self.index,"unknown model",[a,b])
+        self.assertEqual(context["corroborated_category"],"a")
+        self.assertEqual(inspection_category_score(self.index,context,b),1)
+        self.assertEqual(inspection_category_score(self.index,context,c),0)
+        self.assertEqual(inspection_category_score(self.index,context,{"category":"Water Filters"}),0)
 
 if __name__=="__main__":
     unittest.main()

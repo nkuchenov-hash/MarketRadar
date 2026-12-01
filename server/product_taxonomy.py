@@ -49,11 +49,15 @@ class CategoryIndex:
         self.postings = defaultdict(list)
         self.idf = {}
         self.length = {}
+        self.full_ids = defaultdict(set)
+        self.leaf_ids = defaultdict(set)
         for lang, categories in languages.items():
             for key, path in categories.items():
                 self.labels.setdefault(key, {})[lang] = path
                 leaf = path.rsplit(" > ", 1)[-1]
                 fs = features(leaf)
+                self.full_ids[tuple(words(path))].add(key)
+                self.leaf_ids[tuple(words(leaf))].add(key)
                 doc = (key,lang)
                 self.paths[doc] = path
                 self.length[doc] = max(1,len(fs))
@@ -82,15 +86,10 @@ class CategoryIndex:
 
     def exact_ids(self, text):
         """Map an explicit category field across languages, not a title."""
-        needle = words(text)
+        needle = tuple(words(text))
         if not needle:
             return []
-        # Path-qualified category fields disambiguate duplicated leaf labels.
-        full = {key for (key,_), path in self.paths.items() if words(path)==needle}
-        if full:
-            return sorted(full)
-        return sorted({key for (key,_), path in self.paths.items()
-                       if words(path.rsplit(" > ",1)[-1])==needle})
+        return sorted(self.full_ids.get(needle) or self.leaf_ids.get(needle, ()))
 
 @lru_cache(maxsize=2)
 def load_index(ru_path,en_path):
@@ -117,3 +116,32 @@ def category_evidence(index, query, card):
     return {"query_category_hypotheses": hypotheses, "observed_category_ids":ids,
             "category_overlap":sorted(set(ids)&{r["category_id"] for r in hypotheses}),
             "identity_verified":False}
+
+def inspection_context(index, query, accepted_cards):
+    """Derive category context only from independently accepted product records.
+
+    Two distinct URLs must corroborate an unambiguous exact category. When
+    accepted results disagree, abstain instead of making a majority guess.
+    The returned context is a retrieval hint, never a proof of identity.
+    """
+    votes = {}
+    seen = set()
+    for card in accepted_cards:
+        url = card.get("url")
+        label = card.get("category")
+        if not url or url in seen or card.get("identity_metadata_source") != "product_record" or not isinstance(label,str):
+            continue
+        seen.add(url)
+        ids = index.exact_ids(label)
+        if len(ids) == 1:
+            votes.setdefault(ids[0], set()).add(url)
+    confirmed = next(iter(votes)) if len(votes)==1 and len(next(iter(votes.values())))>=2 else None
+    return {"corroborated_category":confirmed,
+            "hypotheses":index.rank(query)}
+
+def inspection_category_score(index, context, card):
+    """Only explicit corroboration boosts a candidate. Unknown is neutral."""
+    label = card.get("category")
+    if not context.get("corroborated_category") or card.get("identity_metadata_source") != "product_record" or not isinstance(label,str):
+        return 0
+    return int(context["corroborated_category"] in index.exact_ids(label))

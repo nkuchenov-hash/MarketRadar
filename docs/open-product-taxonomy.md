@@ -22,3 +22,5 @@ delivery coverage and cross-market compatibility before release.
 This change is an independent qualification prototype, not an enabled
 production classifier. The real taxonomy probe reports candidate categories
 and latency; it does not claim semantic accuracy without human review.
+
+A configured local snapshot now provides optional inspection context from two or more distinct, agreeing, independently matched cards. Exact category mapping uses an inverted index. Category signals cannot change identity decisions, candidate eligibility or price ordering. Cross-script spelling variants are separately used for one bounded retry on an empty accessible market; the original query remains the identity gate.
