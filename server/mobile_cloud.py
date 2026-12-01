@@ -420,6 +420,61 @@ def explicit_pack_counts(text):
     return {int(n) for n in re.findall(r"(?<!\d)(\d{1,5})\s*(?:шт(?:ук[аи]?)?|pcs|pieces|ед(?:иниц[аы]?)?)\b",normalize(text))}
 
 
+def pack_comparison(offer):
+    """Seller-stated unit counts only; do not assume one or guess nested packs."""
+    typed=offer.get("pack_count")
+    typed=typed if type(typed) is int and 0<typed<=100000 else None
+    title=str(offer.get("title") or offer.get("name") or "")
+    counts=explicit_pack_counts(title)
+    nested=bool(re.search(r"\d\s*(?:[xх×*]|(?:упаков\w*|комплект\w*|набор\w*|packs?)\s+(?:по|of))\s*\d",title,re.I))
+    if nested or len(counts)>1 or (typed and counts and typed not in counts):
+        return {"pack_count":None,"unit_price":None,"quantity_source":"ambiguous"}
+    n=typed or next(iter(counts),None)
+    if type(n) is not int or n<=0:return {"pack_count":None,"unit_price":None,"quantity_source":"unknown"}
+    p=offer.get("price")
+    unit=round(p/n,2) if type(p) in (int,float) and 0<p<=50_000_000 else None
+    return {"pack_count":n,"unit_price":unit,"quantity_source":"structured" if typed else "seller_title"}
+
+
+def declared_compatible(query,card,anchor):
+    """A seller-declared compatible substitute is not an original match."""
+    if any(x.get("identity_metadata_source")!="product_record" for x in (card,anchor)):return False
+    brand=normalize(str(anchor.get("brand") or ""))
+    model=normalize(str(anchor.get("manufacturer_model") or ""))
+    other=normalize(str(card.get("brand") or ""))
+    category=normalize(str(anchor.get("category") or ""))
+    if not brand or not model or not other or brand==other or not category:return False
+    if normalize(str(card.get("category") or ""))!=category:return False
+    target=normalize(brand+" "+model)
+    if not retail_terms(target,query=True).issubset(retail_terms(query,query=True)):return False
+    targets=card.get("compatible_models")
+    if not isinstance(targets,list) or not any(isinstance(v,str) and normalize(v)==target for v in targets):return False
+    if not card.get("title") or not anchor.get("title"):return False
+    for extractor in (physical_specs,general_specs):
+        actual=extractor(str(card["title"]));required=extractor(query)
+        if any(not values.issubset(actual.get(k,set())) for k,values in required.items()):return False
+    if not capacities(query).issubset(capacities(card["title"])):return False
+    required=explicit_pack_counts(query)
+    if required and pack_comparison(card)["pack_count"] not in required:return False
+    return True
+
+
+def purchase_comparison(job,offers,unresolved):
+    """Presentation only. Alternatives cannot change the confirmed frontier."""
+    q=job.get("_query_spelling",{}).get("query") or job.get("query","")
+    max_days=job.get("policy",{}).get("max_days",3)
+    def enrich(o,role):
+        return {**o,**pack_comparison(o),"comparison_role":role}
+    matched=[enrich(o,"matched") for o in offers]
+    compatible=[enrich(o,"seller_declared_compatible") for o in unresolved
+                if any(declared_compatible(q,o,a) for a in matched)]
+    def priority(o):
+        day=o.get("delivery_days")
+        return (type(day) is not int or not 0<=day<=max_days,
+                o["unit_price"] is None,o["unit_price"] if o["unit_price"] is not None else o["price"],o["price"])
+    return {"matched":sorted(matched,key=priority),"compatible":sorted(compatible,key=priority)}
+
+
 def sold_object_relation_conflict(query,title):
     """Distinguish the primary sold object from a compatibility target.
 
@@ -2462,6 +2517,7 @@ def job_status(job_id: str) -> dict | None:
         "comparison_kind":job.get("comparison_kind",comparison_kind(job.get("query",""))),
         "markets":job["markets"], "offers":offers,
         "unresolved_candidates":unresolved[:50], "unresolved_count":len(unresolved),
+        "purchase_comparison":purchase_comparison(job,job["offers"],unresolved),
         "retrieval_variant":job.get("_retrieval_variants",{}).get("query"),
         "errors":job["errors"][:8], "finished":job["finished"], "timings":job.get("timings",{})
     }

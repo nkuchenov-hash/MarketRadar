@@ -139,3 +139,41 @@ def test_category_metadata_prioritizes_but_never_confirms_missing_object():
     q="Проектор Northwind ZX-602"
     assert m.metadata_retrieval_score(q,card)>0
     assert not m.retail_card_match(q,card)
+
+
+def test_pack_unit_price_without_product_specific_rules():
+    for title,price,n,unit in [
+        ("Сменный элемент АБ, 2 шт.",1200,2,600),
+        ("Фильтр BX, 4 шт.",1800,4,450),
+        ("Салфетки 100 шт.",300,100,3),
+    ]:
+        result=m.pack_comparison({"title":title,"price":price})
+        assert result["pack_count"]==n and result["unit_price"]==unit
+    for card in [
+        {"title":"Сменный элемент", "price":500},
+        {"title":"Сменный элемент 2 шт и 4 шт","price":500},
+        {"title":"Сменный элемент 2 × 4 шт","price":500},
+        {"title":"Сменный элемент 4 шт","price":500,"pack_count":2},
+    ]:
+        assert m.pack_comparison(card)["unit_price"] is None
+    assert m.pack_comparison({"title":"Сменный элемент","price":500,"pack_count":5})["unit_price"]==100
+
+def test_explicit_compatible_substitute_never_enters_matched_ledger():
+    anchor={"title":"Фильтр Northwind ZX-602 2 шт","brand":"Northwind",
+            "manufacturer_model":"ZX-602","category":"Фильтры",
+            "identity_metadata_source":"product_record","price":1200,"delivery_days":2}
+    substitute={"title":"Фильтр Other 4 шт","brand":"Other","manufacturer_model":"O-3",
+                "category":"Фильтры","compatible_models":["Northwind ZX-602"],
+                "identity_metadata_source":"product_record","price":1000,"delivery_days":1}
+    q="Фильтр Northwind ZX-602"
+    assert m.declared_compatible(q,substitute,anchor)
+    assert not m.declared_compatible(q,{**substitute,"category":"Устройства"},anchor)
+    assert not m.declared_compatible(q,{**substitute,"compatible_models":["Northwind ZX-603"]},anchor)
+    assert not m.declared_compatible(q,{**substitute,"identity_metadata_source":""},anchor)
+    assert not m.declared_compatible(q+" 2 шт",substitute,anchor)
+    job={"query":q,"offers":[anchor],"policy":{"max_days":3}}
+    comparison=m.purchase_comparison(job,job["offers"],[substitute])
+    assert comparison["matched"][0]["unit_price"]==600
+    assert comparison["compatible"][0]["unit_price"]==250
+    assert comparison["compatible"][0]["comparison_role"]=="seller_declared_compatible"
+    assert job["offers"]==[anchor]
