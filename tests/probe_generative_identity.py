@@ -67,6 +67,7 @@ def request(query, rows):
 def main():
     failures=[]
     report=[]
+    started_all=time.monotonic()
     # Reverse and rotate actual test inputs to check that no fixed index
     # determines the verdict. Expected labels are never sent to the model.
     cases=[]
@@ -99,6 +100,19 @@ def main():
         report.append(record)
         print(json.dumps(record,ensure_ascii=False),flush=True)
     with open("semantic-llm-report.json","w",encoding="utf-8") as f:json.dump(report,f,ensure_ascii=False,indent=2)
+    fp=fn=tp=tn=0
+    for row in report:
+        expected=row.get("expected",{})
+        actual={d.get("id"):d.get("match") for d in row.get("result",{}).get("decisions",[])}
+        for i,value in expected.items():
+            prediction=actual.get(i)
+            if prediction is True and value:tp+=1
+            elif prediction is True and not value:fp+=1
+            elif prediction is False and not value:tn+=1
+            else:fn+=1
+    print(json.dumps({"model":"Qwen3.5-4B-Q4_K_M","cpu_threads":2,"tp":tp,"fp":fp,"fn":fn,"tn":tn,
+                      "seconds":round(time.monotonic()-started_all,3),
+                      "case_seconds_max":max((r.get("seconds",0) for r in report),default=0)}),flush=True)
     if failures:raise SystemExit("Local generative model did not qualify: "+str(failures))
     print("All semantic qualification cases passed. Live retrieval still requires separate testing.")
 
