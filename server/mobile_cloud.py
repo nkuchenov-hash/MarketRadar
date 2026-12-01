@@ -79,7 +79,7 @@ def match_text(text):
         return format(n,'g')+' '+family
     text=_SPEC_RE.sub(canonical,text)
     text=_CAPACITY_RE.sub(lambda m:format(float(m.group(1).replace(",",".")),"g")+("tb" if m.group(2).lower() in ("tb","тб") else "gb"),text)
-    return re.sub(r'\bламп(?:очка|очки|очку|а|ы|у)\b','лампа',text,flags=re.I)
+    return text
 
 class QueryIntent(BaseModel):
     model_config=ConfigDict(extra='forbid')
@@ -173,7 +173,7 @@ def exact_product(query: str, title: str) -> bool:
     requested = set(words)
     given = set(t.split())
     # All numeric model codes and requested editions are mandatory. An
-    # iPhone 14 is never a match for iPhone 15 even if other words coincide.
+    # A different numeric model is not a match even when other words coincide.
     if any(word.isdigit() and word not in given for word in words):
         return False
     for edition in ("про", "лайт", "макс", "ультра", "плюс"):
@@ -185,7 +185,7 @@ def exact_product(query: str, title: str) -> bool:
     if (given & extra_variants) - requested:
         return False
     # A product title can contain every model token yet describe a separate
-    # accessory (e.g. a 3,000 ₽ climate module "для Станции Мини 3 Про").
+    # accessory bearing the requested model name.
     # Reject such accessories in both listing and detail evidence gates.
     accessory_terms = (
         "климатический модуль", "модуль для", "чехол", "держатель",
@@ -205,18 +205,7 @@ _RETAIL_FILLER={"купить","найти","ищу","нужен","нужна","
 _RETAIL_CONNECTORS={"с","со","в","на","и","из","для","with","and","for","of","the"}
 _RETAIL_EDITION={"про","макс","лайт","lite","ультра","ultra","плюс","plus","evo"}
 # Linguistic aliases only; no predefined manufacturer codes or model prices.
-_RETAIL_ALIASES={"mini":"мини","pro":"про","max":"макс","yandex":"яндекс","yandeks":"яндекс",
-                 "яндекса":"яндекс","станцию":"станция","станции":"станция",
-                 "умную":"умная","умной":"умная","колонку":"колонка","колонки":"колонка",
-                 "щетку":"щетка","щетки":"щетка","электрическую":"электрическая",
-                 "наушники":"наушник","наушников":"наушник","наушника":"наушник",
-                 "беспроводные":"беспроводной","беспроводную":"беспроводной",
-                 "смартфона":"смартфон","смартфоны":"смартфон","айфон":"iphone",
-                 "самсунг":"samsung","филипс":"philips","сяоми":"xiaomi",
-                 "алисой":"алиса","алисы":"алиса","алису":"алиса","алисе":"алиса",
-                 "электрочайник":"чайник","электрочайники":"чайник","чайники":"чайник","чайника":"чайник","чайником":"чайник",
-                 "kettle":"чайник","wiﬁ":"wifi","лампа":"лампочка","лампы":"лампочка",
-                 "лампочки":"лампочка","лампочку":"лампочка"}
+_RETAIL_ALIASES={"mini":"мини","pro":"про","max":"макс","ultra":"ультра","plus":"плюс","lite":"лайт"}
 _RETAIL_ACCESSORY=re.compile(r"\b(?:чех[оа]л[а-я]*|насадк[а-я]*|кронштейн[а-я]*|держател[а-яь]*|"
     r"подставк[а-я]*|креплен[а-я]*|кабел[а-яь]*|адаптер[а-я]*|"
     r"климатическ[а-я]* модул[а-яь]*|модуль для|запчаст[а-яь]*|защитное стекло|"
@@ -378,18 +367,9 @@ def retail_exact_product(query: str, title: str) -> bool:
     return retail_identity_evidence(query,title)=="match"
 
 def retail_category_conflict(query,title):
-    # Reject only positively identified different sold-object categories.
-    # A missing category in a short title is not grounds for exclusion.
-    categories={
-        "kettle":r"\b(?:электро)?чайник[а-я]*\b|\bkettle\b",
-        "bulb":r"\bлампочк[а-я]*\b|\bламп[аыоуе]\b|\bbulb\b",
-        "vacuum":r"\bпылесос[а-я]*\b",
-        "headphone":r"\bнаушник[а-я]*\b",
-    }
-    def classify(s):
-        return {key for key,pattern in categories.items() if re.search(pattern,normalize(s),re.I)}
-    required,observed=classify(query),classify(title)
-    return bool(len(required)==1 and observed and not required.intersection(observed))
+    # No finite hand-written category catalogue can establish a conflict.
+    # Only explicit relational/identity evidence may reject a product.
+    return sold_object_relation_conflict(query,title)
 
 
 def retail_discovery_candidate(query,title):
@@ -833,10 +813,8 @@ def selection_model_brand(seed, code, offers):
         brand=str(o.get("brand") or "").strip()
         if brand and not re.search(r"бренд|verified|unknown",brand,re.I):return brand
         title=str(o.get("title",""))
-        # Only infer a manufacturer from a known unambiguous title token.
-        for name in ("Polaris","Redmond","Яндекс","Yandex","Samsung","Philips","Xiaomi","Bosch","Tefal","Kitfort"):
-            if re.search(r"(?<!\w)"+re.escape(name)+r"(?!\w)",title,re.I):
-                return "Яндекс" if name=="Yandex" else name
+        # No catalogue of guessed brands. Only explicit observed metadata
+        # can identify a manufacturer. An absent brand remains unknown.
     return ""
 
 
@@ -845,10 +823,9 @@ def exact_discovered_listing(original, code, title):
     t=normalize(title)
     if _RETAIL_ACCESSORY.search(t) or re.search(r"\b(?:аппликаци[яию]|наклейк[аиу]|арматур[а-я]*|запчаст[а-яь]*)\b",t):return False
     if retail_identity_evidence(original,title)=="conflict":return False
-    # Require the sold product category, not just a matching code on a part.
-    categories={"чайник","лампочка","колонка","пылесос","смартфон","наушник"}
-    required=retail_terms(original,query=True)&categories
-    return not required or bool(required&retail_terms(title))
+    # A model code is useful only with positive identity evidence. Unknown
+    # category/feature equivalence must not become a confirmed match.
+    return retail_identity_evidence(original,title)=="match"
 
 
 async def acquire_retail_browser(job,market):

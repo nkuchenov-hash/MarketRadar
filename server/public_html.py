@@ -130,15 +130,6 @@ def _is_product_title(text: str) -> bool:
     return bool(re.search(r"[A-Za-zА-Яа-яЁё]",text))
 
 
-_TRANSLITERATION = {
-    "yandeks":"Яндекс", "stantsiya":"Станция", "mini":"Мини",
-    "pro":"Про", "umnaya":"Умная", "kolonka":"колонка",
-    "yndx":"YNDX", "s":"с", "alisoy":"Алисой", "zigbee":"Zigbee",
-    "chernyy":"чёрный", "seryy":"серый", "siniy":"синий",
-    "zelenyy":"зелёный", "black":"black", "grey":"grey"
-}
-
-
 def _title_from_slug(url: str) -> str:
     path = [part for part in urlparse(url).path.split("/") if part]
     if not path:
@@ -151,8 +142,7 @@ def _title_from_slug(url: str) -> str:
         slug = unquote(path[1])
     else:
         return ""
-    return " ".join(_TRANSLITERATION.get(word,word)
-                    for word in re.split(r"-+", slug) if word)[:240]
+    return " ".join(word for word in re.split(r"-+", slug) if word)[:240]
 
 
 def _snippet(anchor: _Node) -> _Node | None:
