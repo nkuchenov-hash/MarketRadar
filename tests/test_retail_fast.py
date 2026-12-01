@@ -1470,3 +1470,44 @@ def test_semantic_phrase_requires_bidirectional_positive_evidence(monkeypatch,tm
     monkeypatch.setattr(m.semantic_identity,"_scores",score)
     assert asyncio.run(m.approve_observed_phrase(q,[synonym,other]))==synonym
     assert asyncio.run(m.approve_observed_phrase(q,[other]))==""
+
+def test_semantic_recovery_starts_before_other_store_finishes(monkeypatch):
+    from server import mobile_cloud as m
+    async def check():
+        q="Лезвия Gillette ProGlide"
+        phrase="кассеты Gillette ProGlide"
+        release=asyncio.Event()
+        found=asyncio.Event()
+        job={"query":q,"state":"running","shops":["ozon","ym"],"comparison_kind":"selection",
+             "offers":[],"markets":{"ozon":{},"ym":{}},"errors":[],"policy":{"max_days":3}}
+        async def approve(query,phrases):
+            assert query==q and phrase in phrases
+            return phrase
+        monkeypatch.setattr(m,"approve_observed_phrase",approve)
+        monkeypatch.setattr(m.semantic_identity,"_scores",lambda query,cards:[(.9,.05,.05,.9,.05,.05) for c in cards])
+        async def initial(shop):
+            job["markets"][shop].update(state="partial")
+            if shop=="ym":
+                job["_query_spelling"]["semantic_proposals"]={q:[phrase]}
+                await release.wait()
+                job["offers"].append({"market_id":"ym","price":1500,"url":"https://market.yandex.ru/card/example/12345678","title":"Лезвия Gillette ProGlide","delivery_days":1})
+        async def retry(shop,branch):
+            assert branch["query"]==phrase and shop=="ozon"
+            branch["offers"].append({"market_id":"ozon","price":1400,"url":"https://www.ozon.ru/product/123456789/","title":"Кассеты Gillette ProGlide","delivery_days":1})
+            branch["markets"][shop].update(state="partial",audit={})
+            found.set()
+        task=asyncio.create_task(m.coordinate_market_searches(job,initial,corrected_search=retry))
+        try:
+            await asyncio.wait_for(found.wait(),3)
+            assert not task.done()
+            for _ in range(30):
+                if job["offers"]:break
+                await asyncio.sleep(.02)
+            assert job["offers"][0]["identity_evidence"]=="local_semantic_recovery"
+            release.set()
+            await asyncio.wait_for(task,2)
+            assert {o["market_id"] for o in job["offers"]}=={"ozon","ym"}
+        finally:
+            release.set()
+            await asyncio.gather(task,return_exceptions=True)
+    asyncio.run(check())

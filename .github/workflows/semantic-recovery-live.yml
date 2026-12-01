@@ -1,0 +1,54 @@
+name: Real offline semantic recovery probe
+on:
+  push:
+    branches: [retrieval-next]
+    paths:
+      - server/mobile_cloud.py
+      - .github/workflows/semantic-recovery-live.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  semantic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CLOUD_SEMANTIC_MODEL_DIR: /tmp/identity-model
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt onnxruntime==1.31.1 tokenizers==0.22.1 'numpy<3'
+      - name: Fetch pinned local model
+        run: |
+          mkdir -p "$CLOUD_SEMANTIC_MODEL_DIR"
+          curl -fsSL --retry 2 'https://huggingface.co/onnx-community/multilingual-MiniLMv2-L6-mnli-xnli-ONNX/resolve/ca5daf3/onnx/model_quantized.onnx' -o "$CLOUD_SEMANTIC_MODEL_DIR/model.onnx"
+          curl -fsSL --retry 2 'https://huggingface.co/onnx-community/multilingual-MiniLMv2-L6-mnli-xnli-ONNX/resolve/ca5daf3/tokenizer.json' -o "$CLOUD_SEMANTIC_MODEL_DIR/tokenizer.json"
+      - name: Test actual inference on diverse object identities and non-equivalent names
+        run: |
+          python - <<'PY'
+          import asyncio,json
+          from server.mobile_cloud import approve_observed_phrase
+          from server.semantic_identity import _scores
+          async def main():
+              cases=[
+                ("Лезвия Gillette ProGlide","кассеты Gillette ProGlide",True),
+                ("Лезвия Gillette ProGlide","станок Gillette ProGlide",False),
+                ("Пины для кроксов","значки для кроксов",True),
+                ("Пины для кроксов","кроксы",False),
+                ("Антистресс хинкаль","игрушка антистресс хинкаль",True),
+                ("Антистресс хинкаль","замороженный хинкаль",False),
+                ("Кабель для принтера","принтер",False),
+                ("Чехол для планшета","планшет",False),
+              ]
+              failures=[]
+              for q,p,expected in cases:
+                  direct=_scores(q,[{"title":p,"context":p}])[0]
+                  reverse=_scores(p,[{"title":q,"context":q}])[0]
+                  actual=bool(await approve_observed_phrase(q,[p]))
+                  print(json.dumps({"query":q,"alternate":p,"expected":expected,"actual":actual,"forward":direct,"reverse":reverse},ensure_ascii=False),flush=True)
+                  if actual!=expected:failures.append((q,p,actual,expected))
+              if failures:raise SystemExit("Local model not validated for universal synonym recovery: "+str(failures))
+          asyncio.run(main())
+          PY

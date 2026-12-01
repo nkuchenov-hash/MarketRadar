@@ -330,7 +330,6 @@ def collect_semantic_proposals(job,shop,cards,query):
     old=prior.get(shop,0)
     if old and len(cards)-old<24:return
     prior[shop]=len(cards)
-    if any(retail_card_match(query,c) for c in cards):return
     phrases=observed_equivalent_phrases(query,cards)
     if phrases:
         existing=shared.setdefault("semantic_proposals",{})
@@ -1968,6 +1967,63 @@ async def coordinate_market_searches(job, initial_search, corrected_search=None)
     followups={}
     attempted=set()
     correction_attempted=False
+    semantic_task=None
+    semantic_seen=set()
+    semantic_phrase=""
+    semantic_attempted=set()
+    semantic_base=""
+    async def resolve_semantics(base,phrases):
+        started=time.monotonic()
+        phrase=await approve_observed_phrase(base,phrases)
+        job.setdefault("timings",{}).setdefault("semantic_recovery",{}).update(
+            proposals=phrases,approved_phrase=phrase or None,seconds=round(time.monotonic()-started,3))
+        return phrase
+    async def recover(shop,base,phrase):
+        from .retail_fast import candidates as extract_candidates, offer, days
+        before=dict(job["markets"][shop])
+        branch={**job,"query":phrase,"comparison_kind":"selection","offers":[],"errors":[],"timings":{},
+                "_model_comparison":True,"markets":{shop:{**before,"audit":{},"checked":0,"candidates":0}}}
+        reviewed=set()
+        accepted=set()
+        async def validate(rows):
+            batch=[]
+            for o,context in rows:
+                url=o.get("url")
+                if not url or url in reviewed:continue
+                if retail_identity_evidence(base,o.get("title",""))=="conflict" or not retail_exact_product(phrase,o.get("title","")):continue
+                reviewed.add(url)
+                batch.append((o,context))
+            for begin in range(0,len(batch),8):
+                if job["state"]!="running":return
+                group=batch[begin:begin+8]
+                scores=await asyncio.to_thread(semantic_identity._scores,base,[{"title":o.get("title",""),"context":c} for o,c in group])
+                for (o,_),score in zip(group,scores):
+                    if semantic_score_positive(score):
+                        x={**o,"identity_evidence":"local_semantic_recovery","identity_verified_ai":True}
+                        job["offers"].append(x)
+                        accepted.add(o["url"])
+                merge_market_offers(job,shop)
+        try:
+            # Reuse actual discovery evidence first: no second browser crawl
+            # just to examine an alternative spelling or sold-object name.
+            raw=job.get("_listing_ledgers",{}).get(shop,[])
+            market=SHOP_IDS[shop]
+            rows=extract_candidates(raw,phrase,market,retail_exact_product)
+            await validate([(offer(shop,c),str(c.get("context",""))) for c in rows
+                            if days(c.get("delivery_hint")) is not None])
+            if not accepted:
+                await corrected_search(shop,branch)
+                await validate([(o,str(o.get("title",""))) for o in branch["offers"]])
+                job["markets"][shop].update(branch["markets"][shop])
+                job["errors"].extend(branch["errors"])
+            state=job["markets"][shop]
+            state.update(state="partial",phase="done",coverage_complete=False,
+                         message="Найдены предложения по альтернативному названию" if accepted else "Альтернативное название не подтверждено карточками")
+            state.setdefault("audit",{})["semantic_recovery"]={"original_search":before,"alternate":phrase,
+                        "candidates":len(reviewed),"accepted":len(accepted),"reused_listing":bool(raw)}
+        except asyncio.CancelledError:raise
+        except Exception as exc:
+            job["markets"][shop].update(state="partial",phase="done",coverage_complete=False,failure_type=type(exc).__name__)
     async def retry_ozon(corrected):
         shop="ozon"
         before=dict(job["markets"][shop])
@@ -2010,11 +2066,31 @@ async def coordinate_market_searches(job, initial_search, corrected_search=None)
         while job["state"]=="running":
             corrected=job.get("_query_spelling",{}).get("query")
             comparison_job={**job,"query":corrected or job["query"]}
+            evidence=job.get("_query_spelling",{})
+            base=corrected or job["query"]
+            proposals=evidence.get("semantic_proposals",{}).get(base,[])
+            if semantic_task and semantic_task.done():
+                result=semantic_task.result()
+                if semantic_base==base:semantic_phrase=result
+                semantic_task=None
+            if (corrected_search and not semantic_task and not semantic_phrase and proposals
+                    and any(not any(o.get("market_id")==s for o in job["offers"]) for s in job["shops"])):
+                key=(base,tuple(proposals))
+                if key not in semantic_seen:
+                    semantic_seen.add(key)
+                    semantic_base=base
+                    semantic_task=asyncio.create_task(resolve_semantics(base,list(proposals)))
             if (corrected_search and corrected and not correction_attempted and "ozon" in initial
                     and initial["ozon"].done() and not ("ozon" in followups and not followups["ozon"].done())
                     and not any(o.get("market_id")=="ozon" for o in job["offers"])):
                 correction_attempted=True
                 followups["ozon"]=asyncio.create_task(retry_ozon(corrected))
+            if corrected_search and semantic_phrase and semantic_base==base:
+                for shop in job["shops"]:
+                    if shop in semantic_attempted or not initial[shop].done() or (shop in followups and not followups[shop].done()):continue
+                    if any(o.get("market_id")==shop for o in job["offers"]):continue
+                    semantic_attempted.add(shop)
+                    followups[shop]=asyncio.create_task(recover(shop,base,semantic_phrase))
             if selection_search(job):
                 # Only use a completed shop's ledger: its detail inspection
                 # may still retract or revise an earlier observation.
@@ -2031,51 +2107,14 @@ async def coordinate_market_searches(job, initial_search, corrected_search=None)
                     followups[shop]=asyncio.create_task(compare(targets))
                 job.setdefault("timings",{})["model_lookups_scheduled"]=len(attempted)
             pending=[task for task in [*initial.values(),*followups.values()] if not task.done()]
+            if semantic_task and not semantic_task.done():pending.append(semantic_task)
             if not pending:break
             await asyncio.wait(pending,timeout=.5,return_when=asyncio.FIRST_COMPLETED)
         await asyncio.gather(*initial.values(),*followups.values())
-        if corrected_search and job["state"]=="running":
-            empty=[shop for shop in job["shops"] if not any(o.get("market_id")==shop for o in job["offers"])]
-            evidence=job.get("_query_spelling",{})
-            base=evidence.get("query",job["query"])
-            phrases=evidence.get("semantic_proposals",{}).get(base,[])
-            if empty and phrases:
-                started=time.monotonic()
-                phrase=await approve_observed_phrase(base,phrases)
-                audit=job.setdefault("timings",{}).setdefault("semantic_recovery",{})
-                audit.update(proposals=phrases,approved_phrase=phrase or None,seconds=round(time.monotonic()-started,3))
-                if phrase:
-                    async def recover(shop):
-                        before=dict(job["markets"][shop])
-                        branch={**job,"query":phrase,"comparison_kind":"selection","offers":[],"errors":[],"timings":{},
-                                "_model_comparison":True,"markets":{shop:{**before,"audit":{},"checked":0,"candidates":0}}}
-                        try:
-                            await corrected_search(shop,branch)
-                            # Recheck the sold object against the original
-                            # query, independently of the alternate retrieval.
-                            candidates=[o for o in branch["offers"] if retail_identity_evidence(base,o.get("title",""))!="conflict"
-                                        and retail_exact_product(phrase,o.get("title",""))]
-                            unique={}
-                            for o in candidates:unique.setdefault(o.get("url"),o)
-                            rows=list(unique.values())
-                            for begin in range(0,len(rows),8):
-                                batch=rows[begin:begin+8]
-                                scores=await asyncio.to_thread(semantic_identity._scores,base,[{"title":o.get("title",""),"context":o.get("title","")} for o in batch])
-                                for o,score in zip(batch,scores):
-                                    if semantic_score_positive(score):
-                                        x={**o,"identity_evidence":"local_semantic_recovery","identity_verified_ai":True}
-                                        job["offers"].append(x)
-                            merge_market_offers(job,shop)
-                            job["markets"][shop].update(branch["markets"][shop])
-                            job["markets"][shop].setdefault("audit",{})["semantic_recovery"]={"original_search":before,"alternate":phrase,
-                                      "candidates":len(rows),"accepted":sum(o.get("market_id")==shop for o in job["offers"])}
-                            job["errors"].extend(branch["errors"])
-                        except asyncio.CancelledError:raise
-                        except Exception as exc:
-                            job["markets"][shop].update(state="partial",coverage_complete=False,failure_type=type(exc).__name__)
-                    await asyncio.gather(*(recover(shop) for shop in empty))
+
     finally:
         tasks=[*initial.values(),*followups.values()]
+        if semantic_task:tasks.append(semantic_task)
         for task in tasks:
             if not task.done():task.cancel()
         await asyncio.gather(*tasks,return_exceptions=True)
