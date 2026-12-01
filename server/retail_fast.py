@@ -142,6 +142,13 @@ def publishable(rows, max_days=3, allow_late=False, discount_percent=20):
     late=[x for x in rows if allow_late and (d:=days(x.get("delivery_hint"))) is not None and d>max_days and amount(x["price"])>=floor and (not reference or amount(x["price"])*100<=reference*(100-discount_percent))]
     return timely+late
 
+def trusted_detail_price(shop,detail):
+    """Only a storefront-specific main purchase observation is verified."""
+    expected={"wb":"wb_visible_buybox","ym":"ym_visible_buybox"}
+    return (detail.get("state")=="ok" and bool(amount(detail.get("primary_price")))
+            and shop in expected and detail.get("detail_price_source")==expected[shop])
+
+
 def offer(shop,x,verified=False,detail=None):
     d=detail or {}
     p=amount(d.get("primary_price")) if verified else amount(x["price"])
@@ -306,7 +313,7 @@ async def run_fast(job,state,shop,exact_product):
                 p=amount(d.get("primary_price"))
                 dd=days(d.get("detail_delivery"))
                 if not p or dd is None or not exact_product(job["query"],title):continue
-                if shop=="wb" and d.get("detail_price_source")!="wb_visible_buybox":continue
+                if not trusted_detail_price(shop,d):continue
                 o=offer(shop,x,True,d)
                 provisional.pop(x["url"],None)
                 if dd<=max_days:confirmed[x["url"]]=o

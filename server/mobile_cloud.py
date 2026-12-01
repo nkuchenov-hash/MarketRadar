@@ -1011,6 +1011,7 @@ async def wb_discovered_listing_search(branch, code, original):
 
 
 async def retail_discovered_listing_search(branch, shop, code, original):
+    from .retail_fast import trusted_detail_price
     from .retail_fast import candidates, offer, days, listing_audit, amount
     state=branch["markets"][shop]
     market=SHOP_IDS[shop]
@@ -1104,7 +1105,7 @@ async def retail_discovered_listing_search(branch, shop, code, original):
                 rejected.add(u)
                 branch["offers"][:]=[o for o in branch["offers"] if o.get("url")!=u]
                 continue
-            if matches(branch["query"],title) and amount(page.get("primary_price")) and days(page.get("detail_delivery")) is not None:
+            if matches(branch["query"],title) and trusted_detail_price(shop,page) and days(page.get("detail_delivery")) is not None:
                 confirmed[u]=offer(shop,c,True,page)
                 observe([],False)
         observe([],False)
@@ -2037,8 +2038,10 @@ async def run_deep_market(job:dict,shop_id:str):
                         old=provisional.pop(candidate["url"],None)
                         if old in job["offers"]:job["offers"].remove(old)
                     continue
+                from .retail_fast import trusted_detail_price
+                scoped_price = detail_accessible and trusted_detail_price(shop_id,page)
                 structured = (int(page.get("primary_price") or 0)
-                              if detail_accessible else 0)
+                              if scoped_price else 0)
                 if listing_price <= 0 and structured <= 0:
                     continue
                 # A lower listing price is not verified by a product page
@@ -2049,9 +2052,9 @@ async def run_deep_market(job:dict,shop_id:str):
                 # Never promote the smaller number as a verified offer.
                 visible_wb_price = bool(shop_id=="wb" and detail_match and
                     structured>0 and page.get("detail_price_source")=="wb_visible_buybox")
-                price = structured if visible_wb_price else min(p for p in (listing_price, structured) if p > 0)
-                price_verified = bool(detail_match and structured > 0 and
-                                      price == structured and (shop_id!="wb" or visible_wb_price))
+                if listing_price<=0 and structured<=0:continue
+                price = structured if scoped_price and detail_match else min(p for p in (listing_price, structured) if p > 0)
+                price_verified = bool(detail_match and scoped_price and structured > 0 and price == structured)
                 if not price_verified:
                     state["coverage_complete"] = False
                 image = candidate.get("image_url") or (

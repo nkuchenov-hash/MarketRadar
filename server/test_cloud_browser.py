@@ -532,6 +532,34 @@ class CloudSearchTests(unittest.TestCase):
                     await browser.close()
         asyncio.run(run())
 
+    def test_yandex_detail_price_requires_own_visible_purchase_block(self):
+        async def run():
+            from playwright.async_api import async_playwright
+            async with async_playwright() as pw:
+                browser=await pw.chromium.launch(headless=True)
+                try:
+                    page=await browser.new_page()
+                    html="""<html><head><meta property="og:price:amount" content="250">
+                    <script type="application/ld+json">{"@type":"Offer","price":150}</script></head><body>
+                    <h1>Acme Model ZX-602</h1>
+                    <div data-zone-name="recommendations"><div data-auto="buybox"><span data-auto="price-value">99 ₽</span></div></div>
+                    <div id="target" data-auto="buybox"><span data-auto="price-value">1 250 ₽</span>
+                    <del data-auto="price-value">1 500 ₽</del>
+                    <div data-auto="installment"><span data-auto="price-value">250 ₽</span></div></div>
+                    </body></html>"""
+                    await page.route("https://market.yandex.ru/**",lambda route:route.fulfill(status=200,content_type="text/html; charset=utf-8",body=html))
+                    await page.goto("https://market.yandex.ru/card/example/12345678")
+                    result=await page.evaluate(_DOM_SNAPSHOT)
+                    self.assertEqual(1250,result["primary_price"])
+                    self.assertEqual("ym_visible_buybox",result["detail_price_source"])
+                    await page.locator("#target").evaluate("el=>el.remove()")
+                    result=await page.evaluate(_DOM_SNAPSHOT)
+                    self.assertEqual(0,result["primary_price"])
+                    self.assertEqual("",result["detail_price_source"])
+                finally:
+                    await browser.close()
+        asyncio.run(run())
+
     def test_wb_detail_waits_for_visible_purchase_price(self):
         async def run():
             with patch.dict(os.environ,{"CLOUD_BROWSER_ENABLED":"true","CLOUD_BROWSER_PERSISTENT":"false",

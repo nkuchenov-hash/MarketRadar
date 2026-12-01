@@ -496,6 +496,26 @@ _DOM_SNAPSHOT = r"""(mode = false) => {
         detailDelivery=delivery?delivery[0]:'';
     }
     const ymDetail=location.hostname==='market.yandex.ru' && /\/(?:card|product(?:--[^/]+)?)\//.test(location.pathname);
+    if(ymDetail){
+        // Metadata and JSON-LD elsewhere on the page may refer to another
+        // product, variant or a partial payment. They cannot confirm a price.
+        primaryPrice=0;
+        const visible=el=>!!el&&el.getClientRects().length>0&&getComputedStyle(el).visibility!=='hidden';
+        const excluded='article,[data-zone-name="recommendations"],[data-zone-name="product-snippet"],[data-auto="snippet"],[class*="carousel"],[class*="recommend"],[class*="installment"],[data-auto*="installment"],del,s';
+        const roots=[...document.querySelectorAll('[data-zone-name="buybox"],[data-auto="buybox"],[data-auto="offer-buybox"],[data-zone-name="offerPurchase"]')].filter(el=>visible(el)&&!el.closest(excluded));
+        const values=new Set();
+        for(const root of roots){
+            for(const el of root.querySelectorAll('[data-auto="price-value"],[data-auto="mainPrice"],[data-auto="offer-price"],[data-testid="final-price"],[itemprop="price"]')){
+                if(!visible(el)||el.closest(excluded))continue;
+                const text=(el.innerText||'').trim();
+                if(!/^\d[\d\s\u00a0\u202f]*\s*(?:₽|руб\.?)?$/i.test(text))continue;
+                const n=Number(text.replace(/\D/g,''));
+                if(n>=100&&n<=50000000)values.add(n);
+            }
+        }
+        if(h1&&values.size===1){primaryPrice=[...values][0];detailPriceSource='ym_visible_buybox';}
+        purchaseEvidence={roots:roots.length,visibleFinalPrice:primaryPrice,hasHeading:!!h1,distinctVisiblePrices:values.size};
+    }
     if(ymDetail && h1){
         const visible=el=>!!el&&el.getClientRects().length>0&&getComputedStyle(el).visibility!=='hidden';
         // Read delivery only from visible purchase/delivery widgets, never recommendations.

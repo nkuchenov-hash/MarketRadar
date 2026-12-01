@@ -11,6 +11,16 @@ jobs:
       - run: node --check deploy/ozon-service-core.mjs
       - run: node deploy/test-retrieval-recall.mjs
       - run: node web/test-unresolved.cjs
+  price-provenance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -m playwright install --with-deps chromium
+      - run: python -m unittest server.test_cloud_browser.CloudSearchTests.test_yandex_detail_price_requires_own_visible_purchase_block
   python-tests:
     runs-on: ubuntu-latest
     steps:
