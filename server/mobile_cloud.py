@@ -222,7 +222,7 @@ def retail_terms(value, *, query=False):
 # General grammatical endings only: no product classes, brands, or aliases.
 # Preserve Latin identifiers, digits, editions, and explicit physical units.
 _CASE_ENDINGS=frozenset(("", "а","я","у","ю","е","и","ы","о","ь",
-    "ом","ем","ам","ям","ах","ях","ов","ев","ой","ей","ою","ею","ами","ями",
+    "ом","ем","ам","ям","ах","ях","ов","ев","й","ой","ей","ою","ею","ами","ями",
     "ия","ии","ию","ие","ья","ьи","ью","ьями","ьям","ьях",
     "ая","яя","ое","ее","ый","ий","ые","ие","ого","его","ому","ему","ую","юю",
     "ым","им","ых","их","ыми","ими"))
@@ -560,7 +560,7 @@ def retail_card_match(query,card):
     combined=normalize(title+" "+context)
     # Apply negative relation evidence to requested tokens, independent
     # of the name of the supported item or feature.
-    negatives=re.findall(r"\b(?:без|нет|не поддерживает|не работает с|не совместим с)\s+([^\W_]+)",combined)
+    negatives=re.findall(r"\b(?:без|нет|не поддерживает|не работает с|не совместим\w* с)\s+([^\W_]+)",combined)
     if any(grammatical_equivalent(term,n) for term in q for n in negatives):return False
     structural=retail_identity_evidence(query,title)
     if structural=="match":return True
@@ -568,12 +568,14 @@ def retail_card_match(query,card):
     # Missing explicitly requested relationship terms can be corroborated
     # by a positive statement in the same card. A free-text description
     # must never substitute a missing primary object or model identifier.
-    relation=re.search(r"\b(?:с|со|with|совместим\w* с|работает с)\s+(.+)$",normalize(query))
+    relation=re.search(r"\b(?:совместим\w* с|работает с|compatible with|supports)\s+(.+)$",normalize(query))
     if not relation or comparison_kind(query)!="selection":return False
     related=retail_terms(relation.group(1),query=True)
+    primary=retail_terms(normalize(query)[:relation.start()],query=True)
+    # The explicit relation itself is not a primary product name.
+    q=primary|related
     missing=lexical_missing(q,retail_terms(title))
     if not missing or not missing.issubset(related) or any(any(c.isdigit() for c in w) for w in missing):return False
-    primary=q-related
     if not primary or lexical_missing(primary,retail_terms(title)):return False
     if physical_specs(query) or general_specs(query) or capacities(query) or explicit_pack_counts(query):return False
     positive=re.findall(r"\b(?:работает с|совместим\w* с|поддерживает|поддержка|compatible with|supports)\s+([^\W_]+(?:\s+[^\W_]+){0,3})",normalize(context))

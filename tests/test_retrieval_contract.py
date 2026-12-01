@@ -82,8 +82,10 @@ def test_general_case_inflection_keeps_requested_constraints():
     assert not m.grammatical_equivalent("сапфир","сапог")
 
 def test_explicit_positive_relationship_not_a_product_specific_rule():
-    q="Система с модулем"
+    q="Система совместима с модулем"
     # No missing primary product may be supplied by description alone.
     assert m.retail_card_match(q,{"title":"Система","context":"Совместима с модулем"})
     assert not m.retail_card_match(q,{"title":"Система","context":"Не совместим с модулем"})
     assert not m.retail_card_match(q,{"title":"Другая вещь","context":"Совместима с модулем"})
+
+    assert not m.retail_card_match("Система с модулем",{"title":"Система","context":"Совместима с модулем"})
