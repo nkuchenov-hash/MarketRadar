@@ -39,8 +39,8 @@ def test_unresolved_evidence_preserves_detail_and_rejects_invalid_urls():
 
 def test_semantic_missing_words_are_unclear_not_rejected():
     from server.semantic_identity import _decide
-    assert _decide("Сменный элемент ABC","Расходный блок ABC",(.9,.01,.01,.9,.01,.01))=="unclear"
-    assert _decide("ABC 2 шт","ABC 4 шт",(.9,.01,.01,.9,.01,.01))=="reject"
+    assert _decide("Сменный элемент ABC",{"title":"Расходный блок ABC"},(.9,.01,.01,.9,.01,.01))=="unclear"
+    assert _decide("ABC 2 шт",{"title":"ABC 4 шт"},(.9,.01,.01,.9,.01,.01))=="reject"
 
 def test_unresolved_requires_grounded_price_source():
     job={}
