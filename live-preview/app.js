@@ -8,19 +8,17 @@ let connected=false,working=false,requestId=0,offers=[],states={},activeQuery=""
 let toastTimer=null;
 const norm=s=>String(s||'').toLowerCase().replace(/ё/g,'е').replace(/\bmini\b/g,'мини').replace(/\bpro\b/g,'про').replace(/[^\p{L}\p{N}]+/gu,' ').trim().replace(/\s+/g,' ');
 const accessory=/(?:^|\s)(?:климатическ[\p{L}]*|модул[\p{L}]*|датчик[\p{L}]*|чехол[\p{L}]*|креплен[\p{L}]*|кронштейн[\p{L}]*|держател[\p{L}]*|адаптер[\p{L}]*|кабел[\p{L}]*|насадк[\p{L}]*|подставк[\p{L}]*|корпус[\p{L}]*|аккумулятор[\p{L}]*|запчаст[\p{L}]*|зарядн[\p{L}]*|футляр[\p{L}]*|наклейк[\p{L}]*|пульт[\p{L}]*)(?:\s|$)/u;
-const ignored=new Set(['умная','умный','колонка','станция','яндекс','алиса','для','с','и','на','в','серый','черный','белый','синий','красный','зеленый','цвет','bluetooth','zigbee','вт','беспроводная','новый','оригинал']);
+const ignored=new Set(['для','с','и','на','в','со','из','купить','найти','the','for','with','and','of']);
 function exactMatch(query,title){
  const q=norm(query),t=norm(title);if(!q||!t)return false;
  // Accessories may name a compatible device in full: they are not the device itself.
  if(accessory.test(t)&&!accessory.test(q))return false;
- const targetMini=/(?:^|\s)мини\s*3\s*про(?:\s|$)/u.test(q)||/yndx\s*00059\b/u.test(q);
- if(targetMini){
-   if(/yndx\s*00652|(?:^|\s)мини\s*3\s*(?:лайт|lite)(?:\s|$)/u.test(t))return false;
-   return /(?:^|\s)мини\s*3\s*про(?:\s|$)/u.test(t)||/yndx\s*00059(?:blk|blu|gry|grn)?\b/u.test(t);
- }
  const qt=q.split(' ').filter(w=>w.length>=3||/\d/.test(w)).filter(w=>!ignored.has(w));
  if(!qt.length)return t.includes(q);
  const tt=new Set(t.split(' '));
+ const editions=new Set(['про','макс','ультра','плюс','лайт','max','ultra','plus','lite','fe']);
+ if(qt.some(w=>editions.has(w)&&!tt.has(w)))return false;
+ if([...tt].some(w=>editions.has(w)&&!qt.includes(w)))return false;
  if(qt.some(x=>/\d/.test(x)&&!tt.has(x)))return false;
  return qt.filter(x=>tt.has(x)).length/qt.length>=0.85;
 }

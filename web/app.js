@@ -264,22 +264,17 @@ function brandGroups(all,p){
  const clean=s=>String(s||'').trim();
  const known=new Map();
  for(const o of all){const brand=cleanBrand(o.brand);if(brand)known.set(brand.toLowerCase(),brand)}
- // Recognize explicit brand names in titles when a store has no brand field.
- // Unrecognized brands stay separate, not merged into a fictitious brand.
- for(const brand of ['WIRLSS','Tinton Life','NoxLab','Redmond','Polaris','Xiaomi','Viomi','Kitfort','Tefal','Bosch','Philips','Samsung','Smeg','Gorenje','Haier','Midea','DeLonghi','LG','Apple','Honor','Huawei','Яндекс','Sber','Aqara','Dreame','Roborock','Scarlett','Vitek','Bork','Maunfeld','Russell Hobbs','Beko','Hyundai','Rondell','Remez','Atvel','BBK','Sencor','Endever','Kambrook','Zigmund & Shtain','Moulinex','Rawmid','Timberk','Aceline','DEXP'])if(!known.has(brand.toLowerCase()))known.set(brand.toLowerCase(),brand);
+ // Reuse only actual brand evidence observed in this search.
  const resolvedBrands=new Map();
  for(const o of all){
   const title=clean(o.title).toLowerCase(),explicit=cleanBrand(o.brand);
   let brand=explicit;
   if(!brand){
    const hits=[...known.entries()].filter(([k])=>(' '+title.replace(/[^\p{L}\p{N}]+/gu,' ')+' ').includes(' '+k.replace(/[^\p{L}\p{N}]+/gu,' ')+' '));
-   const actual=hits.filter(([k])=>!(['яндекс','sber','aqara'].includes(k)&&/алис|совместим|работает с|умн\w* дом/i.test(title)));
-   if(actual.length===1)brand=actual[0][1];
+   // Brand mentions in compatibility statements are not manufacturer evidence.
+   if(hits.length===1&&!/(?:совместим|работает с|подходит для|compatible with)/i.test(title))brand=hits[0][1];
   }
-  const code=modelCode(o);
-  // Manufacturer-specific YNDX identifiers distinguish Yandex products
-  // from third-party devices merely compatible with Alice.
-  if(!brand&&code?.key.startsWith('YNDX'))brand='Яндекс';
+  // A model-code prefix does not identify a manufacturer without evidence.
   resolvedBrands.set(o,brand);
  }
  const codeBrands=new Map();

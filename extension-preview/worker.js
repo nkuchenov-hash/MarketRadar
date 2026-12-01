@@ -11,18 +11,16 @@ function productURL(m,url){if(!safeURL(url))return false;try{const u=new URL(url
 function canonical(url){try{const u=new URL(url);u.search='';u.hash='';return u.href;}catch{return url;}}
 function norm(s){return String(s||'').toLowerCase().replace(/ё/g,'е').replace(/\bmini\b/g,'мини').replace(/\bpro\b/g,'про').replace(/[^\p{L}\p{N}]+/gu,' ').trim().replace(/\s+/g,' ')}
 const ACCESSORY=/(?:^|\s)(?:климатическ[\p{L}]*|модул[\p{L}]*|датчик[\p{L}]*|чехол[\p{L}]*|креплен[\p{L}]*|кронштейн[\p{L}]*|держател[\p{L}]*|адаптер[\p{L}]*|кабел[\p{L}]*|насадк[\p{L}]*|подставк[\p{L}]*|корпус[\p{L}]*|аккумулятор[\p{L}]*|запчаст[\p{L}]*|зарядн[\p{L}]*|питан[\p{L}]*|блок[\p{L}]*|сумк[\p{L}]*|футляр[\p{L}]*|наклейк[\p{L}]*|пульт[\p{L}]*)(?:\s|$)/u;
-const IGNORE=new Set(['умная','умный','колонка','станция','яндекс','алиса','для','с','и','на','в','серый','черный','белый','синий','красный','зеленый','цвет','bluetooth','zigbee','вт','беспроводная','новый','оригинал']);
+const IGNORE=new Set(['для','с','и','на','в','со','из','купить','найти','the','for','with','and','of']);
 function scoreMatch(query,title){
  const q=norm(query),t=norm(title);if(!q||!t)return 0;
  if(ACCESSORY.test(t)&&!ACCESSORY.test(q))return 0;
- const miniPro=/(?:^|\s)мини\s*3\s*про(?:\s|$)/u.test(q)||/yndx\s*00059\b/u.test(q);
- if(miniPro){
-   if(/yndx\s*00652|(?:^|\s)мини\s*3\s*(?:лайт|lite)(?:\s|$)/u.test(t))return 0;
-   return /(?:^|\s)мини\s*3\s*про(?:\s|$)/u.test(t)||/yndx\s*00059(?:blk|blu|gry|grn)?\b/u.test(t)?100:0;
- }
  const qt=q.split(' ').filter(w=>w.length>=3||/\d/.test(w)).filter(w=>!IGNORE.has(w));
  if(!qt.length)return t.includes(q)?100:0;
  const tt=new Set(t.split(' '));
+ const editions=new Set(['про','макс','ультра','плюс','лайт','max','ultra','plus','lite','fe']);
+ if(qt.some(w=>editions.has(w)&&!tt.has(w)))return 0;
+ if([...tt].some(w=>editions.has(w)&&!qt.includes(w)))return 0;
  if(qt.some(w=>/\d/.test(w)&&!tt.has(w)))return 0;
  return Math.round(qt.filter(w=>tt.has(w)).length/qt.length*100);
 }
@@ -155,12 +153,7 @@ function blocked(snap){
  const s=[snap?.title,snap?.documentTitle,(snap?.text||'').slice(0,3800)].join(' ').toLowerCase();
  return ['подозрительная активность','captcha-support@','похоже, нет соединения','докажите, что вы не робот','access denied','вы не робот','проверяем браузер','проверка браузера','checking your browser','just a moment','attention required','cloudflare ray id'].some(x=>s.includes(x));
 }
-function searchQueries(query){
- const q=[query];
- // Alternate manufacturer code for the strict Mini 3 Pro family. Other models are not mixed.
- if(/(?:мини|mini)\s*3\s*(?:про|pro)/i.test(query)&&/яндекс|станци/i.test(query))q.push('YNDX-00059');
- return q;
-}
+function searchQueries(query){return [query];}
 async function scan(query,market){
  if(!MARKET[market])return {state:'error',offers:[],diagnostic:'Неизвестная площадка'};
  const result={state:'ok',offers:[],diagnostic:''};
@@ -176,13 +169,11 @@ async function scan(query,market){
    if(!productURL(market,a.url))continue;
    // A neighbouring card's model name must not validate this link.
    const title=(a.title||a.context).trim();const score=scoreMatch(query,title);
-   // For manufacturer-code searches some cards show only an SKU and no model name.
-   const compatibleSku=/YNDX[-\s]?00059[A-Z0-9]*/i.test(title)&&/мини\s*3\s*про|mini\s*3\s*pro/i.test(query);
-   if(score<72&&!compatibleSku)continue;
+   if(score<72)continue;
    const url=canonical(a.url),prev=candidateByURL.get(url);
    const listingPrices=priceFragments(a.context||'').map(p=>p.price);
    const listingPrice=listingPrices.length?Math.min(...listingPrices):null;
-   if(!prev)candidateByURL.set(url,{url,title:a.title||a.context,score:compatibleSku?90:score,listingPrice});
+   if(!prev)candidateByURL.set(url,{url,title:a.title||a.context,score,listingPrice});
    else{
     if(score>prev.score){prev.score=score;prev.title=a.title||a.context;}
     if(listingPrice!==null&&(prev.listingPrice===null||listingPrice<prev.listingPrice))prev.listingPrice=listingPrice;
@@ -205,8 +196,7 @@ async function scan(query,market){
   if(blocked(card)){blockedCount++;continue;}
   readCount++;
   const modelMatch=scoreMatch(query,card.title)>=72;
-  const skuMatch=/YNDX[-\s]?00059/i.test(card.title)&&/мини\s*3\s*про|mini\s*3\s*pro/i.test(query);
-  if(!modelMatch&&!skuMatch){wrongModel++;continue;}
+  if(!modelMatch){wrongModel++;continue;}
   for(const p of variants(card)){
    result.offers.push({title:card.title,price:p.price,condition:p.condition,variant:p.kind,observed:true,verified:false,url:canonical(card.url),source:p.source,delivery:card.delivery||null,deliveryOptions:card.deliveryOptions||[]});
   }
