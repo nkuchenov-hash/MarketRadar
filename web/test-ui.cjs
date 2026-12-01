@@ -5,7 +5,7 @@ const memory=new Map();
 const storage={getItem:k=>memory.get(k)??null,setItem:(k,v)=>memory.set(k,v),removeItem:k=>memory.delete(k)};
 const context={document:{getElementById:id=>{assert(elements.has(id),'Missing HTML element: '+id);return elements.get(id)},documentElement:{dataset:{}}},localStorage:storage,sessionStorage:storage,matchMedia:()=>({matches:false,addEventListener(){}}),Intl,Date,URL,URLSearchParams,console,setTimeout,clearTimeout,alert:()=>{}};
 context.globalThis=context;
-const js=fs.readFileSync('web/app.js','utf8').replace(/\}\)\(\);\s*$/, 'globalThis.testApi={initialComparisonReady,initialComparisonSettled,marketplaceSummary,improvedOffer,chooseOffers,displayKey,days,marketStage,emptyMarket,progressInfo,shopsWithoutOffers,brandGroups,tabJobId,rememberTabJob,selectionSections,selectionEligible,selectionRow:(g,late=false,faster=false)=>{activeShops=defaults.shops.slice();return selectionRow(g,late,faster)},fasterSelectionSection:models=>{activeShops=defaults.shops.slice();return fasterSelectionSection(models)}};})();');
+const js=fs.readFileSync('web/app.js','utf8').replace(/\}\)\(\);\s*$/, 'globalThis.testApi={initialComparisonReady,initialComparisonSettled,marketplaceSummary,improvedOffer,chooseOffers,displayKey,days,marketStage,emptyMarket,progressInfo,shopsWithoutOffers,brandGroups,offerIdentity,modelComparisonGroup,tabJobId,rememberTabJob,selectionSections,selectionEligible,selectionRow:(g,late=false,faster=false)=>{activeShops=defaults.shops.slice();return selectionRow(g,late,faster)},fasterSelectionSection:models=>{activeShops=defaults.shops.slice();return fasterSelectionSection(models)}};})();');
 vm.createContext(context);vm.runInContext(js,context);
 const {chooseOffers}=context.testApi;
 const row=(market_id,price,delivery_days,title,verified_detail=true)=>({market_id,price,delivery_days,title,verified_detail,condition:''});
@@ -102,7 +102,7 @@ assert.equal(same.stores.find(x=>x.id==='ozon').best.price,4395);
 assert.equal(same.stores.find(x=>x.id==='ym').best.price,4403);
 assert.equal(same.stores.find(x=>x.id==='wb').best,undefined);
 assert.equal(pg[0].modelGroups.find(m=>m.code.key==='PWK1716CGLD').best.price,6665);
-assert.equal(context.testApi.brandGroups(kettles,policy).find(g=>g.brand==='WIRLSS').modelGroups.length,2);
+assert.equal(context.testApi.brandGroups(kettles,policy).find(g=>g.brand==='WIRLSS').modelGroups.length,1);
 console.log('Polaris model identity and false brand badge regression passed');
 
 const priceCase=[row('ym',4800,2,'Кettle'),row('wb',3160,14,'Кettle'),row('wb',3224,14,'Кettle'),row('wb',14003,4,'Кettle'),row('wb',14639,7,'Кettle'),row('wb',14764,7,'Кettle'),row('wb',17955,4,'Кettle'),row('wb',25015,7,'Кettle'),row('wb',5500,2,'Кettle'),row('ozon',4900,1,'Кettle')];
@@ -187,3 +187,24 @@ assert.equal(improve(phaseRows,[...phaseRows,row('wb',1000,7,screenBulb)],policy
 assert.equal(improve(phaseRows,[...phaseRows,row('wb',1050,3,screenBulb)],policy).saving,19);
 assert(html.includes('id="backgroundCheck"'));assert(html.includes('id="searchImprovement"'));
 console.log('Initial comparison readiness and improved offer detection passed');
+
+const generic=[
+ {...row('ozon',900,1,'Набор значков 4 шт'),url:'o1'},
+ {...row('wb',800,2,'Набор значков 4 шт'),url:'w1'},
+ {...row('ym',850,2,'Набор значков 4 шт'),url:'y1'},
+ {...row('wb',1250,2,'Набор значков 4 шт'),url:'w2'},
+ {...row('ozon',950,0,'Набор значков 4 шт'),url:'o2'},
+ {...row('wb',1400,2,'Набор значков 8 шт'),url:'w3'}
+];
+const genericGroups=context.testApi.brandGroups(selectionEligible(generic,policy),policy).flatMap(g=>g.modelGroups);
+assert.equal(genericGroups.length,2);
+const mainGeneric=genericGroups.find(g=>g.best.price===800);
+assert.equal((context.testApi.selectionRow(mainGeneric).match(/class="compare-price-row"/g)||[]).length,3);
+assert(!context.testApi.selectionRow(mainGeneric).includes('1 250'));
+assert.equal(mainGeneric.stores.find(s=>s.id==='wb').best.price,800);
+assert.equal(mainGeneric.stores.find(s=>s.id==='ozon').fastest.price,950);
+assert(genericGroups.some(g=>g.best.price===1400));
+const exactGroup=context.testApi.modelComparisonGroup(generic.slice(0,5),policy);
+assert.equal((context.testApi.selectionRow(exactGroup).match(/class="compare-price-row"/g)||[]).length,3);
+assert.equal(exactGroup.stores.find(s=>s.id==='wb').best.price,800);
+console.log('Generic products without SKU and exact-model comparison card regression passed');

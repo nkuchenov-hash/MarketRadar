@@ -240,6 +240,26 @@ function modelCode(o){
  if(unique.size===1){const [key,label]=[...unique][0];return {key,label}}
  return null;
 }
+function offerIdentity(o){
+ // A shared explicit model code is useful evidence, but an explicitly
+ // different pack size must never be treated as the same configuration.
+ const title=String(o.title||'').toLowerCase().replace(/ё/g,'е');
+ const packs=[...new Set([...title.matchAll(/(?:^|[^\d])(\d{1,5})\s*(?:шт(?:ук[аи]?)?|pcs|pieces)(?![\p{L}\p{N}])/gu)].map(m=>Number(m[1])))].sort((a,b)=>a-b);
+ const code=modelCode(o);
+ if(code)return 'model:'+code.key+'|pack:'+packs.join(',');
+ // Full normalized name, not just shared words or a brand, is the fallback
+ // for products that do not have a conventional manufacturer SKU.
+ const name=title.replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+ return name?'title:'+name:'listing:'+shop(o)+':'+String(o.url||'');
+}
+function modelComparisonGroup(all,p){
+ const sorted=all.slice().sort((a,b)=>a.price-b.price||days(a)-days(b));
+ const timely=sorted.filter(o=>days(o)<=p.maxDays),late=sorted.filter(o=>days(o)>p.maxDays&&days(o)!==9999);
+ return {best:timely[0],later:late[0],unknown:true,stores:markets.map(([id,name])=>{
+   const rows=timely.filter(o=>shop(o)===id),best=rows[0],fast=rows.slice().sort((a,b)=>days(a)-days(b)||a.price-b.price)[0];
+   return {id,name,best,fastest:best&&fast&&days(fast)<days(best)&&!timely.some(o=>o!==fast&&o.price<=fast.price&&days(o)<=days(fast)&&(o.price<fast.price||days(o)<days(fast)))?fast:undefined,later:late.find(o=>shop(o)===id&&(!best||o.price<best.price))};
+ })};
+}
 function brandGroups(all,p){
  const clean=s=>String(s||'').trim();
  const known=new Map();
@@ -270,7 +290,7 @@ function brandGroups(all,p){
   const code=modelCode(o);
   const peers=codeBrands.get(code?.key);
   if(!brand&&peers?.size===1)brand=[...peers.values()][0];
-  const key=brand?'brand:'+brand.toLowerCase():code?'unbranded-model:'+code.key:'unknown:'+shop(o)+':'+(o.url||clean(o.title));
+  const key=brand?'brand:'+brand.toLowerCase():'unbranded:'+offerIdentity(o);
   if(!groups.has(key))groups.set(key,{brand:brand||'Бренд не указан',unknown:!brand,offers:[]});
   groups.get(key).offers.push(o);
  }
@@ -283,7 +303,7 @@ function brandGroups(all,p){
    const code=modelCode(o);
    // No shared SKU evidence: keep listings separate; equal brand alone is
    // never evidence that two listings are the same model.
-   const key=code?'model:'+code.key:'listing:'+shop(o)+':'+(o.url||o.title);
+   const key=offerIdentity(o);
    if(!buckets.has(key))buckets.set(key,{code,offers:[]});
    buckets.get(key).offers.push(o);
   }
@@ -300,10 +320,10 @@ let showLaterSelection=false,selectionSort='price';
 function selectionEligible(all,p){
  const timely=all.filter(o=>days(o)<=p.maxDays),best=Math.min(...timely.map(o=>o.price));
  const comparison=new Map(),independent=[],modelBest=new Map();
- for(const o of timely){const code=modelCode(o)?.key;if(!code){independent.push(o);continue}const key=code+'|'+shop(o);if(!comparison.has(key))comparison.set(key,[]);comparison.get(key).push(o);modelBest.set(code,Math.min(modelBest.get(code)??Infinity,o.price))}
+ for(const o of timely){const code=offerIdentity(o);const key=code+'|'+shop(o);if(!comparison.has(key))comparison.set(key,[]);comparison.get(key).push(o);modelBest.set(code,Math.min(modelBest.get(code)??Infinity,o.price))}
  const keep=new Set(independent);
- for(const rows of comparison.values()){const cheapest=rows.slice().sort((a,b)=>a.price-b.price||days(a)-days(b))[0];const fastest=rows.slice().sort((a,b)=>days(a)-days(b)||a.price-b.price)[0];keep.add(cheapest);if(days(fastest)<days(cheapest)&&!timely.some(o=>o!==fastest&&modelCode(o)?.key===modelCode(fastest)?.key&&o.price<=fastest.price&&days(o)<=days(fastest)&&(o.price<fastest.price||days(o)<days(fastest))))keep.add(fastest)}
- return all.filter(o=>{if(keep.has(o))return true;if(days(o)<=p.maxDays||days(o)===9999)return false;const ref=modelBest.get(modelCode(o)?.key)??best;return o.price<ref&&(!p.allowLate||!Number.isFinite(ref)||o.price*100<=ref*(100-p.discount))});
+ for(const rows of comparison.values()){const cheapest=rows.slice().sort((a,b)=>a.price-b.price||days(a)-days(b))[0];const fastest=rows.slice().sort((a,b)=>days(a)-days(b)||a.price-b.price)[0];keep.add(cheapest);if(days(fastest)<days(cheapest)&&!timely.some(o=>o!==fastest&&offerIdentity(o)===offerIdentity(fastest)&&o.price<=fastest.price&&days(o)<=days(fastest)&&(o.price<fastest.price||days(o)<days(fastest))))keep.add(fastest)}
+ return all.filter(o=>{if(keep.has(o))return true;if(days(o)<=p.maxDays||days(o)===9999)return false;const ref=modelBest.get(offerIdentity(o))??best;return o.price<ref&&(!p.allowLate||!Number.isFinite(ref)||o.price*100<=ref*(100-p.discount))});
 }
 function selectionSections(groups,p,sort='price'){
  const timely=groups.filter(g=>g.best);
@@ -355,6 +375,21 @@ function render(){
  $('resultsHeading').textContent=job.query;$('jobState').textContent=job.state==='running'?(backgroundChecking()?(initialComparisonReady(offersOf(job),job.markets||{},activeShops,activePolicy)?'Предварительные результаты':'Частичные результаты'):'Поиск выполняется'):job.state==='finished'?'Поиск завершён':job.state==='cancelled'?'Поиск остановлен':job.error||'Поиск завершён с ошибкой';
  const all=offersOf(job).sort((a,b)=>a.price-b.price);const status=job.markets||{};
  if(job.comparison_kind==='selection'){renderSelection(all,status);return}
+ // Reuse the approved comparison card in exact-model mode too. Never
+ // put extra expensive listings in the main comparison.
+ const group=modelComparisonGroup(all,activePolicy);
+ if(group.best){
+  $('marketStatuses').classList.toggle('selection-grid',true);
+  const late=group.stores.some(s=>s.later&&s.later.price<group.best.price);
+  updateHTML($('marketStatuses'),selectionRow(group)+fasterSelectionSection([group])+(late?'<button type="button" class="outline compare-late-toggle" id="selectionLate">'+(showLaterSelection?'Скрыть поздние предложения':'Показать более дешёвые варианты с поздней доставкой')+'</button>':'')+(late&&showLaterSelection?selectionRow({...group,stores:group.stores.map(s=>({...s,later:s.later&&s.later.price<group.best.price?s.later:undefined}))},true):''));
+  const toggle=$('selectionLate');if(toggle)toggle.onclick=()=>{showLaterSelection=!showLaterSelection;render()};
+  $('bestSummary').hidden=false;$('bestSummary').innerHTML='<span class="muted">Лучшая найденная цена · '+esc(deadline(activePolicy,new Date(scanDate)))+'</span><strong>'+rub(group.best.price)+'</strong><span>'+esc(deliveryText(group.best))+'</span>';
+  $('extraSection').hidden=true;$('moreOffers').hidden=true;
+  $('coverageNotice').hidden=running||activeShops.every(id=>status[id]?.coverage_complete===true);
+  $('coverageNotice').textContent='Охват выдачи неполный; более низкие цены могут существовать.';
+  $('retryResults').hidden=running||!missingShops().length;
+  renderShops();return;
+ }
  $('marketStatuses').classList.toggle('selection-grid',false);
  const summary=chooseOffers(all,activePolicy,false);
  const incomplete=activeShops.filter(id=>status[id]?.coverage_complete!==true);
