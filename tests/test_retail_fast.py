@@ -814,6 +814,9 @@ def test_parallel_tab_jobs_queue_only_ozon(monkeypatch):
         second_wb=asyncio.Event()
         ozon_order=[]
         async def interpret(query):return query,"fixture"
+        async def public(job,state,shop,match):
+            state.update(state="blocked",phase="done",audit={"source":"fixture"})
+        monkeypatch.setattr(r,"run_public_catalog",public)
         async def market(job,shop):
             query=job["query"]
             if shop=="ozon":
@@ -821,7 +824,8 @@ def test_parallel_tab_jobs_queue_only_ozon(monkeypatch):
                 if query=="First fixture":
                     entered.set()
                     await release.wait()
-            job["offers"].append({"market_id":shop,"title":query,"price":1000})
+            url="https://www.ozon.ru/product/123456789/" if shop=="ozon" else "https://www.wildberries.ru/catalog/123456789/detail.aspx"
+            job["offers"].append({"market_id":shop,"title":query,"price":1000,"url":url,"delivery_days":1})
             job["markets"][shop]["state"]="partial"
             if shop=="wb" and query=="Second fixture":second_wb.set()
         monkeypatch.setattr(m,"interpret_query",interpret)
@@ -834,6 +838,9 @@ def test_parallel_tab_jobs_queue_only_ozon(monkeypatch):
             b=m.start_job("Second fixture",["ozon","wb"])["id"]
             tb=m.TASKS[b]
             await asyncio.wait_for(second_wb.wait(),2)
+            for _ in range(30):
+                if m.job_status(b)["markets"]["ozon"]["state"]=="pending":break
+                await asyncio.sleep(.02)
             assert m.job_status(b)["markets"]["ozon"]["state"]=="pending"
             assert ozon_order==["First fixture"]
             assert all(x["title"]=="Second fixture" for x in m.job_status(b)["offers"])
@@ -841,6 +848,8 @@ def test_parallel_tab_jobs_queue_only_ozon(monkeypatch):
             await asyncio.wait_for(asyncio.gather(ta,tb),2)
             assert ozon_order==["First fixture","Second fixture"]
             assert m.job_status(a)["state"]==m.job_status(b)["state"]=="finished"
+            assert {x["market_id"] for x in m.job_status(a)["offers"]}=={"ozon","wb"}
+            assert {x["market_id"] for x in m.job_status(b)["offers"]}=={"ozon","wb"}
             assert all(x["title"]=="First fixture" for x in m.job_status(a)["offers"])
             assert all(x["title"]=="Second fixture" for x in m.job_status(b)["offers"])
         finally:

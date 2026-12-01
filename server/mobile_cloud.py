@@ -593,7 +593,8 @@ async def run_parallel_retail(job,shop_id,endpoint,deep_runner=None):
         job["offers"][:]=[o for o in job["offers"] if o.get("market_id")!=shop_id]+eligible
         snapshots={k:v["markets"][shop_id] for k,v in engines.items()}
         both_failed=all(x.get("state") in ("error","blocked") for x in snapshots.values())
-        state.update(phase="done" if finished else "parallel",state=("partial" if eligible or not both_failed else "blocked") if finished else "searching",
+        queued=not finished and not eligible and snapshots["deep"].get("state")=="pending" and snapshots["fast"].get("state") in ("partial","error","blocked")
+        state.update(phase="done" if finished else "queue" if queued else "parallel",state=("partial" if eligible or not both_failed else "blocked") if finished else "pending" if queued else "searching",
                      candidates=sum(x.get("candidates",0) or 0 for x in snapshots.values()),
                      checked=sum(x.get("checked",0) or 0 for x in snapshots.values()),
                      best_found=min((o["price"] for o in eligible),default=0),
