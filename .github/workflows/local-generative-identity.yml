@@ -4,6 +4,7 @@ on:
     branches: [retrieval-next]
     paths:
       - tests/probe_generative_identity.py
+      - tests/probe_query_plan.py
       - .github/workflows/local-generative-identity.yml
   workflow_dispatch:
 permissions:
@@ -51,8 +52,8 @@ jobs:
           done
           docker logs identity-probe
           exit 1
-      - name: Actual model decisions and elapsed time
-        run: python tests/probe_generative_identity.py
+      - name: Query-only semantic plan and actual title evidence
+        run: python tests/probe_query_plan.py
       - name: Runtime evidence
         if: always()
         run: |
@@ -63,5 +64,5 @@ jobs:
         if: always()
         with:
           name: semantic-4b-evidence
-          path: semantic-llm-report.json
+          path: semantic-query-plan-report.json
           if-no-files-found: warn
