@@ -129,16 +129,13 @@ def test_bounded_retry_for_empty_market_listing(monkeypatch):
     assert state["detail_total"]==1
     assert job["offers"][0]["price"]==11500
 
-def test_intent_understands_obvious_lamp_unit_error():
+def test_intent_does_not_hardcode_product_or_change_units(monkeypatch):
     from server.mobile_cloud import obvious_intent,interpret_query
-    q="Яндекс Лампочка 1300 вт"
-    target,source=asyncio.run(interpret_query(q))
-    assert target=="Яндекс Лампочка 1300 лм"
-    assert source=="context"
-    assert exact_product(target,"Умная лампочка Яндекс E27 RGB 1300 Лм")
-    assert not exact_product(target,"Умная лампочка Яндекс E27 RGB 800 Лм")
-    assert obvious_intent("Обогреватель 1300 Вт")=="Обогреватель 1300 Вт"
-    assert obvious_intent("Яндекс лампочка 10 Вт")=="Яндекс лампочка 10 Вт"
+    monkeypatch.delenv("MARKETRADAR_AI_PROVIDER",raising=False)
+    for q in ("Яндекс Лампочка 1300 вт","Обогреватель 1300 Вт","Лезвия gilette proglide","Антистресс хинкаль"):
+        assert obvious_intent(q)==q
+        assert asyncio.run(interpret_query(q))==(q,"literal")
+
 
 def test_model_intent_preserves_numeric_identity(monkeypatch):
     from server import mobile_cloud,agent
@@ -893,8 +890,7 @@ def test_selection_model_price_frontiers_are_independent():
 
 def test_smart_bulb_brightness_and_model_followup():
     from server import mobile_cloud as m
-    q=m.obvious_intent("яндекс лампочка 1300")
-    assert q=="яндекс лампочка 1300 лм"
+    q="яндекс лампочка 1300 лм"
     assert m.obvious_intent("Яндекс лампочка YNDX-00553")=="Яндекс лампочка YNDX-00553"
     good="Умная лампочка Яндекс E27 RGB 1300 лм (YNDX-00553)"
     bad="Умная лампочка Яндекс E27 RGB 806 лм (YNDX-00558)"
@@ -1223,33 +1219,37 @@ def test_targeted_model_observer_avoids_rechecking_unchanged_cards(monkeypatch):
     assert published==[[4039],[3992]]
     assert branch["markets"]["wb"]["audit"]["matching_cache_reuses"]>=9
 
-def test_gillette_cartridge_intent_and_identity():
+def test_generic_sold_object_and_quantity_constraints():
     from server import mobile_cloud as m
-    q="Лезвия gilette proglide"
-    assert m.obvious_intent(q)=="Лезвия Gillette ProGlide"
-    assert m.retail_transport_query(q)=="кассеты Gillette ProGlide"
-    assert m.retail_exact_product(q,"Сменные кассеты Gillette Fusion5 ProGlide 4 шт")
-    assert m.retail_exact_product(q,"Gillette ProGlide лезвия 8 шт")
-    assert not m.retail_exact_product(q,"Бритва Gillette ProGlide с 2 кассетами")
-    assert not m.retail_exact_product(q,"Кассеты Gillette Fusion5 4 шт")
-    assert not m.retail_exact_product(q,"Аналог Gillette ProGlide кассеты 4 шт")
-    assert not m.retail_exact_product(q+" 4 шт","Кассеты Gillette ProGlide 8 шт")
-    assert not m.retail_exact_product(q+" 4 шт","Кассеты Gillette ProGlide 4 лезвия 8 шт")
-    assert m.retail_exact_product(q+" 4 шт","Сменные кассеты Gillette ProGlide 4 шт")
+    cases=[
+        ("Пины для кроксов","Пины для кроксов 10 шт","Кроксы с пины для украшения"),
+        ("Сменные кассеты Gillette ProGlide","Сменные кассеты Gillette ProGlide 4 шт","Бритва Gillette ProGlide"),
+        ("Антистресс хинкаль","Игрушка антистресс хинкаль","Замороженные хинкали"),
+        ("Кабель для принтера","Кабель для принтера","Принтер с кабель для подключения"),
+    ]
+    for q,good,bad in cases:
+        assert m.retail_exact_product(q,good),q
+        assert not m.retail_exact_product(q,bad),q
+    assert not m.retail_exact_product("Кассеты Gillette ProGlide 4 шт","Кассеты Gillette ProGlide 4 лезвия 8 шт")
+    assert not m.retail_exact_product("Набор карандашей 4 шт","Набор карандашей 4 цвета 8 шт")
+    assert m.retail_exact_product("Набор карандашей 4 шт","Набор карандашей 4 шт")
 
-def test_ozon_cartridge_fallback_keeps_identity_gate(monkeypatch):
+
+def test_ozon_generic_retrieval_retry_keeps_identity_gate(monkeypatch):
     from server import mobile_cloud as m
     monkeypatch.setenv("MARKETRADAR_OZON_MCP_URL","http://test")
     calls=[]
+    async def variants(query):return ["Пины для обуви"]
+    monkeypatch.setattr(m,"alternate_search_phrases",variants)
     async def progressive(job,state,match,legacy):
         calls.append(job["query"])
         state.update(state="partial",candidates=0,audit={"source":"ozon_mcp"})
         if len(calls)==2:
-            assert match(job["query"],"Сменные кассеты Gillette ProGlide 8 шт")
-            assert not match(job["query"],"Бритва Gillette ProGlide")
+            assert match(job["query"],"Пины для кроксов 8 шт")
+            assert not match(job["query"],"Кроксы с пины")
             job["offers"].append({"market_id":"ozon","price":1500})
     monkeypatch.setattr(r,"run_ozon_progressive",progressive)
-    job={"query":"Лезвия gilette proglide","state":"running","markets":{"ozon":{}},"offers":[]}
+    job={"query":"Пины для кроксов","state":"running","markets":{"ozon":{}},"offers":[]}
     asyncio.run(m.run_market(job,"ozon"))
-    assert calls==["кассеты Gillette ProGlide","Gillette ProGlide"]
+    assert calls==["Пины для кроксов","Пины для обуви"]
     assert job["offers"][0]["price"]==1500
