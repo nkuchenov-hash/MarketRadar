@@ -111,3 +111,31 @@ def test_relation_target_cannot_be_substituted_for_included_object():
     ]:
         assert m.retail_identity_evidence(q,title)!="match"
     assert m.retail_identity_evidence("Футляр для очков","Футляр для очков")=="match"
+
+
+def test_first_party_typed_identity_is_not_a_product_dictionary():
+    from server.cloud_browser import network_products
+    payload={"products":[{"id":123456789,"name":"Проектор ZX-602","price":15000,"brand":"Northwind",
+              "model":"ZX-602","vendorCode":"seller-88","subjectName":"Проекторы"}]}
+    cards,_=network_products(payload,"https://www.wildberries.ru/")
+    assert len(cards)==1
+    card=cards[0]
+    assert card["identity_metadata_source"]=="product_record"
+    assert card["manufacturer_model"]=="ZX-602"
+    assert card["category"]=="Проекторы"
+    q="Проектор Northwind ZX-602"
+    assert m.retail_card_match(q,card)
+    assert not m.retail_card_match(q,{**card,"brand":"Other"})
+    assert not m.retail_card_match(q,{**card,"identity_metadata_source":"conflicting_records"})
+    assert not m.retail_card_match(q,{**card,"title":"Адаптер для проектора ZX-602"})
+    assert not m.retail_card_match(q,{**card,"title":"Проектор ZX-603"})
+    assert not m.retail_card_match(q,{**card,"title":"ZX-602"})
+    assert not m.retail_card_match(q,{**card,"title":"Проектор ZX-602","identity_metadata_source":""})
+    assert m.metadata_retrieval_score(q,card)>0
+
+def test_category_metadata_prioritizes_but_never_confirms_missing_object():
+    card={"title":"ZX-602","brand":"Northwind","category":"Проекторы","manufacturer_model":"ZX-602",
+          "identity_metadata_source":"product_record"}
+    q="Проектор Northwind ZX-602"
+    assert m.metadata_retrieval_score(q,card)>0
+    assert not m.retail_card_match(q,card)

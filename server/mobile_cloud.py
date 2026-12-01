@@ -544,6 +544,43 @@ def retail_transport_query(query):
     return re.sub(r"\s+"," ",phrase).strip()
 
 
+def structured_brand_match(query,card):
+    """Use a real manufacturer field only to supply a missing manufacturer.
+
+    Category descriptions and seller codes never stand in for the sold
+    object, and neither metadata nor a partial word match can override a
+    contradictory title. No stored manufacturer vocabulary is needed.
+    """
+    if card.get("identity_metadata_source")!="product_record":return False
+    title=str(card.get("title",""))
+    brand=normalize(str(card.get("brand") or ""))
+    if not brand or len(brand)>80 or len(brand.split())>5:return False
+    if re.search(r"\b(?:бренд|unknown|verified|original|оригинал)\b",brand):return False
+    if retail_identity_evidence(query,title)!="unknown":return False
+    q=retail_terms(query,query=True);tt=retail_terms(title)
+    bt=retail_terms(brand)
+    # Metadata is a typed manufacturer value: require literal inclusion
+    # of the full manufacturer name in the query, not approximate similarity.
+    if not bt or not bt.issubset(q):return False
+    missing=lexical_missing(q,tt)
+    if not missing or not missing.issubset(bt):return False
+    primary=q-bt
+    if not primary or lexical_missing(primary,tt):return False
+    # Check the object boundary using the query without the brand.
+    # Brand metadata must not turn a compatibility target into a sold item.
+    original=normalize(query)
+    object_query=re.sub(r"(?<!\w)"+re.escape(brand)+r"(?!\w)"," ",original)
+    if sold_object_relation_conflict(object_query,title):return False
+    return retail_identity_evidence(query,title+" "+brand)=="match"
+
+def metadata_retrieval_score(query,card):
+    """Typed first-party fields may prioritize inspection, never reject."""
+    if card.get("identity_metadata_source")!="product_record":return 0
+    q=retail_terms(query,query=True)
+    evidence=retail_terms(" ".join(str(card.get(k) or "") for k in
+                                 ("brand","manufacturer_model","category")))
+    return len(q&evidence)
+
 def retail_card_match(query,card):
     title=str(card.get("title",""))
     context=str(card.get("context",""))
@@ -557,6 +594,7 @@ def retail_card_match(query,card):
     structural=retail_identity_evidence(query,title)
     if structural=="match":return True
     if structural=="conflict":return False
+    if structured_brand_match(query,card):return True
     # Missing explicitly requested relationship terms can be corroborated
     # by a positive statement in the same card. A free-text description
     # must never substitute a missing primary object or model identifier.
@@ -997,7 +1035,7 @@ async def retail_discovered_listing_search(branch, shop, code, original):
         rows=[]
         for u,c in ledger.items():
             if u in rejected:continue
-            signature=tuple(c.get(k) for k in ("title","context","price","delivery_hint","source","brand","model","price_condition"))
+            signature=tuple(c.get(k) for k in ("title","context","price","delivery_hint","source","brand","model","manufacturer_model","category","identity_metadata_source","price_condition"))
             prior=matching_cache.get(u)
             if prior is None or prior[0]!=signature:
                 prior=(signature,bool(candidates([c],branch["query"],market,matches,card_matches=card_match)))
@@ -1376,7 +1414,7 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True,url_p
         rows=[]
         for c in cards:
             u=c.get("url","")
-            sig=tuple(c.get(k) for k in ("title","context","price","delivery_hint","source","brand","model","price_condition"))
+            sig=tuple(c.get(k) for k in ("title","context","price","delivery_hint","source","brand","model","manufacturer_model","category","identity_metadata_source","price_condition"))
             prior=identity_cache.get(u)
             if prior is None or prior[0]!=sig:
                 accepted=bool(candidates([c],effective,market,retail_exact_product,card_matches=retail_card_match)
@@ -1674,7 +1712,7 @@ async def run_deep_market(job:dict,shop_id:str):
                 # without positive evidence or mark the search exhaustive.
                 q=retail_terms(job["query"],query=True)
                 title_terms=retail_terms(c.get("title",""))
-                rank=0 if evidence else 1 if len(q&title_terms)>=min(2,len(q)) else 2
+                rank=0 if evidence else 1 if len(q&title_terms)>=min(2,len(q)) or metadata_retrieval_score(job["query"],c)>=2 else 2
             return (0 if days is not None and days<=job.get("policy",{}).get("max_days",3) else 1 if days is None else 2,
                     rank,not bool(c.get("price",0)),c.get("price",0) or 10**12,c["url"])
         # First verify cheap timely offers on WB, rather than spending the

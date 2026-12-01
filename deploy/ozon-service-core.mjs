@@ -136,6 +136,9 @@ export async function findOffers({query,alternateQuery,city,maxDays=3,lateRatio=
       if(lexicalMatch&&total!==null&&selected.days!==null&&selected.days<=maxDays)best=best===null?total:Math.min(best,total);
       const offer={sku:String(d.sku),name:d.name,url:d.url,price:d.price,regular:d.priceRegular??null,listingPrice:x.price,
         brand:typeof d.brand==="string"?d.brand:typeof x.brand==="string"?x.brand:"",model:typeof d.model==="string"?d.model:typeof x.model==="string"?x.model:"",
+        manufacturer_model:typeof d.model==="string"?d.model:"",
+        category:[d.categoryName,d.productType,d.category].find(v=>typeof v==="string"&&v.trim())??"",
+        identity_metadata_source:typeof d.brand==="string"&&d.brand.trim()?"product_record":"",
         identityContext:context.slice(0,1800),image:d.images?.[0]??"",city:d.location?.city??location?.city??null,delivery:selected,deliveries,total};
       // Details and price are evidence, not proof of semantic equivalence.
       // Keep ambiguous detail pages for the shared verifier instead of

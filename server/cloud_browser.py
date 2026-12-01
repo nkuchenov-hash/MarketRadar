@@ -170,6 +170,10 @@ def network_products(payload, origin: str, max_nodes=60000, market: str | None =
                          "context": " | ".join(descriptions)[:1800], "price": amount, "source": "network",
                          "brand": str(node.get("brand") or "")[:120] if isinstance(node.get("brand"),str) else "",
                          "model": str(node.get("model") or node.get("vendorCode") or "")[:120] if isinstance(node.get("model") or node.get("vendorCode"),str) else "",
+                         "manufacturer_model": str(node.get("model") or "")[:120] if isinstance(node.get("model"),str) else "",
+                         "category": next((node[k][:160] for k in ("categoryName","subjectName","productType")
+                                           if isinstance(node.get(k),str) and node[k].strip()),""),
+                         "identity_metadata_source":"product_record",
                          "image_url": image_url})
     return products, visited
 
@@ -873,7 +877,7 @@ class CloudBrowser:
             if not is_product_link(market_of(target), raw_url):
                 return
             key = canonical(raw_url)
-            signature=tuple(str(item.get(k,"")) for k in ("source","title","context","brand","model","price","delivery_hint","price_condition","image_url"))
+            signature=tuple(str(item.get(k,"")) for k in ("source","title","context","brand","model","manufacturer_model","category","identity_metadata_source","price","delivery_hint","price_condition","image_url"))
             observation_key=(key,item.get("source","unknown"))
             if observation_signatures.get(observation_key)==signature:
                 unchanged_observations+=1
@@ -885,6 +889,9 @@ class CloudBrowser:
                 ledger[key] = {"url": key, "title": str(item.get("title",""))[:300],
                                "context": str(item.get("context",""))[:1800],
                                "brand": str(item.get("brand") or "")[:120], "model": str(item.get("model") or "")[:120],
+                               "manufacturer_model": str(item.get("manufacturer_model") or "")[:120],
+                               "category": str(item.get("category") or "")[:160],
+                               "identity_metadata_source": item.get("identity_metadata_source",""),
                                "price": amount, "source": item.get("source","unknown"),
                                "price_condition": str(item.get("price_condition",""))[:100],
                                "image_url": str(item.get("image_url",""))[:900],
@@ -892,6 +899,17 @@ class CloudBrowser:
             else:
                 for field in ("brand","model"):
                     if not existing.get(field) and item.get(field):existing[field]=str(item[field])[:120]
+                if item.get("identity_metadata_source")=="product_record":
+                    # Conflicting structured records must not create one
+                    # synthesized identity from different observations.
+                    fields=("brand","manufacturer_model","category")
+                    if existing.get("identity_metadata_source")=="product_record" and any(
+                        existing.get(k) and item.get(k) and existing[k]!=item[k] for k in fields):
+                        existing["identity_metadata_source"]="conflicting_records"
+                    elif existing.get("identity_metadata_source")!="conflicting_records":
+                        for k in fields:
+                            if item.get(k):existing[k]=str(item[k])[:160]
+                        existing["identity_metadata_source"]="product_record"
                 new_title=str(item.get("title",""))[:300]
                 def quality(s):
                     if not s.strip():

@@ -150,6 +150,9 @@ def offer(shop,x,verified=False,detail=None):
     return {"market_id":shop,"title":str(d.get("heading") or d.get("title") or x["title"])[:240] if verified else x["title"][:240],
             "url":x["url"],"price":p,"listing_price":amount(x["price"]),"detail_price":p if verified else None,
             "brand":str(d.get("brand") or x.get("brand") or "")[:120],"model":str(d.get("model") or x.get("model") or "")[:120],
+            "manufacturer_model":str(d.get("manufacturer_model") or x.get("manufacturer_model") or "")[:120],
+            "category":str(d.get("category") or x.get("category") or "")[:160],
+            "identity_metadata_source":d.get("identity_metadata_source") or x.get("identity_metadata_source") or "",
             "detail_price_source":str(d.get("detail_price_source") or "") if verified else "",
             "image_url":str(d.get("primary_image") or x.get("image_url") or "")[:900],
             "delivery":delivery[:100],"delivery_days":days(delivery),"delivery_city":None,
@@ -532,7 +535,9 @@ async def run_ozon_progressive(job,state,exact_product,legacy):
         direct_match=matched
         if not matched and capabilities.get("identityContext") is True and job.get("comparison_kind")=="selection":
             from .mobile_cloud import retail_card_match
-            matched=retail_card_match(identity,{"title":title,"context":str(o.get("identityContext") or "")[:1800]})
+            matched=retail_card_match(identity,{"title":title,"context":str(o.get("identityContext") or "")[:1800],
+                "brand":clean_worker_brand(o.get("brand")),"manufacturer_model":o.get("manufacturer_model"),
+                "category":o.get("category"),"identity_metadata_source":o.get("identity_metadata_source")})
         if not matched:
             from .mobile_cloud import retail_identity_evidence,retail_terms
             if retail_identity_evidence(identity,title)=="unknown":
