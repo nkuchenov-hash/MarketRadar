@@ -587,7 +587,7 @@ async def run_market(job: dict, shop_id: str):
         await run_ozon_progressive(variant, state, lambda _q,title:retail_exact_product(original,title), run_ozon_mcp)
         alternate=capacity_variant(transport)
         # A product-independent rewrite, never a table of named products.
-        if state.get("state")=="partial" and not any(o.get("market_id")=="ozon" for o in job["offers"]) and job["state"]=="running" and alternate==transport:
+        if not job.get("_model_comparison") and state.get("state")=="partial" and not any(o.get("market_id")=="ozon" for o in job["offers"]) and job["state"]=="running" and alternate==transport:
             variants=await alternate_search_phrases(original)
             if variants:alternate=variants[0]
         if (state.get("state")=="partial" and not any(o.get("market_id")=="ozon" for o in job["offers"])
@@ -1308,6 +1308,9 @@ async def run_deep_market(job:dict,shop_id:str):
     owned=False
     stream_retail=shop_id in ("wb","ym")
     auto_retail=stream_retail and job.get("policy",{}).get("search_mode","auto")=="auto"
+    discovery=job.get("_browser_discovery",{}) if auto_retail else {}
+    discovery_event=discovery.get(shop_id)
+    other_discovery=[event for shop,event in discovery.items() if shop!=shop_id]
     provisional={}
     try:
         opening=time.monotonic()
@@ -1323,6 +1326,7 @@ async def run_deep_market(job:dict,shop_id:str):
         scan_started=time.monotonic()
         listing = await engine.snapshot(url)
         scan_seconds=round(time.monotonic()-scan_started,3)
+        if discovery_event is not None:discovery_event.set()
         audit = listing.get("audit", {})
         audit["listing_seconds"]=scan_seconds
         audit["browser_open_seconds"]=open_seconds
@@ -1377,6 +1381,14 @@ async def run_deep_market(job:dict,shop_id:str):
                     state["audit"]["model_search_error"]=type(e).__name__
         if stream_retail and selection_search(job):
             job.setdefault("_listing_ledgers",{})[shop_id]=all_cards
+        if owned and any(not event.is_set() for event in other_discovery):
+            # One local browser slot on a small VPS must not be monopolized
+            # by product details before the other marketplace gets a listing.
+            engine.listing_observer=None
+            await engine.close()
+            engine=None
+            owned=False
+            state["audit"]["yielded_browser_after_listing"]=True
         state["audit"]["cheapest_matching_listings"]=listing_audit(all_cards,job["query"],identity_match,job.get("policy",{}).get("max_days",3))
         # Preserve the entire ledger, even cards whose search snippets are
         # truncated or whose price is missing. Only likely accessories can be
@@ -1633,6 +1645,14 @@ async def run_deep_market(job:dict,shop_id:str):
                 state["detail_pages_not_attempted"] = (
                     state.get("detail_pages_not_attempted", 0) + len(batch))
             else:
+                if engine is None:
+                    # Do not rerun discovery: the saved listing is the queue.
+                    state["phase"]="queue"
+                    waiting=time.monotonic()
+                    await asyncio.gather(*(event.wait() for event in other_discovery))
+                    engine,owned=await acquire_retail_browser(job,market)
+                    state["audit"]["detail_browser_wait_seconds"]=round(time.monotonic()-waiting,3)
+                    state["phase"]="details"
                 async def inspect(card):
                     nonlocal reused_details
                     url=card["url"]
@@ -1896,6 +1916,7 @@ async def run_deep_market(job:dict,shop_id:str):
         state["failure_type"] = type(exc).__name__
         job["errors"].append(f"{market}: {type(exc).__name__}")
     finally:
+        if discovery_event is not None:discovery_event.set()
         if engine is not None:
             engine.listing_observer=None
             if owned:await engine.close()
@@ -1911,6 +1932,7 @@ async def coordinate_market_searches(job, initial_search, corrected_search=None)
     followups={}
     attempted=set()
     correction_attempted=set()
+    auto_ozon_lookup=False
     async def retry_spelling(shop,corrected):
         before=dict(job["markets"][shop])
         started=time.monotonic()
@@ -1975,10 +1997,20 @@ async def coordinate_market_searches(job, initial_search, corrected_search=None)
                 queued={}
                 targets=selection_model_targets(comparison_job)
                 if job.get("policy",{}).get("search_mode")=="auto":
-                    # The complete list is useful in explicit deep mode; auto
-                    # must not launch another full browser crawl per SKU.
-                    job.setdefault("timings",{})["model_lookups_deferred"]=len(targets)
-                    targets=[]
+                    # One targeted lookup of an independently discovered SKU
+                    # can recover the otherwise empty but accessible Ozon
+                    # worker. Do not start new Chromium scans for WB/Market.
+                    ozon_state=job["markets"].get("ozon",{})
+                    scanned=ozon_state.get("audit",{}).get("deep",{}).get("scanned",0)
+                    chosen=[]
+                    if (not auto_ozon_lookup and scanned and "ozon" in initial
+                            and initial["ozon"].done()
+                            and not ("ozon" in followups and not followups["ozon"].done())
+                            and not any(o.get("market_id")=="ozon" for o in job["offers"])):
+                        chosen=[target for target in targets if target[0]=="ozon"][:1]
+                        if chosen:auto_ozon_lookup=True
+                    job.setdefault("timings",{})["model_lookups_deferred"]=max(0,len(targets)-len(chosen))
+                    targets=chosen
                 for target in targets:
                     shop,query,code=target
                     if not initial[shop].done() or (shop in followups and not followups[shop].done()) or (shop,code) in attempted:
@@ -2016,6 +2048,8 @@ async def run_job(job: dict):
             requested=job.get("policy",{}).get("comparison_mode","auto")
             job["comparison_kind"]=comparison_kind(job["query"]) if requested=="auto" else requested
             timings["intent_seconds"]=round(time.monotonic()-intent_started,3)
+            if job["policy"].get("search_mode")=="auto" and {"wb","ym"}.issubset(job["shops"]):
+                job["_browser_discovery"]={shop:asyncio.Event() for shop in ("wb","ym")}
             async def execute_market(shop,target=job):
                 market_timing=target.setdefault("timings",{}).setdefault("markets",{}).setdefault(shop,{})
                 market_timing["start_seconds"]=elapsed()
@@ -2095,6 +2129,7 @@ async def run_job(job: dict):
         job.pop("_detail_access_limited",None)
         job.pop("_listing_ledgers",None)
         job.pop("_ledger_reconciled",None)
+        job.pop("_browser_discovery",None)
         TASKS.pop(job["id"], None)
 
 def job_status(job_id: str) -> dict | None:

@@ -792,12 +792,15 @@ class CloudBrowser:
 
     async def close(self):
         try:
-            if self.context:
-                await self.context.close()
-            if self.browser:
-                await self.browser.close()
-            if self.playwright:
-                await self.playwright.stop()
+            # Close every layer even if a disconnected browser/context throws.
+            # Otherwise a failed context close leaks the driver and browser.
+            self.close_failures=[]
+            for resource,method in ((self.context,"close"),(self.browser,"close"),(self.playwright,"stop")):
+                if resource is None:continue
+                try:
+                    await asyncio.wait_for(getattr(resource,method)(),timeout=6)
+                except Exception as exc:
+                    self.close_failures.append(method+":"+type(exc).__name__)
         finally:
             try:
                 await self.stop_display()
