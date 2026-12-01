@@ -20,5 +20,9 @@ jobs:
       - run: pip install -r requirements.txt
       - run: python -m playwright install --with-deps chromium
       - run: python -m unittest server.test_human_navigation.HumanStorefrontTests.test_yandex_brand_filter_and_cheapest_sort_via_ui
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --prefix deploy --no-save --ignore-scripts cheerio@1.0.0
       - run: node --check deploy/retail-firstparty-service.mjs
       - run: node deploy/test-retail-firstparty.mjs
