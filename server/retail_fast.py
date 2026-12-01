@@ -116,6 +116,7 @@ def retain_unresolved(job,shop,card,*,verified_detail=False):
     entry={"market_id":shop,"url":url,"title":title[:240],"price":p,
            "delivery_days":n,"delivery":str(delivery.get("date") or card.get("delivery_hint") or "")[:100],
            "image_url":str(card.get("image_url") or card.get("image") or "")[:900],
+           "condition":("Цена с картой магазина" if verified_detail and type(card.get("regular")) in (int,float) and card["regular"]>p else str(card.get("price_condition") or "")[:100]),
            **purchase_metadata(card),
            "verified_detail":bool(verified_detail),"identity_status":"unresolved",
            "identity_verified_ai":False}

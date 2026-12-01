@@ -1057,6 +1057,98 @@ async def run_browser_fallback(job,shop_id):
         state["best_verified"]=min((o["price"] for o in survivors if o.get("verified_detail")),default=0)
         if survivors:state["state"]="partial"
 
+def typed_model_key(query, card):
+    """Use only the sold object's own typed fields, never a seller SKU.
+
+    The query must specify exactly the observed manufacturer and model.
+    Additional buyer requirements cannot be inferred from these three fields.
+    """
+    if card.get("identity_metadata_source")!="product_record":return None
+    brand=normalize(str(card.get("brand") or ""))
+    model=normalize(str(card.get("manufacturer_model") or ""))
+    category=normalize(str(card.get("category") or ""))
+    if not all((brand,model,category)):return None
+    if not any(c.isdigit() for c in model):return None
+    if physical_specs(query) or general_specs(query) or capacities(query) or explicit_pack_counts(query):return None
+    q=retail_terms(query,query=True)
+    b=retail_terms(brand)
+    md=retail_terms(model)
+    if not b or not md or q!=b|md:return None
+    return (brand,model,category)
+
+
+def typed_model_candidate(query, card, key):
+    if typed_model_key(query,card)!=key:return False
+    title=str(card.get("title",""))
+    if not title or retail_identity_evidence(query,title)=="conflict":return False
+    if semantic_identity._explicit_conflict(query,str(card.get("context",""))):return False
+    # Positive heading evidence: the exact requested model is actually
+    # stated OR the named sold category is stated without another model.
+    # A model found only in a compatibility target is not positive evidence.
+    brand,model,category=key
+    relation=re.search(r"\b(?:для|for|compatible with|совместим\w* с)\b",normalize(title))
+    if relation:return False
+    if sold_object_relation_conflict(model,title):return False
+    terms=retail_terms(title)
+    md=retail_terms(model)
+    if (terms&_RETAIL_EDITION)!=(md&_RETAIL_EDITION):return False
+    if not lexical_missing(md,terms):return True
+    # Do not supply a missing or different numbered model from free text.
+    if any(any(c.isdigit() for c in w) for w in terms):return False
+    return not lexical_missing(retail_terms(category),terms)
+
+
+def reconcile_typed_model(job):
+    """Second pass over existing observations; no new model or network call.
+
+    Only independent, already accepted records can establish an anchor.
+    An ambiguous anchor or contradictory product-page evidence is fail-closed.
+    Never upgrade price provenance or use an unresolved offer to prune search.
+    """
+    from .retail_fast import amount
+    query=job.get("_query_spelling",{}).get("query") or job.get("query","")
+    groups={}
+    for o in job.get("offers",[]):
+        key=typed_model_key(query,o)
+        if key and typed_model_candidate(query,o,key) and retail_card_match(query,o):
+            groups.setdefault(key,[]).append(o)
+    # A contradictory category/model among otherwise accepted records must
+    # not be resolved by a popularity vote.
+    if len(groups)!=1:return 0
+    key,anchors=next(iter(groups.items()))
+    if len({canonical(o["url"]) for o in anchors if o.get("url")})<2 or not any(o.get("verified_detail") for o in anchors):return 0
+    existing={(o.get("market_id"),canonical(o["url"])) for o in job["offers"] if o.get("url")}
+    changed=set()
+    count=0
+    for (shop,url),card in job.get("_unresolved_catalog",{}).items():
+        if (shop,canonical(url)) in existing or not typed_model_candidate(query,card,key):continue
+        if not amount(card.get("price")) or type(card.get("delivery_days")) is not int or card["delivery_days"]<0:continue
+        detail=job.get("_detail_cache",{}).get(shop,{}).get(url)
+        if isinstance(detail,dict) and detail.get("state")=="ok":
+            heading=detail.get("heading") or detail.get("title")
+            if not heading or not typed_model_candidate(query,{**detail,"title":heading},key):continue
+        if shop not in job.get("markets",{}):continue
+        # The unresolved ledger did not certify checkout price or region.
+        # Keep the original observed price, condition and arrival date.
+        job["offers"].append({**card,"identity_status":"matched",
+            "identity_evidence":"corroborated_product_record",
+            "verified_detail":False,"identity_verified_ai":False,
+            "note":"Модель сверена по структурированным данным; цена не подтверждена отдельно"})
+        existing.add((shop,canonical(url)))
+        changed.add(shop)
+        count+=1
+    max_days=job.get("policy",{}).get("max_days",3)
+    for shop in changed:
+        merge_market_offers(job,shop)
+        state=job["markets"][shop]
+        timely=[o["price"] for o in job["offers"] if o.get("market_id")==shop and type(o.get("delivery_days")) is int and 0<=o["delivery_days"]<=max_days]
+        state["best_found"]=min(timely,default=0)
+        state["coverage_complete"]=False
+        state.setdefault("audit",{})["typed_model_reconciliation"]=count
+        if state.get("state")=="complete":state["state"]="partial"
+    return count
+
+
 def merge_market_offers(job,shop_id):
     from .retail_fast import days
     unique={}
@@ -2585,6 +2677,8 @@ async def run_job(job: dict):
                                          message="Быстрый поиск не завершён; сохранены найденные предложения")
             else:
                 await coordinate_market_searches(job,safe_market,corrected_search=corrected_market)
+            if job["state"]=="running":
+                timings["typed_models_reconciled"]=reconcile_typed_model(job)
         if job["state"] == "running":
             job["state"] = "finished"
     except asyncio.CancelledError:
