@@ -1,0 +1,46 @@
+name: Live native retail pipeline smoke
+on:
+  pull_request:
+    paths:
+      - 'server/mobile_cloud.py'
+      - 'server/cloud_browser.py'
+      - 'server/retail_fast.py'
+      - 'tests/probe_native_live.py'
+      - '.github/workflows/native-live-smoke.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  public-storefront:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        shop: [wb, ym, ozon]
+    env:
+      CLOUD_BROWSER_ENABLED: "true"
+      CLOUD_BROWSER_HEADFUL: "true"
+      CLOUD_BROWSER_HUMAN_FLOW: "true"
+      CLOUD_BROWSER_PERSISTENT: "true"
+      CLOUD_BROWSER_PROFILE_DIR: /tmp/marketradar-live-smoke
+      MARKETRADAR_RETAIL_FAST: "true"
+      CLOUD_SEMANTIC_MARKETS: ""
+      MARKETRADAR_AI_PROVIDER: ""
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -m playwright install --with-deps chromium
+      - name: Run real native storefront search and record observed prices
+        run: xvfb-run -a env PYTHONPATH=. python tests/probe_native_live.py "${{ matrix.shop }}" "Яндекс Станция Мини 3 Про"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-live-${{ matrix.shop }}
+          path: live-search-evidence.json
+          if-no-files-found: warn

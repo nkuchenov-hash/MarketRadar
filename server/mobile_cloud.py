@@ -2465,9 +2465,6 @@ async def coordinate_market_searches(job, initial_search, corrected_search=None)
     followups={}
     attempted=set()
     correction_attempted=set()
-    automatic_started=time.monotonic()
-    automatic_budget=float(job.get("timings",{}).get("automatic_budget_seconds",60))
-    automatic_lookup_seconds=6.0
     async def retry_spelling(shop,corrected,*,transport_only=False):
         before=dict(job["markets"][shop])
         started=time.monotonic()
@@ -2506,8 +2503,6 @@ async def coordinate_market_searches(job, initial_search, corrected_search=None)
             timings.setdefault("spelling_retries",{})[shop]=elapsed
             if shop=="ozon":timings["spelling_retry_seconds"]=elapsed
     async def compare(targets):
-        nonlocal automatic_lookup_seconds
-        started=time.monotonic()
         try:
             corrected=job.get("_query_spelling",{}).get("query",job["query"])
             await compare_discovered_model({**job,"query":corrected},targets)
@@ -2517,9 +2512,6 @@ async def coordinate_market_searches(job, initial_search, corrected_search=None)
             state=job["markets"][targets[0][0]]
             state.update(state="partial",phase="done",coverage_complete=False,
                          message="Дополнительное сравнение не завершено")
-        finally:
-            if len(targets)==1 and targets[0][0]=="ozon":
-                automatic_lookup_seconds=max(2.0,round(time.monotonic()-started,3))
     try:
         while job["state"]=="running":
             corrected=job.get("_query_spelling",{}).get("query")
@@ -2553,18 +2545,15 @@ async def coordinate_market_searches(job, initial_search, corrected_search=None)
                 queued={}
                 targets=selection_model_targets(comparison_job)
                 if job.get("policy",{}).get("search_mode")=="auto":
-                    # Spend available time on distinct, observed compatible
-                    # models, not an arbitrary one-model limit. Launch one
-                    # lookup at a time; update cost estimate on completion.
+                    # Compare distinct observed models sequentially on Ozon.
+                    # A slow first result does not cancel later comparisons.
                     # Never start extra Chromium crawls for WB/Market.
                     ozon_state=job["markets"].get("ozon",{})
                     audit=ozon_state.get("audit",{})
                     scanned=audit.get("deep",{}).get("scanned",0)
-                    remaining=automatic_budget-(time.monotonic()-automatic_started)
                     chosen=[]
                     if (scanned and "ozon" in initial and initial["ozon"].done()
-                            and not ("ozon" in followups and not followups["ozon"].done())
-                            and remaining>=automatic_lookup_seconds+3):
+                            and not ("ozon" in followups and not followups["ozon"].done())):
                         chosen=[target for target in targets if target[0]=="ozon"
                                 and (target[0],target[2]) not in attempted][:1]
                     job.setdefault("timings",{})["model_lookups_deferred"]=sum(
@@ -2603,11 +2592,11 @@ async def run_job(job: dict):
             sampler=asyncio.create_task(sample_job_resources(resources))
             original=job.get("original_query",job["query"])
             intent_started=time.monotonic()
-            from .product_taxonomy import configured_index
             try:
-                # Configured snapshot is prewarmed by the server lifespan.
-                # Standalone tests and unconfigured workers remain supported.
+                # An optional taxonomy must never prevent an unconfigured
+                # worker from accepting ordinary shopper requests.
                 if os.getenv("MARKETRADAR_TAXONOMY_RU") and os.getenv("MARKETRADAR_TAXONOMY_EN"):
+                    from .product_taxonomy import configured_index
                     job["_taxonomy_index"]=await asyncio.to_thread(configured_index)
             except Exception as exc:
                 timings["taxonomy_error"]=type(exc).__name__
@@ -2664,19 +2653,9 @@ async def run_job(job: dict):
                     await run_public_catalog(branch,branch["markets"][shop],shop,retail_exact_product)
                 else:
                     await safe_market(shop,branch)
-            if job["policy"].get("search_mode")=="auto":
-                budget=max(15,min(120,int(os.getenv("MARKETRADAR_AUTO_BUDGET_SECONDS","60"))))
-                timings["automatic_budget_seconds"]=budget
-                try:
-                    await asyncio.wait_for(coordinate_market_searches(job,safe_market,corrected_search=corrected_market),timeout=max(.1,budget-elapsed()))
-                except asyncio.TimeoutError:
-                    timings["automatic_budget_reached"]=True
-                    for state in job["markets"].values():
-                        if state.get("state") in ("pending","searching","checking"):
-                            state.update(state="partial",phase="done",coverage_complete=False,
-                                         message="Быстрый поиск не завершён; сохранены найденные предложения")
-            else:
-                await coordinate_market_searches(job,safe_market,corrected_search=corrected_market)
+            # No wall-clock limit on the shopper job. Individual transports
+            # retain their network error/timeout handling and cancellation.
+            await coordinate_market_searches(job,safe_market,corrected_search=corrected_market)
             if job["state"]=="running":
                 timings["typed_models_reconciled"]=reconcile_typed_model(job)
         if job["state"] == "running":
