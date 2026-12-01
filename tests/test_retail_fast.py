@@ -1741,3 +1741,54 @@ def test_ozon_live_spelling_update_changes_identity_gate_without_removing_produc
     assert audit["rejection_examples"][0]["title"]==wrong["name"]
     assert audit["rejection_examples"][0]["missing_terms"]==["лезвия"]
     assert job["query"]==original
+
+
+def test_actual_ozon_shaving_titles_keep_replacements_not_razors():
+    from server import mobile_cloud as m
+    query="Лезвия Gillette ProGlide"
+    positives=[
+        "GILLETTE Кассеты для бритья Fusion Proglide, 2 шт.",
+        "GILLETTE Кассеты для бритья Fusion Proglide Power, 4 шт.",
+        "GILLETTE Кассеты для бритья Fusion Proglide, 8 шт.",
+        "Cменные кассеты Gillette Fusion ProGlide для мужской бритвы, 2 шт, с 5 лезвиями",
+    ]
+    negatives=[
+        "Gillette Набор для бритья мужской подарочный: бритва Fusion5 ProGlide с 1 сменной кассетой и косметичкой",
+        "GILLETTE Станок для бритья Fusion ProGlide Flexball, 2 сменные кассеты",
+        "Мужская бритва Gillette Fusion5 ProGlide, с 3 сменными кассетами, 5 лезвий",
+        "Бритва Gillette Fusion ProGlide с лезвиями и косметичкой",
+        "GILLETTE Кассеты для бритья Fusion Mach3, 4 шт.",
+        "Gillette ProGlide кассеты для принтера, 4 шт.",
+    ]
+    for title in positives:
+        assert m.retail_exact_product(query,title),title
+    for title in negatives:
+        assert not m.retail_exact_product(query,title),title
+    assert m.retail_exact_product(query+" 4 шт",positives[1])
+    assert not m.retail_exact_product(query+" 4 шт",positives[0])
+    assert not m.retail_exact_product(query+" 4 шт",positives[2])
+    assert not m.retail_exact_product("Лезвия Makita A123","Кассеты Makita A123 для принтера")
+    assert not m.retail_exact_product("Лезвия для резака","Кассеты для бритья")
+
+
+def test_ozon_stream_preserves_actual_shaving_synonym_prices(monkeypatch):
+    from server import mobile_cloud as m
+    import httpx
+    monkeypatch.setenv("MARKETRADAR_OZON_MCP_URL","http://worker")
+    q="Лезвия Gillette ProGlide"
+    good={"name":"GILLETTE Кассеты для бритья Fusion Proglide, 2 шт.",
+          "url":"https://www.ozon.ru/product/272826342/","price":1262,
+          "delivery":{"days":3,"fee":0,"date":"через 3 дня"}}
+    bad={**good,"name":"GILLETTE Станок для бритья Fusion ProGlide Flexball, 2 сменные кассеты",
+         "url":"https://www.ozon.ru/product/392021606/","price":989}
+    def handler(req):
+        if req.url.path=="/health":return httpx.Response(200,json={"streaming":True,"comparisonKinds":["selection","model"]})
+        return httpx.Response(200,json={"offers":[good,bad],"audit":{"comparisonKind":"selection","candidates":2,"checked":2}})
+    client=httpx.AsyncClient
+    monkeypatch.setattr(httpx,"AsyncClient",lambda **kw:client(transport=httpx.MockTransport(handler),**kw))
+    async def legacy(*args):raise AssertionError("legacy")
+    job={"query":q,"state":"running","comparison_kind":"selection","offers":[],"errors":[]}
+    state={}
+    asyncio.run(r.run_ozon_progressive(job,state,m.retail_exact_product,legacy))
+    assert [(o["price"],o["delivery_days"]) for o in job["offers"]]==[(1262,3)]
+    assert state["audit"]["offer_rejections"]=={"identity":1}

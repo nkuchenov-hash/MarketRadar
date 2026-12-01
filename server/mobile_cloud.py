@@ -337,11 +337,60 @@ def sold_object_relation_conflict(query,title):
     return False
 
 
+# Scoped sold-object vocabulary. This is not a brand/model table or an
+# inference result: it covers explicit shaving terminology only. Do not
+# equate every cassette, cartridge, or blade across unrelated categories.
+_SHAVE_CARTRIDGE=re.compile(r"\bкассет(?:а|ы|у|ой|ами|ам|е)?\b")
+_SHAVE_BLADE=re.compile(r"\bлезви(?:е|я|й|ю|ям|ями|ях|ем)\b")
+_SHAVE_DEVICE=re.compile(r"\b(?:бритв(?:а|ы|у|ой|е|енный|енная|енные)|станок|станки|станка|набор)\b")
+_SHAVE_CONTEXT=re.compile(r"\b(?:брить[а-я]*|бритв[а-я]*|бритвен[а-я]*|сменн[а-я]*)\b")
+_SHAVE_RELATION=re.compile(r"\b(?:с|with|в комплекте с|в наборе с)\b")
+
+def replacement_shaving_evidence(query,title):
+    qtext,ttext=normalize(query),normalize(title)
+    blade=_SHAVE_BLADE.search(qtext)
+    cassette=_SHAVE_CARTRIDGE.search(qtext)
+    if not (blade or cassette):return None
+    if _SHAVE_DEVICE.search(qtext) and not re.search(r"\b(?:для|for)\b",qtext):
+        return None
+    # Require explicit shaving context or an independently matching named
+    # product line; the word "cassette" alone is not sufficient.
+    named=set(re.findall(r"(?<![\w-])[a-z][a-z-]{2,}(?![\w-])",qtext))-_RETAIL_FILLER
+    named={w for w in named if w not in {"wifi","bluetooth","smart","zigbee","matter"}}
+    title_names=set(re.findall(r"(?<![\w-])[a-z][a-z-]{2,}(?![\w-])",ttext))
+    anchored=len(named)>=2 and named.issubset(title_names)
+    # "сменные" alone does not identify shaving (printer cartridges,
+    # industrial cutting blades, and other replaceable parts also exist).
+    if not re.search(r"\b(?:брить[а-я]*|бритв[а-я]*|бритвен[а-я]*)\b",qtext+" "+ttext):
+        return None
+    if not anchored and not re.search(r"\b(?:брить[а-я]*|бритв[а-я]*|бритвен[а-я]*)\b",qtext):
+        return None
+    replacement=_SHAVE_CARTRIDGE.search(ttext)
+    blade_title=_SHAVE_BLADE.search(ttext)
+    device=_SHAVE_DEVICE.search(ttext)
+    sold=replacement or blade_title
+    if device and (sold is None or device.start()<sold.start()):
+        # A razor or gift set with spare cartridges is still a razor/set.
+        return "conflict"
+    if not sold:return None
+    relation=_SHAVE_RELATION.search(ttext)
+    if relation and relation.start()<sold.start():return "conflict"
+    if blade and replacement:return "blade_alias"
+    if cassette and blade_title and not replacement:return "blade_only"
+    return None
+
 def retail_identity_evidence(query, title):
     """Match, missing evidence, or explicit conflict, independently of discovery."""
     q,t=retail_terms(query,query=True),retail_terms(title)
     if not q or not t:return "unknown"
     qtext,ttext=normalize(query),normalize(title)
+    shaving=replacement_shaving_evidence(query,title)
+    if shaving=="conflict":return "conflict"
+    if shaving=="blade_alias":
+        # Treat the explicit replacement cartridge as the requested shaving
+        # blade, retaining every brand, model, number and other constraint.
+        q_blades={w for w in q if _SHAVE_BLADE.fullmatch(w)}
+        t=t|q_blades
     if sold_object_relation_conflict(query,title):return "conflict"
     requested_pack,observed_pack=explicit_pack_counts(query),explicit_pack_counts(title)
     if requested_pack and not requested_pack.issubset(observed_pack):
