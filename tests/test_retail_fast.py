@@ -1649,3 +1649,15 @@ def test_auto_discovery_with_only_unknown_delivery_still_yields(monkeypatch):
     assert observe(cards,False)
     assert state["listing_unknown_delivery_matches"]==1
     assert not job["offers"]
+
+
+def test_local_model_is_explicitly_configured_and_rewrite_cannot_add_units(monkeypatch):
+    from server import mobile_cloud as m, agent
+    monkeypatch.setenv("MARKETRADAR_AI_PROVIDER","local")
+    monkeypatch.delenv("MARKETRADAR_LOCAL_AI_URL",raising=False)
+    assert not m.query_model_available()
+    monkeypatch.setenv("MARKETRADAR_LOCAL_AI_URL","http://private-inference:8080")
+    assert m.query_model_available()
+    async def invent(*args):return m.QueryIntent(search_query="Кружка 350 мл",confident=True)
+    monkeypatch.setattr(agent,"model_json",invent)
+    assert asyncio.run(m.interpret_query("Кружка 350"))==("Кружка 350","literal")

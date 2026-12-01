@@ -72,7 +72,7 @@ def obvious_intent(query:str)->str:
 
 def query_model_available():
     provider=os.getenv("MARKETRADAR_AI_PROVIDER","").strip().lower()
-    return (provider=="api" and bool(os.getenv("OPENAI_API_KEY","").strip())) or provider=="codex"
+    return (provider=="api" and bool(os.getenv("OPENAI_API_KEY","").strip())) or provider=="codex" or (provider=="local" and bool(os.getenv("MARKETRADAR_LOCAL_AI_URL","").strip()))
 
 
 class QueryAlternatives(BaseModel):
@@ -123,7 +123,7 @@ async def interpret_query(query:str):
         if result.confident and 3<=len(candidate)<=180 and re.findall(r'\d+',candidate)==re.findall(r'\d+',query):
             # Preserve explicit alphanumeric SKU/model identifiers.
             ids=re.findall(r'(?i)\b(?=[a-z0-9-]*[a-z])(?=[a-z0-9-]*\d)[a-z0-9-]{3,}\b',query)
-            if all(x.lower() in candidate.lower() for x in ids) and (not physical_specs(query) or physical_specs(query)==physical_specs(candidate)) and (not capacities(query) or capacities(query)==capacities(candidate)) and (not explicit_pack_counts(query) or explicit_pack_counts(query)==explicit_pack_counts(candidate)):
+            if all(x.lower() in candidate.lower() for x in ids) and physical_specs(query)==physical_specs(candidate) and capacities(query)==capacities(candidate) and explicit_pack_counts(query)==explicit_pack_counts(candidate):
                 return candidate,"model"
     except Exception:
         pass
@@ -444,7 +444,7 @@ def retail_card_match(query,card):
     if comparison_kind(query)!="selection" or retail_identity_evidence(query,title)=="conflict":return False
     missing=q-retail_terms(title)
     if not missing or not missing.issubset({"алиса","wifi"}):return False
-    if "алиса" in missing and not re.search(r"\b(?:работает с|совместим[а-я]* с|поддерживает|управление через|голосов[а-я]* управлен[а-я]* через)\s+(?:яндекс\s+)?алис[а-я]*\b",c):return False
+    if "алиса" in missing and not re.search(r"\b(?:работает с|совместим[а-я]* с|поддерживает|поддержка|управление через|голосовой помощник|голосов[а-я]* управлен[а-я]* через)\s+(?:яндекс\s+)?алис[а-я]*\b",c):return False
     if "wifi" in missing and not re.search(r"\b(?:wi\s*fi|вай\s*фай)\b",c):return False
     return True
 
@@ -1513,6 +1513,8 @@ async def run_deep_market(job:dict,shop_id:str):
                         reference=shared_verified_frontier(job,shop_id,job.get("policy",{}).get("max_days",3))
                         if reference:
                             batch=[c for c in batch if not c.get("price") or c["price"]<=reference[0]*1.05]
+                    if auto_retail and not job.get("policy",{}).get("allow_late",False):
+                        batch=[c for c in batch if delivery_days(c) is None or delivery_days(c)<=job.get("policy",{}).get("max_days",3)]
                     if not batch:continue
                     if auto_retail and selection_search(job):
                         # Deterministic complete evidence does not need repeated NLI.

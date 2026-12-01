@@ -91,8 +91,9 @@ export async function findOffers({query,alternateQuery,city,maxDays=3,lateRatio=
   const rejected={listing_identity:0,detail_identity:0,detail_unavailable:0};
   const started=Date.now();
   const budget=45000;
-  const featureless=words(query).filter(w=>!filler.has(w)&&!features.has(w)).join(" ");
-  const retrievalQuery=selection&&featureless.length>=3&&words(query).some(w=>features.has(w))?featureless:query;
+  // The storefront's own semantic ranking is useful. Keep the requested
+  // features in its query; only the internal discovery gate is relaxed.
+  const retrievalQuery=query;
   let location=await api.getLocation();
   if(city && canon(location?.city)!==canon(city)) {await api.setCity(city);location=await api.getLocation();}
   if(city && canon(location?.city)!==canon(city)) throw new Error('Requested delivery city not confirmed');

@@ -84,6 +84,9 @@ def codex_status():
 def ai_status():
     provider=os.getenv('MARKETRADAR_AI_PROVIDER','codex').strip().lower()
     if provider=='codex':return codex_status()
+    if provider=='local':
+        ok=bool(os.getenv('MARKETRADAR_LOCAL_AI_URL','').strip())
+        return ok,'Локальный ИИ настроен; требуется проверка модели' if ok else 'Локальный ИИ не настроен'
     if provider=='api':
         ok=bool(os.getenv('OPENAI_API_KEY','').strip())
         return ok,'Серверный API подключён' if ok else 'Серверный API-ключ не настроен'
@@ -143,7 +146,27 @@ async def codex_model_json(system:str,user:str,schema:type[BaseModel]):
             raise RuntimeError('Ответ Codex не соответствует схеме: '+str(exc)[:170]) from exc
 
 
+async def local_model_json(system:str,user:str,schema:type[BaseModel]):
+    # Operator-configured internal service, never a URL from a search query.
+    from urllib.parse import urlparse
+    endpoint=os.getenv("MARKETRADAR_LOCAL_AI_URL","").strip().rstrip("/")
+    parsed=urlparse(endpoint)
+    if parsed.scheme not in ("http","https") or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise RuntimeError("Некорректный адрес локального ИИ")
+    payload={"model":os.getenv("MARKETRADAR_LOCAL_AI_MODEL","local"),
+        "messages":[{"role":"system","content":system},{"role":"user","content":user}],
+        "temperature":0,"max_tokens":384,"stream":False,
+        "chat_template_kwargs":{"enable_thinking":False},
+        "response_format":{"type":"json_schema","json_schema":{"name":"market_radar","strict":True,"schema":schema.model_json_schema()}}}
+    async with httpx.AsyncClient(timeout=httpx.Timeout(12,connect=2),trust_env=False,follow_redirects=False) as client:
+        response=await client.post(endpoint+"/v1/chat/completions",json=payload)
+        response.raise_for_status()
+        return schema.model_validate_json(response.json()["choices"][0]["message"]["content"])
+
+
 async def model_json(system:str, user:str, schema:type[BaseModel]):
+    if os.getenv('MARKETRADAR_AI_PROVIDER','codex').strip().lower()=='local':
+        return await local_model_json(system,user,schema)
     if os.getenv('MARKETRADAR_AI_PROVIDER','codex').strip().lower()=='codex':
         return await codex_model_json(system,user,schema)
     if os.getenv('MARKETRADAR_AI_PROVIDER','codex').strip().lower()!='api':
