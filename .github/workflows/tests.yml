@@ -4,6 +4,12 @@ on:
     branches: [main, performance-next, retrieval-next]
   pull_request:
 jobs:
+  retrieval-recall:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: node --check deploy/ozon-service-core.mjs
+      - run: node deploy/test-retrieval-recall.mjs
   python-tests:
     runs-on: ubuntu-latest
     steps:
