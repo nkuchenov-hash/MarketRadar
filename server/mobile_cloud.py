@@ -218,12 +218,21 @@ _RETAIL_ACCESSORY=re.compile(r"\b(?:чех[оа]л[а-я]*|насадк[а-я]*|
     r"блок питания|сменный корпус|муляж|макет|реплика|упаковка|пленк[а-я]*|"
     r"аккумулятор|батарея|пауэрбанк|powerbank|накладк[а-я]*|case|replacement)\b")
 
-def retail_terms(value, *, query=False):
+def retail_token_sequence(value):
     value=normalize(match_text(value,general_quantities=True))
     value=re.sub(r"\bwi\s+fi\b|\bвай\s*фай\b","wifi",value)
     value=re.sub(r"(?<=\d)(?=(?!tb\b|gb\b)[a-zа-я])|(?<=[a-zа-я])(?=\d)", " ", value)
-    terms={_RETAIL_ALIASES.get(w,w) for w in value.split()}
+    return [_RETAIL_ALIASES.get(w,w) for w in value.split()]
+
+def retail_terms(value, *, query=False):
+    terms=set(retail_token_sequence(value))
     return terms-_RETAIL_FILLER if query else terms
+
+def edition_number_pairs(value):
+    """Preserve the relationship between a numbered model and its edition."""
+    words=retail_token_sequence(value)
+    return {(a,b) for a,b in zip(words,words[1:]) if a.isdecimal() and b in _RETAIL_EDITION}
+
 
 # General grammatical endings only: no product classes, brands, or aliases.
 # Preserve Latin identifiers, digits, editions, and explicit physical units.
@@ -590,6 +599,10 @@ def retail_identity_evidence(query, title):
     if capacity and observed and not capacity.issubset(observed):
         return "conflict"
     if any(not values.issubset(actual.get(kind,set())) for kind,values in requested.items()) or not capacity.issubset(observed):
+        return "unknown"
+    # A matching numeral elsewhere (e.g. pack size or wattage) cannot
+    # supply the number belonging to a requested model edition.
+    if not edition_number_pairs(query).issubset(edition_number_pairs(title)):
         return "unknown"
     missing=lexical_missing(q,t)
     # A literal independent anchor must corroborate grammatical evidence
@@ -994,6 +1007,7 @@ async def run_parallel_retail(job,shop_id,endpoint,deep_runner=None):
                             "engine_states":{k:x.get("state") for k,x in snapshots.items()},
                             "engine_phases":{k:x.get("phase") for k,x in snapshots.items()},
                             "engine_failures":{k:x.get("failure_type") for k,x in snapshots.items() if x.get("failure_type")},
+                            "engine_diagnostics":{k:x.get("audit",{}).get("failure_code") for k,x in snapshots.items() if x.get("audit",{}).get("failure_code")},
                             "engine_listing_counts":{k:{field:x[field] for field in ("matching_cards","listing_identity_matches","listing_timely_matches","listing_late_matches","listing_unknown_delivery_matches","auto_discovery_seconds","identity_ai_checked","detail_total") if field in x} for k,x in snapshots.items()},
                             "coverageComplete":False},
                      message=f"Найдено предложений: {len(eligible)}" if finished else "Быстрый и расширенный поиск")
@@ -1092,7 +1106,8 @@ def typed_model_candidate(query, card, key):
     terms=retail_terms(title)
     md=retail_terms(model)
     if (terms&_RETAIL_EDITION)!=(md&_RETAIL_EDITION):return False
-    if not lexical_missing(md,terms):return True
+    if not lexical_missing(md,terms):
+        return edition_number_pairs(model).issubset(edition_number_pairs(title))
     # Do not supply a missing or different numbered model from free text.
     if any(any(c.isdigit() for c in w) for w in terms):return False
     return not lexical_missing(retail_terms(category),terms)

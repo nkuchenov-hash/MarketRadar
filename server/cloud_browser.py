@@ -15,6 +15,12 @@ from urllib.parse import urljoin, urlparse, parse_qsl, urlencode, urlunparse
 from .core import host_allowed, market_of, is_product_link, canonical, BLOCK_WORDS
 
 
+def browser_failure_code(exc):
+    """Expose the transport error class/code, never a request URL or secret."""
+    match=re.search(r"\b(?:net::)?ERR_[A-Z0-9_]{3,80}\b",str(exc))
+    return match.group(0) if match else type(exc).__name__
+
+
 def available():
     if os.getenv("CLOUD_BROWSER_ENABLED", "false").lower() not in ("1", "true", "yes"):
         return False, "Облачный браузер ещё не развёрнут на сервере"
@@ -1412,6 +1418,7 @@ class CloudBrowser:
                 "coverage_complete": False,
                 "audit": {
                     "failure_stage": "browser_snapshot",
+                    "failure_code": browser_failure_code(exc),
                     "raw_seen": raw_count,
                     "unique_products": len(ledger),
                     "network_products": network_count,
