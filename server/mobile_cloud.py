@@ -287,6 +287,81 @@ def effective_catalog_query(job,shop,cards,actual_url=""):
     return original
 
 
+def observed_equivalent_phrases(query,cards):
+    """Propose, never accept, possible alternate sold-object names."""
+    if comparison_kind(query)=="model":return []
+    parts=list(re.finditer(r"[^\W_]+",query))
+    meaningful=[p for p in parts if p.group().casefold() not in _RETAIL_FILLER]
+    if len(meaningful)<2:return []
+    # Restrict automatic paraphrases to the first descriptive token. All
+    # remaining tokens, including compatibility targets, stay unchanged.
+    head=meaningful[0]
+    word=head.group().casefold()
+    if not word.isalpha() or len(word)<3 or word in _RETAIL_EDITION:return []
+    required=retail_terms(query,query=True)-retail_terms(head.group(),query=True)
+    anchors={x for x in required if len(x)>=4 and not x.isdecimal() and x not in _RETAIL_EDITION}
+    if not anchors:return []
+    support={}
+    for card in cards:
+        title=str(card.get("title",""))
+        u=card.get("url")
+        if not u or retail_identity_evidence(query,title)=="conflict":continue
+        if not required.issubset(retail_terms(title)):continue
+        if word in {x.casefold() for x in str(card.get("brand","")).split()}:continue
+        title_words=re.findall(r"[^\W_]+",title.casefold())
+        # Prefer words naming the product rather than late descriptors.
+        first_anchor=next((i for i,w in enumerate(title_words) if retail_terms(w)&anchors),len(title_words))
+        for alternative in title_words[:min(first_anchor,4)]:
+            if (alternative==word or alternative in _RETAIL_FILLER or alternative in _RETAIL_EDITION or
+                    not alternative.isalpha() or len(alternative)<3 or alternative.isascii()!=word.isascii() or
+                    alternative in required):continue
+            phrase=query[:head.start()]+alternative+query[head.end():]
+            if (not explicit_numbers_preserved(query,phrase) or physical_specs(query)!=physical_specs(phrase)
+                    or capacities(query)!=capacities(phrase) or explicit_pack_counts(query)!=explicit_pack_counts(phrase)):continue
+            support.setdefault(phrase,set()).add(u)
+    return [p for p,urls in sorted(support.items(),key=lambda item:(-len(item[1]),item[0])) if len(urls)>=3][:6]
+
+
+def collect_semantic_proposals(job,shop,cards,query):
+    shared=job.get("_query_spelling")
+    if shared is None or job.get("_model_comparison") or len(cards)<3:return
+    if any(o.get("market_id")==shop for o in job.get("offers",[])):return
+    prior=shared.setdefault("semantic_sample_sizes",{})
+    old=prior.get(shop,0)
+    if old and len(cards)-old<24:return
+    prior[shop]=len(cards)
+    if any(retail_card_match(query,c) for c in cards):return
+    phrases=observed_equivalent_phrases(query,cards)
+    if phrases:
+        existing=shared.setdefault("semantic_proposals",{})
+        bucket=existing.setdefault(query,[])
+        bucket[:]=list(dict.fromkeys(bucket+phrases))[:6]
+
+
+def semantic_score_positive(scores):
+    # Conservative bidirectional NLI evidence; uncertain or contradictory
+    # results do not authorize a change to the requested product.
+    ts,ta,td,cs,ca,cd=scores
+    return (ts>=.45 and cs>=.45 and ts-max(ta,td)>=.18 and cs-max(ca,cd)>=.18)
+
+
+async def approve_observed_phrase(query,phrases):
+    if not phrases:return ""
+    model_dir=Path(os.getenv("CLOUD_SEMANTIC_MODEL_DIR","/app/identity-model"))
+    if not (model_dir/"model.onnx").is_file():return ""
+    try:
+        # A tiny batch of candidate paraphrases, not all marketplace cards.
+        scores=await asyncio.to_thread(semantic_identity._scores,query,[{"title":p,"context":p} for p in phrases])
+        positive=[p for p,score in zip(phrases,scores) if semantic_score_positive(score)]
+        approved=[]
+        for phrase in positive:
+            reverse=await asyncio.to_thread(semantic_identity._scores,phrase,[{"title":query,"context":query}])
+            if reverse and semantic_score_positive(reverse[0]):approved.append(phrase)
+        # Multiple competing interpretations are ambiguous.
+        return approved[0] if len(approved)==1 else ""
+    except Exception:return ""
+
+
 def explicit_pack_counts(text):
     return {int(n) for n in re.findall(r"(?<!\d)(\d{1,5})\s*(?:шт(?:ук[аи]?)?|pcs|pieces|ед(?:иниц[аы]?)?)\b",normalize(text))}
 
@@ -1216,6 +1291,7 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True,url_p
         nonlocal quiet,reference_started,last_query
         if job["state"]!="running":return True
         effective=effective_catalog_query(job,shop_id,cards,url_provider() if url_provider else "")
+        collect_semantic_proposals(job,shop_id,cards,effective)
         if effective!=last_query:
             identity_cache.clear()
             last_query=effective
@@ -1327,6 +1403,7 @@ async def run_deep_market(job:dict,shop_id:str):
         all_cards = listing.get("links", [])
         if stream_retail:
             effective=effective_catalog_query(job,shop_id,all_cards,listing.get("url",""))
+            collect_semantic_proposals(job,shop_id,all_cards,effective)
             if effective!=job["query"]:
                 state["audit"]["spelling_query"]=effective
                 # Matching only: preserve the original user request and the
@@ -1957,6 +2034,46 @@ async def coordinate_market_searches(job, initial_search, corrected_search=None)
             if not pending:break
             await asyncio.wait(pending,timeout=.5,return_when=asyncio.FIRST_COMPLETED)
         await asyncio.gather(*initial.values(),*followups.values())
+        if corrected_search and job["state"]=="running":
+            empty=[shop for shop in job["shops"] if not any(o.get("market_id")==shop for o in job["offers"])]
+            evidence=job.get("_query_spelling",{})
+            base=evidence.get("query",job["query"])
+            phrases=evidence.get("semantic_proposals",{}).get(base,[])
+            if empty and phrases:
+                started=time.monotonic()
+                phrase=await approve_observed_phrase(base,phrases)
+                audit=job.setdefault("timings",{}).setdefault("semantic_recovery",{})
+                audit.update(proposals=phrases,approved_phrase=phrase or None,seconds=round(time.monotonic()-started,3))
+                if phrase:
+                    async def recover(shop):
+                        before=dict(job["markets"][shop])
+                        branch={**job,"query":phrase,"comparison_kind":"selection","offers":[],"errors":[],"timings":{},
+                                "_model_comparison":True,"markets":{shop:{**before,"audit":{},"checked":0,"candidates":0}}}
+                        try:
+                            await corrected_search(shop,branch)
+                            # Recheck the sold object against the original
+                            # query, independently of the alternate retrieval.
+                            candidates=[o for o in branch["offers"] if retail_identity_evidence(base,o.get("title",""))!="conflict"
+                                        and retail_exact_product(phrase,o.get("title",""))]
+                            unique={}
+                            for o in candidates:unique.setdefault(o.get("url"),o)
+                            rows=list(unique.values())
+                            for begin in range(0,len(rows),8):
+                                batch=rows[begin:begin+8]
+                                scores=await asyncio.to_thread(semantic_identity._scores,base,[{"title":o.get("title",""),"context":o.get("title","")} for o in batch])
+                                for o,score in zip(batch,scores):
+                                    if semantic_score_positive(score):
+                                        x={**o,"identity_evidence":"local_semantic_recovery","identity_verified_ai":True}
+                                        job["offers"].append(x)
+                            merge_market_offers(job,shop)
+                            job["markets"][shop].update(branch["markets"][shop])
+                            job["markets"][shop].setdefault("audit",{})["semantic_recovery"]={"original_search":before,"alternate":phrase,
+                                      "candidates":len(rows),"accepted":sum(o.get("market_id")==shop for o in job["offers"])}
+                            job["errors"].extend(branch["errors"])
+                        except asyncio.CancelledError:raise
+                        except Exception as exc:
+                            job["markets"][shop].update(state="partial",coverage_complete=False,failure_type=type(exc).__name__)
+                    await asyncio.gather(*(recover(shop) for shop in empty))
     finally:
         tasks=[*initial.values(),*followups.values()]
         for task in tasks:

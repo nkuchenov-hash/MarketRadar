@@ -1442,3 +1442,31 @@ def test_small_host_does_not_auto_overcommit_browser_slots(monkeypatch):
     monkeypatch.setenv("CLOUD_RETAIL_BROWSER_PARALLEL","2")
     monkeypatch.setattr(c,"host_memory_bytes",lambda:4*1024**3)
     assert c.browser_parallelism()==2
+
+def test_observed_semantic_proposals_preserve_all_other_terms():
+    from server import mobile_cloud as m
+    q="Лезвия Gillette ProGlide"
+    cards=[{"url":"https://www.wildberries.ru/catalog/"+str(i)+"/detail.aspx",
+            "title":"Сменные кассеты Gillette ProGlide "+str(i)+" шт","brand":"Gillette"} for i in (4,8,12)]
+    phrases=m.observed_equivalent_phrases(q,cards)
+    assert "кассеты Gillette ProGlide" in phrases
+    assert all(p.endswith(" Gillette ProGlide") for p in phrases)
+    assert not m.observed_equivalent_phrases(q,cards[:2])
+    assert not m.observed_equivalent_phrases(q+" 4 шт",cards)
+    assert not m.observed_equivalent_phrases("Samsung 990 PRO 1TB",cards)
+
+
+def test_semantic_phrase_requires_bidirectional_positive_evidence(monkeypatch,tmp_path):
+    from server import mobile_cloud as m
+    (tmp_path/"model.onnx").touch()
+    monkeypatch.setenv("CLOUD_SEMANTIC_MODEL_DIR",str(tmp_path))
+    good=(.9,.05,.05,.9,.05,.05)
+    bad=(.1,.8,.1,.1,.8,.1)
+    q="Лезвия Gillette ProGlide"
+    synonym="кассеты Gillette ProGlide"
+    other="станок Gillette ProGlide"
+    def score(query,cards):
+        return [good if (query,c["title"]) in ((q,synonym),(synonym,q),(q,other)) else bad for c in cards]
+    monkeypatch.setattr(m.semantic_identity,"_scores",score)
+    assert asyncio.run(m.approve_observed_phrase(q,[synonym,other]))==synonym
+    assert asyncio.run(m.approve_observed_phrase(q,[other]))==""

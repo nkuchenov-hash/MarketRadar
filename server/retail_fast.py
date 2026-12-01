@@ -299,7 +299,7 @@ async def run_fast(job,state,shop,exact_product):
 
 async def run_public_catalog(job,state,shop,exact_product):
     """Stream first-party HTML results as each page becomes available."""
-    from .mobile_cloud import retail_transport_query,retail_card_match,retail_exact_product,effective_catalog_query
+    from .mobile_cloud import retail_transport_query,retail_card_match,retail_exact_product,effective_catalog_query,collect_semantic_proposals
     market={"wb":"Wildberries","ym":"Яндекс Маркет","ozon":"Ozon"}[shop]
     url=sorted_search_url(MARKETS[market]["search"].format(q=quote(retail_transport_query(job["query"]))))
     t=time.monotonic()
@@ -320,6 +320,7 @@ async def run_public_catalog(job,state,shop,exact_product):
             if prior is None or (card.get("price",0) and (not prior.get("price") or card["price"]<prior["price"])):
                 ledger[card["url"]]=card
         effective=effective_catalog_query(job,shop,list(ledger.values()))
+        collect_semantic_proposals(job,shop,list(ledger.values()),effective)
         rows=candidates(list(ledger.values()),effective,market,exact_product,
                         card_matches=retail_card_match if exact_product is retail_exact_product else None)
         eligible=publishable(rows,max_days,policy.get("allow_late",False),policy.get("discount_percent",20))
