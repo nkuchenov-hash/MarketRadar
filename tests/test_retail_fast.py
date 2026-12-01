@@ -1528,3 +1528,63 @@ def test_auto_selection_reuses_initial_ledgers_without_full_model_fanout(monkeyp
     asyncio.run(m.coordinate_market_searches(job,initial))
     assert job["timings"]["model_lookups_deferred"]==2
     assert job["offers"][0]["price"]==4403
+
+
+def test_auto_browser_discovery_before_details_on_shared_slot(monkeypatch):
+    from server import mobile_cloud as m, semantic_identity
+    async def scenario():
+        slots=asyncio.Semaphore(1)
+        order=[]
+        class Browser:
+            def __init__(self):self.acquired=False
+            async def start(self):
+                await slots.acquire()
+                self.acquired=True
+            async def close(self):
+                if self.acquired:
+                    self.acquired=False
+                    slots.release()
+            async def snapshot(self,url):
+                shop="wb" if "wildberries" in url else "ym"
+                order.append((shop,"listing" if "search" in url else "detail"))
+                if "search" in url:
+                    c=row(123456789,12000,"завтра")
+                    if shop=="ym":c["url"]="https://market.yandex.ru/card/example/12345678"
+                    return {"state":"ok","links":[c],"audit":{}}
+                return {"state":"ok","heading":Q,"primary_price":12000,
+                        "detail_price_source":"wb_visible_buybox","detail_delivery":"завтра"}
+        monkeypatch.setattr(m,"CloudBrowser",Browser)
+        monkeypatch.setattr(semantic_identity,"enabled",lambda s:False)
+        events={s:asyncio.Event() for s in ("wb","ym")}
+        job={"query":Q,"state":"running","comparison_kind":"model","offers":[],"errors":[],
+             "markets":{s:{"checked":0} for s in events},"_browser_discovery":events,
+             "policy":{"search_mode":"auto","max_days":3}}
+        await asyncio.wait_for(asyncio.gather(m.run_deep_market(job,"wb"),m.run_deep_market(job,"ym")),2)
+        assert [x[1] for x in order[:2]]==["listing","listing"]
+        assert sum(x[1]=="listing" for x in order)==2
+        assert {o["market_id"] for o in job["offers"]}=={"wb","ym"}
+        assert slots._value==1
+    asyncio.run(scenario())
+
+
+def test_browser_close_releases_driver_after_context_failure():
+    from server.cloud_browser import CloudBrowser
+    async def scenario():
+        calls=[]
+        class BrokenContext:
+            async def close(self):
+                calls.append("context")
+                raise RuntimeError("disconnected")
+        class Browser:
+            async def close(self):calls.append("browser")
+        class Driver:
+            async def stop(self):calls.append("driver")
+        e=CloudBrowser()
+        e.context=BrokenContext()
+        e.browser=Browser()
+        e.playwright=Driver()
+        await e.close()
+        assert calls==["context","browser","driver"]
+        assert e.context is None and e.browser is None and e.playwright is None
+        assert e.close_failures==["close:RuntimeError"]
+    asyncio.run(scenario())
