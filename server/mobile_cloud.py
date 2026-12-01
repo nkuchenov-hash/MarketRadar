@@ -336,12 +336,12 @@ def observed_script_retrieval(query,cards):
         for i,j,start,end,key in qspans:
             choices=actual.get(key,set())
             if len(choices)==1:options.append((i,j,start,end,next(iter(choices))))
-        # Greedy longest non-overlapping spans. Require two independently
+        # Prefer separately observed anchors over concatenated spans. Require two independently
         # attested anchors rather than a single approximate brand guess.
         selected=[]
         occupied=set()
         used=set()
-        for i,j,start,end,phrase in sorted(options,key=lambda o:(-(o[1]-o[0]+1),o[0])):
+        for i,j,start,end,phrase in sorted(options,key=lambda o:(o[1]-o[0]+1,o[0])):
             indices=set(range(i,j+1))
             if occupied&indices or phrase in used:continue
             occupied.update(indices);used.add(phrase)

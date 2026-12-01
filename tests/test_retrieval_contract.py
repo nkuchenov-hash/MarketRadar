@@ -52,7 +52,7 @@ def test_cross_script_retrieval_is_observed_not_a_brand_dictionary():
     examples=[
         ("лезвия жилет про глайд","лезвия gillette proglide","Gillette Fusion ProGlide"),
         ("ремень кельвин кляйн","ремень calvin klein","Calvin Klein"),
-        ("футляр джек лондон","футляр jack london","Jack London"),
+        ("чехол гармин вивомов","чехол garmin vivomove","Garmin VivoMove"),
     ]
     for query,expected,title in examples:
         cards=[{"url":"https://www.ozon.ru/product/"+str(123456780+i)+"/","title":title+" "+str(i)} for i in range(3)]
