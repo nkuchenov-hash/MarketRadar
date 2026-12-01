@@ -602,14 +602,26 @@ def merge_browser_and_public_evidence(fallback: dict, browser_records: dict) -> 
     return fallback
 
 
+def host_memory_bytes():
+    try:
+        with open("/proc/meminfo",encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("MemTotal:"):return int(line.split()[1])*1024
+    except (OSError,ValueError,IndexError):pass
+    return 0
+
+
 def browser_parallelism():
     configured=max(1,min(int(os.getenv("CLOUD_BROWSER_PARALLEL","2")),3))
     override=os.getenv("CLOUD_RETAIL_BROWSER_PARALLEL")
     if override is not None:return max(1,min(int(override),3))
-    # The managed VPS originally allowed just one browser for all three
-    # stores. With the Ozon worker out-of-process and a 3 GiB backend budget,
-    # allocate two retail slots, still serializing each persistent profile.
+    host=host_memory_bytes()
+    # Do not automatically overcommit the measured small VPS. The independent
+    # first-party catalog and Ozon transports still run concurrently.
+    if host and host<6*1024**3 and os.getenv("MARKETRADAR_OZON_MCP_URL","").strip():
+        return 1
     if configured==1 and os.getenv("MARKETRADAR_OZON_MCP_URL","").strip():
+        if host<6*1024**3:return configured
         for path in ("/sys/fs/cgroup/memory.max","/sys/fs/cgroup/memory/memory.limit_in_bytes"):
             try:
                 with open(path) as f:limit=int(f.read().strip())
@@ -806,6 +818,7 @@ class CloudBrowser:
         if not self.context:
             return {"state": "error", "url": url, "text": "", "links": []}
         search = "search" in urlparse(url).path.lower()
+        if search:self.listing_effective_url=""
         target = sorted_search_url(url) if search else url
         use_shop_ui = (search and market_of(target) in ("Wildberries","Ozon","Яндекс Маркет")
                        and os.getenv("CLOUD_BROWSER_HUMAN_FLOW","true").lower()
@@ -1034,6 +1047,7 @@ class CloudBrowser:
                 observer=getattr(self,"listing_observer",None)
                 if search and observer and not blocked_http and not any(w in page_text.lower() for w in BLOCK_WORDS):
                     started=time.monotonic()
+                    self.listing_effective_url=page.url
                     stop=observer(list(ledger.values()),bool(navigation.get("sort_ui_selected")))
                     observer_seconds+=time.monotonic()-started
                     if stop:
@@ -1159,6 +1173,7 @@ class CloudBrowser:
                     for product in final_snapshot.get("products",[]):preserve(product)
                     if getattr(self,"listing_observer",None):
                         started=time.monotonic()
+                        self.listing_effective_url=page.url
                         self.listing_observer(list(ledger.values()),bool(navigation.get("sort_ui_selected")))
                         observer_seconds+=time.monotonic()-started
                 except Exception:

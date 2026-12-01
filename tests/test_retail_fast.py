@@ -1415,3 +1415,30 @@ def test_empty_ozon_retries_observed_spelling_while_other_shop_running():
             release.set()
             await asyncio.gather(task,return_exceptions=True)
     asyncio.run(check())
+
+def test_storefront_repair_is_available_before_listing_completes():
+    from server import mobile_cloud as m
+    from urllib.parse import quote
+    q="Кассеты gilette proglide"
+    corrected="Кассеты gillette proglide"
+    job={"query":q,"original_query":q,"_query_spelling":{},"state":"running","comparison_kind":"selection","offers":[],"policy":{"max_days":3}}
+    card={"url":"https://market.yandex.ru/card/example/12345678","title":"Кассеты Gillette ProGlide 4 шт","price":1500,"delivery_hint":"завтра","source":"dom"}
+    observe=m.retail_listing_observer(job,"ym",{}, {},bounded=False,url_provider=lambda:"https://market.yandex.ru/search?text="+quote(corrected))
+    observe([card],False)
+    assert job["_query_spelling"]["query"]==corrected
+    assert job["offers"][0]["price"]==1500
+    assert job["query"]==q
+
+
+def test_small_host_does_not_auto_overcommit_browser_slots(monkeypatch):
+    from server import cloud_browser as c
+    monkeypatch.setenv("CLOUD_BROWSER_PARALLEL","2")
+    monkeypatch.setenv("MARKETRADAR_OZON_MCP_URL","http://worker")
+    monkeypatch.delenv("CLOUD_RETAIL_BROWSER_PARALLEL",raising=False)
+    monkeypatch.setattr(c,"host_memory_bytes",lambda:4*1024**3)
+    assert c.browser_parallelism()==1
+    monkeypatch.setattr(c,"host_memory_bytes",lambda:8*1024**3)
+    assert c.browser_parallelism()==2
+    monkeypatch.setenv("CLOUD_RETAIL_BROWSER_PARALLEL","2")
+    monkeypatch.setattr(c,"host_memory_bytes",lambda:4*1024**3)
+    assert c.browser_parallelism()==2

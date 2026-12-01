@@ -278,7 +278,7 @@ def effective_catalog_query(job,shop,cards,actual_url=""):
         return from_url
     counts=shared.setdefault("sample_sizes",{})
     previous=counts.get(shop,0)
-    if len(cards)<3 or (previous and len(cards)-previous<24 and not actual_url):return original
+    if len(cards)<3 or (previous and len(cards)-previous<24):return original
     counts[shop]=len(cards)
     correction,support=spelling_from_cards(original,cards)
     if correction:
@@ -1199,7 +1199,7 @@ def meaningful_detail_heading(value):
     return len(title)>=8 and bool(re.search(r"[a-zа-яё]{3,}",title,re.I))
 
 
-def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True):
+def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True,url_provider=None):
     """Stream best on-time and cheaper late observations from the SAME crawl.
     Bound automatic scanning only after a confirmed external price and
     repeated observations without a new competitive candidate.
@@ -1215,7 +1215,7 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True):
     def observe(cards,sorted_confirmed):
         nonlocal quiet,reference_started,last_query
         if job["state"]!="running":return True
-        effective=effective_catalog_query(job,shop_id,cards)
+        effective=effective_catalog_query(job,shop_id,cards,url_provider() if url_provider else "")
         if effective!=last_query:
             identity_cache.clear()
             last_query=effective
@@ -1307,7 +1307,8 @@ async def run_deep_market(job:dict,shop_id:str):
         opening=time.monotonic()
         engine,owned=await acquire_retail_browser(job,market)
         open_seconds=round(time.monotonic()-opening,3)
-        engine.listing_observer=retail_listing_observer(job,shop_id,state,provisional,bounded=auto_retail) if stream_retail else None
+        engine.listing_observer=retail_listing_observer(job,shop_id,state,provisional,bounded=auto_retail,
+                    url_provider=lambda:getattr(engine,"listing_effective_url","")) if stream_retail else None
         scan_started=time.monotonic()
         listing = await engine.snapshot(url)
         scan_seconds=round(time.monotonic()-scan_started,3)
@@ -1896,18 +1897,27 @@ async def coordinate_market_searches(job, initial_search, corrected_search=None)
         started=time.monotonic()
         branch={**job,"query":corrected,"offers":[],"errors":[],"timings":{},
                 "markets":{shop:{**before,"audit":{},"checked":0,"candidates":0}}}
-        try:
-            await corrected_search(shop,branch)
-            job["offers"].extend(branch["offers"])
+        task=asyncio.create_task(corrected_search(shop,branch))
+        def sync():
+            # Only replace offers from the retried market; all other shops
+            # continue their own search and publication independently.
+            job["offers"][:]=[o for o in job["offers"] if o.get("market_id")!=shop]+list(branch["offers"])
             merge_market_offers(job,shop)
-            result=branch["markets"][shop]
-            job["markets"][shop].update(result)
+            job["markets"][shop].update(branch["markets"][shop])
+        try:
+            while not task.done():
+                await asyncio.wait([task],timeout=.25)
+                sync()
+            await task
+            sync()
             job["markets"][shop].setdefault("audit",{})["original_spelling_search"]=before
             job["errors"].extend(branch["errors"])
         except asyncio.CancelledError:raise
         except Exception as exc:
             job["markets"][shop].update(state="partial",phase="done",failure_type=type(exc).__name__)
         finally:
+            if not task.done():task.cancel()
+            await asyncio.gather(task,return_exceptions=True)
             job.setdefault("timings",{})["spelling_retry_seconds"]=round(time.monotonic()-started,3)
     async def compare(targets):
         try:
