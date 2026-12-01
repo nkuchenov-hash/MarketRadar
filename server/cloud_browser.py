@@ -959,6 +959,8 @@ class CloudBrowser:
                 network_parse_errors[0] += 1
 
         def on_response(response):
+            if not search or not capturing_search[0] or response.request.resource_type not in ("xhr","fetch"):
+                return
             task = asyncio.create_task(parse_response(response))
             network_tasks.add(task)
             task.add_done_callback(network_tasks.discard)
@@ -1054,7 +1056,7 @@ class CloudBrowser:
                     stop=observer(list(ledger.values()),bool(navigation.get("sort_ui_selected")))
                     observer_seconds+=time.monotonic()-started
                     if stop:
-                        diagnostic="Остановлено по общему ценовому ориентиру; охват неполный"
+                        diagnostic="Завершён этап получения выдачи; охват неполный"
                         break
                 # Dynamic banners, countdowns and ads can change body text
                 # or document height forever. Track unique cards and actual
@@ -1303,7 +1305,9 @@ class CloudBrowser:
             }
         finally:
             page.remove_listener("response", on_response)
-            for task in network_tasks:
+            pending=list(network_tasks)
+            for task in pending:
                 if not task.done():
                     task.cancel()
+            if pending:await asyncio.gather(*pending,return_exceptions=True)
             await page.close()

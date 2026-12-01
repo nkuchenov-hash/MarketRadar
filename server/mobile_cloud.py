@@ -684,6 +684,7 @@ async def run_parallel_retail(job,shop_id,endpoint,deep_runner=None):
                             "engine_states":{k:x.get("state") for k,x in snapshots.items()},
                             "engine_phases":{k:x.get("phase") for k,x in snapshots.items()},
                             "engine_failures":{k:x.get("failure_type") for k,x in snapshots.items() if x.get("failure_type")},
+                            "engine_listing_counts":{k:{field:x[field] for field in ("matching_cards","listing_identity_matches","listing_timely_matches","listing_late_matches","listing_unknown_delivery_matches","auto_discovery_seconds","identity_ai_checked","detail_total") if field in x} for k,x in snapshots.items()},
                             "coverageComplete":False},
                      message=f"Найдено предложений: {len(eligible)}" if finished else "Быстрый и расширенный поиск")
     async def execute(name):
@@ -1214,8 +1215,9 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True,url_p
     reference_started=None
     identity_cache={}
     last_query=job["query"]
+    discovery_started=None
     def observe(cards,sorted_confirmed):
-        nonlocal quiet,reference_started,last_query
+        nonlocal quiet,reference_started,last_query,discovery_started
         if job["state"]!="running":return True
         effective=effective_catalog_query(job,shop_id,cards,url_provider() if url_provider else "")
         if effective!=last_query:
@@ -1267,7 +1269,26 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True,url_p
                 old.update(x)
         state["candidates"]=len(cards)
         state["coverage_complete"]=False
-        if not bounded or selection_search(job):return False
+        state["listing_identity_matches"]=len(rows)
+        state["listing_timely_matches"]=sum(1 for c in rows if (d:=days(c.get("delivery_hint"))) is not None and 0<=d<=max_days)
+        state["listing_late_matches"]=len(late)
+        state["listing_unknown_delivery_matches"]=sum(days(c.get("delivery_hint")) is None for c in rows)
+        if not bounded:return False
+        if job.get("policy",{}).get("search_mode")=="auto" and cards:
+            now=time.monotonic()
+            if discovery_started is None:discovery_started=now
+            spent=now-discovery_started
+            # Reserve detail-verification time even when the catalog keeps
+            # growing. This is a discovery slice, not evidence of exhaustion.
+            # No fixed number of products is treated as complete coverage.
+            promising=any(retail_discovery_candidate(effective,c.get("title",""))
+                          and (days(c.get("delivery_hint")) is None or days(c.get("delivery_hint"))<=max_days)
+                          for c in cards)
+            if (spent>=6 and (timely or promising)) or spent>=12:
+                state["auto_discovery_slice"]=True
+                state["auto_discovery_seconds"]=round(spent,3)
+                return True
+        if selection_search(job):return False
         reference=shared_verified_frontier(job,shop_id,max_days)
         if not reference and job.get("policy",{}).get("search_mode")=="auto" and timely and sorted_confirmed:
             # First-party listing price is a local discovery frontier, not a
@@ -1332,7 +1353,10 @@ async def run_deep_market(job:dict,shop_id:str):
         audit["browser_open_seconds"]=open_seconds
         audit["browser_reused"]=not owned and bool(job.get("_model_comparison"))
         state["audit"] = audit
-        state["coverage_complete"] = bool(listing.get("coverage_complete", False))
+        if state.get("auto_discovery_slice"):
+            audit["discovery_slice_seconds"]=state["auto_discovery_seconds"]
+            audit["discovery_slice_partial"]=True
+        state["coverage_complete"] = bool(listing.get("coverage_complete", False)) and not state.get("auto_discovery_slice",False)
         state["candidates"] = len(listing.get("links", []))
         state["message"] = listing.get("diagnostic","")[:180]
         # Chromium may have captured genuine DOM/JSON products before a later
@@ -1424,8 +1448,11 @@ async def run_deep_market(job:dict,shop_id:str):
             return None
         def priority(c):
             days=delivery_days(c)
+            # Known compatible, inexpensive on-time products first. Unknown
+            # delivery/identity is a verification task, never a false match.
+            evidence=retail_card_match(job["query"],c) if stream_retail else identity_match(job["query"],c.get("title",""))
             return (0 if days is not None and days<=job.get("policy",{}).get("max_days",3) else 1 if days is None else 2,
-                    not bool(c.get("price",0)),c.get("price",0) or 10**12,c["url"])
+                    not evidence if auto_retail and selection_search(job) else False,not bool(c.get("price",0)),c.get("price",0) or 10**12,c["url"])
         # First verify cheap timely offers on WB, rather than spending the
         # entire detail-access budget on suspicious late-delivery cards.
         # Keep late offers for the configured discount exception.
@@ -1659,7 +1686,10 @@ async def run_deep_market(job:dict,shop_id:str):
                     if url in detail_cache:
                         reused_details+=1
                         return detail_cache[url]
-                    page=await asyncio.wait_for(engine.snapshot(url),timeout=30)
+                    try:
+                        page=await asyncio.wait_for(engine.snapshot(url),timeout=10 if auto_retail else 30)
+                    except asyncio.TimeoutError:
+                        return {"state":"error","diagnostic":"detail_timeout"}
                     if isinstance(page,dict):detail_cache[url]=page
                     return page
                 attempted_urls.update(c["url"] for c in batch)
@@ -1674,7 +1704,7 @@ async def run_deep_market(job:dict,shop_id:str):
                     isinstance(page,dict) and page.get("state")=="ok")
                 detail_title = ((page.get("heading") or page.get("title") or "")
                                 if detail_accessible else "")
-                detail_match = detail_accessible and (retail_card_match(job["query"],{"title":detail_title,"context":str(page.get("detail_text") or "")}) if stream_retail else identity_match(job["query"],detail_title))
+                detail_match = detail_accessible and (retail_card_match(job["query"],{"title":detail_title,"context":str(page.get("detail_text") or page.get("text") or "")[:1800]}) if stream_retail else identity_match(job["query"],detail_title))
                 if shop_id=="wb" and len(detail_evidence)<30 and not detail_pages_unavailable:
                     data=page if isinstance(page,dict) else {}
                     detail_evidence.append({"url":candidate["url"],"listing_price":candidate.get("price"),
@@ -1830,7 +1860,7 @@ async def run_deep_market(job:dict,shop_id:str):
             # For WB don't stop after a single failed group of late or
             # unknown-delivery candidates. At least two groups of timely
             # candidates were attempted first (if present).
-            if unavailable_detail_streak >= 8 and not detail_pages_unavailable:
+            if unavailable_detail_streak >= (4 if auto_retail else 8) and not detail_pages_unavailable:
                 detail_pages_unavailable = True
                 state["detail_access_limited"] = True
                 job.setdefault("_detail_access_limited",{})[shop_id]=True

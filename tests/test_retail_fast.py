@@ -1612,3 +1612,40 @@ def test_auto_empty_accessible_ozon_gets_only_one_observed_model_lookup(monkeypa
         assert calls==[("ozon","Polaris PWK 1725CGLD","PWK 1725CGLD")]
         assert len(job["offers"])==2
     asyncio.run(scenario())
+
+
+def test_auto_selection_discovery_yields_to_detail_even_when_listing_keeps_growing(monkeypatch):
+    from server import mobile_cloud as m
+    query="Чайник Wifi Алиса"
+    now=[0.0]
+    monkeypatch.setattr(m.time,"monotonic",lambda:now[0])
+    job={"state":"running","query":query,"comparison_kind":"selection","offers":[],
+         "policy":{"search_mode":"auto","max_days":3}}
+    state={}
+    observer=m.retail_listing_observer(job,"wb",state,{})
+    cards=[]
+    for i in range(7):
+        now[0]=float(i)
+        cards.append(row(123456780+i,3000-i*10,"завтра","Чайник WiFi с Алисой"))
+        stopped=observer(cards,True)
+        assert stopped==(i==6)
+    assert state["auto_discovery_slice"]
+    assert state["listing_timely_matches"]==7
+    assert min(o["price"] for o in job["offers"])==2940
+    assert state["coverage_complete"] is False
+
+
+def test_auto_discovery_with_only_unknown_delivery_still_yields(monkeypatch):
+    from server import mobile_cloud as m
+    now=[0.0]
+    monkeypatch.setattr(m.time,"monotonic",lambda:now[0])
+    job={"query":"Чайник WiFi Алиса","comparison_kind":"selection","state":"running","offers":[],
+         "policy":{"search_mode":"auto","max_days":3}}
+    state={}
+    observe=m.retail_listing_observer(job,"wb",state,{})
+    cards=[row(123456789,3000,"","Чайник WiFi с Алисой")]
+    assert not observe(cards,False)
+    now[0]=6.1
+    assert observe(cards,False)
+    assert state["listing_unknown_delivery_matches"]==1
+    assert not job["offers"]

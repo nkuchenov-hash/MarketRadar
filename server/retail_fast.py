@@ -333,6 +333,9 @@ async def run_public_catalog(job,state,shop,exact_product):
             if not exact_product(effective,x["title"]):x["identity_evidence"]="explicit_card_features"
         job["offers"][:]=[o for o in job["offers"] if o.get("market_id")!=shop]+offers
         state.update(candidates=len(ledger),matching_cards=len(rows),checked=0,
+                     listing_timely_matches=sum(1 for c in rows if (d:=days(c.get("delivery_hint"))) is not None and 0<=d<=max_days),
+                     listing_late_matches=len(later),
+                     listing_unknown_delivery_matches=sum(days(c.get("delivery_hint")) is None for c in rows),
                      best_found=min((o["price"] for o in offers),default=0),best_verified=0)
         if offers:
             state["audit"].setdefault("first_offer_seconds",round(time.monotonic()-t,3))
