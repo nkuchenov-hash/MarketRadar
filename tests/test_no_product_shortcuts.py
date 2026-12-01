@@ -22,6 +22,9 @@ KNOWN_SHORTCUTS=re.compile(
     r"пылесос[а-я]*|наушник[а-я]*|колонк[а-я]*|speaker)\b"
 )
 def is_runtime(path):
+    # Explicit fixture consumed by the standalone Ozon probe, never the
+    # /search service. Concrete test products belong only in this scope.
+    if path=="deploy/ozon-probe-config.json":return False
     if not path.startswith(RUNTIME_ROOTS):return False
     if Path(path).suffix not in SUFFIXES:return False
     if re.search(r"(^|/)(?:test[^/]*|probe[^/]*|fixture[^/]*|evaluate-retail-acceptance[^/]*|edge-standard-check[^/]*)(?:/|$)",path,re.I):return False
