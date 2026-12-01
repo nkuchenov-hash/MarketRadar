@@ -83,7 +83,7 @@ def _scores(query: str, cards: list[dict]):
 # Scope these patterns to negative sale/contents statements, not incidental
 # mentions of compatible accessories or accessories included with a product.
 _ACCESSORY = (
-    r"чех[оа]л[а-я]*|климатическ[а-я]*\s+модул[а-яь]*|"
+    r"чех[оа]л[а-я]*|"
     r"кронштейн[а-я]*|держател[а-яь]*|креплен[а-я]*|подставк[а-я]*|"
     r"накладк[а-я]*|кабел[а-яь]*|адаптер[а-я]*|корпус[а-я]*|"
     r"блок[а-я]*\s+питания|запчаст[а-яь]*|аксессуар[а-я]*"

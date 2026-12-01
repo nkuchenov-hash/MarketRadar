@@ -7,7 +7,7 @@ const markets=[['ozon','Ozon'],['wb','Wildberries'],['ym','Яндекс Марк
 let connected=false,working=false,requestId=0,offers=[],states={},activeQuery="";
 let toastTimer=null;
 const norm=s=>String(s||'').toLowerCase().replace(/ё/g,'е').replace(/\bmini\b/g,'мини').replace(/\bpro\b/g,'про').replace(/[^\p{L}\p{N}]+/gu,' ').trim().replace(/\s+/g,' ');
-const accessory=/(?:^|\s)(?:климатическ[\p{L}]*|модул[\p{L}]*|датчик[\p{L}]*|чехол[\p{L}]*|креплен[\p{L}]*|кронштейн[\p{L}]*|держател[\p{L}]*|адаптер[\p{L}]*|кабел[\p{L}]*|насадк[\p{L}]*|подставк[\p{L}]*|корпус[\p{L}]*|аккумулятор[\p{L}]*|запчаст[\p{L}]*|зарядн[\p{L}]*|футляр[\p{L}]*|наклейк[\p{L}]*|пульт[\p{L}]*)(?:\s|$)/u;
+const accessory=/(?:^|\s)(?:модул[\p{L}]*|датчик[\p{L}]*|чехол[\p{L}]*|креплен[\p{L}]*|кронштейн[\p{L}]*|держател[\p{L}]*|адаптер[\p{L}]*|кабел[\p{L}]*|насадк[\p{L}]*|подставк[\p{L}]*|корпус[\p{L}]*|аккумулятор[\p{L}]*|запчаст[\p{L}]*|зарядн[\p{L}]*|футляр[\p{L}]*|наклейк[\p{L}]*|пульт[\p{L}]*)(?:\s|$)/u;
 const ignored=new Set(['для','с','и','на','в','со','из','купить','найти','the','for','with','and','of']);
 function exactMatch(query,title){
  const q=norm(query),t=norm(title);if(!q||!t)return false;

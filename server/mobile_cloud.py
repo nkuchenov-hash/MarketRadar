@@ -188,7 +188,7 @@ def exact_product(query: str, title: str) -> bool:
     # accessory bearing the requested model name.
     # Reject such accessories in both listing and detail evidence gates.
     accessory_terms = (
-        "климатический модуль", "модуль для", "чехол", "держатель",
+        "модуль для", "чехол", "держатель",
         "кронштейн", "подставка", "крепление", "адаптер", "кабель",
         "защитное стекло", "блок питания", "накладка",
         "аккумулятор", "батарея", "пауэрбанк", "powerbank",
@@ -208,7 +208,7 @@ _RETAIL_EDITION={"про","макс","лайт","lite","ультра","ultra","�
 _RETAIL_ALIASES={"mini":"мини","pro":"про","max":"макс","ultra":"ультра","plus":"плюс","lite":"лайт"}
 _RETAIL_ACCESSORY=re.compile(r"\b(?:чех[оа]л[а-я]*|насадк[а-я]*|кронштейн[а-я]*|держател[а-яь]*|"
     r"подставк[а-я]*|креплен[а-я]*|кабел[а-яь]*|адаптер[а-я]*|"
-    r"климатическ[а-я]* модул[а-яь]*|модуль для|запчаст[а-яь]*|защитное стекло|"
+    r"модуль для|запчаст[а-яь]*|защитное стекло|"
     r"блок питания|сменный корпус|муляж|макет|реплика|упаковка|пленк[а-я]*|"
     r"аккумулятор|батарея|пауэрбанк|powerbank|накладк[а-я]*|case|replacement)\b")
 
@@ -339,7 +339,7 @@ def retail_identity_evidence(query, title):
     # Require the requested non-feature identity in the sold-object portion.
     relation=re.search(r"\b(?:для|совместим\w* с|for|compatible with)\b",ttext)
     if relation:
-        identity=q-{"wifi","bluetooth","алиса","умная","умный","умное","электрическая","электрический","беспроводной","rgb","matter","zigbee"}
+        identity=q-{"wifi","bluetooth","rgb","matter","zigbee"}
         identity={w for w in identity if not w.isdecimal()}
         before=retail_terms(ttext[:relation.start()])
         after=retail_terms(ttext[relation.end():])
@@ -412,7 +412,7 @@ def plausible_listing(query: str, title: str) -> bool:
     t = normalize(title).replace("mini","мини").replace("pro","про")
     accessory = ("чехол", "крепление", "кронштейн", "держатель", "адаптер",
                  "кабель", "защитное стекло", "блок питания", "подставка",
-                 "климатический модуль", "модуль для", "накладка",
+                 "модуль для", "накладка",
                  "аккумулятор", "батарея", "пауэрбанк", "powerbank")
     if any(x in t for x in accessory) and not any(x in q for x in accessory):
         return False
@@ -428,8 +428,7 @@ def plausible_listing(query: str, title: str) -> bool:
 
 def retail_transport_query(query):
     # Retrieval spelling only; the original requested identity remains the gate.
-    phrase=re.sub(r"\b(?:с\s+)?алис(?:ой|ою|а|у|е|ы)\b","Алиса",query,flags=re.I)
-    phrase=re.sub(r"\bwi[\s‐‑–-]*fi\b","Wi-Fi",phrase,flags=re.I)
+    phrase=re.sub(r"\bwi[\s‐‑–-]*fi\b","Wi-Fi",query,flags=re.I)
     return re.sub(r"\s+"," ",phrase).strip()
 
 
@@ -438,19 +437,12 @@ def retail_card_match(query,card):
     context=str(card.get("context",""))
     if retail_category_conflict(query,title) or semantic_identity._explicit_conflict(query,context):return False
     q=retail_terms(query,query=True)
-    c=normalize(context)
     combined=normalize(title+" "+context)
-    if "wifi" in q and re.search(r"\b(?:без|нет|не поддерживает|не работает с|не совместим с)\s+(?:wi\s*fi|вай\s*фай)\b",combined):return False
-    if "алиса" in q and re.search(r"\b(?:без|нет|не поддерживает|не работает с|не совместим с)\s+(?:яндекс\s+)?алис[а-я]*\b",combined):return False
-    if retail_exact_product(query,title):return True
-    # Missing features may be evidenced by the same product's listing or
-    # detail text. Never use context to substitute brand, model or dimensions.
-    if comparison_kind(query)!="selection" or retail_identity_evidence(query,title)=="conflict":return False
-    missing=q-retail_terms(title)
-    if not missing or not missing.issubset({"алиса","wifi"}):return False
-    if "алиса" in missing and not re.search(r"\b(?:работает с|совместим[а-я]* с|поддерживает|поддержка|управление через|голосовой помощник|голосов[а-я]* управлен[а-я]* через)\s+(?:яндекс\s+)?алис[а-я]*\b",c):return False
-    if "wifi" in missing and not re.search(r"\b(?:wi\s*fi|вай\s*фай)\b",c):return False
-    return True
+    # Negative statements about any requested term are a conflict.
+    for term in q:
+        if len(term)<3 or term.isdecimal():continue
+        if re.search(r"\b(?:без|нет|не поддерживает|не работает с|не совместим с)\s+"+re.escape(term)+r"\b",combined):return False
+    return retail_exact_product(query,title)
 
 
 def strong_retail_listing_identity(query, card):

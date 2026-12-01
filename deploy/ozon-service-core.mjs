@@ -12,8 +12,8 @@ const words=s=>canon(s).replace(/(?:^| )wi fi(?= |$)/gu," wifi").replace(/(?:^| 
   .replace(/(\d)(?=(?!tb(?: |$)|gb(?: |$))[\p{L}])/gu,"$1 ")
   .replace(/([\p{L}])(?=\d)/gu,"$1 ").trim().split(/\s+/u).filter(Boolean).map(w=>aliases.get(w)??w);
 const editions = new Set(["про","макс","лайт","lite","ультра","ultra","plus","плюс","evo"]);
-const accessories = /^(?:чехол|кронштейн|держатель|подставка|крепление|кабель|адаптер|блок питания|защитное стекло|климатический модуль|аккумулятор|пульт|сумка|насадка|насадки|запчасть|муляж|макет|реплика|упаковка)(?:\s|$)/u;
-const features=new Set("wifi bluetooth алиса умная умный умное электрическая электрический беспроводной rgb matter zigbee".split(" "));
+const accessories = /^(?:чехол|кронштейн|держатель|подставка|крепление|кабель|адаптер|блок питания|защитное стекло|аккумулятор|пульт|сумка|насадка|насадки|запчасть|муляж|макет|реплика|упаковка)(?:\s|$)/u;
+const features=new Set("wifi bluetooth rgb matter zigbee".split(" "));
 export function matches(query,title,context="",discovery=false) {
   const q=words(query).filter(w=>!filler.has(w)), t=words(title), ts=new Set(t), qs=new Set(q);
   if (!q.length || !t.length) return false;
@@ -25,19 +25,10 @@ export function matches(query,title,context="",discovery=false) {
   // admit it without evidence; explicit identity/quantity remains strict.
   if(missing.some(w=>!features.has(w)))return false;
   const text=canon(context);
-  const featureEvidence={
-    wifi: /(?:^| )(?:wi fi|wifi|вай фай)(?: |$)/u,
-    "алиса": /(?:работает с|совместим[а-я]* с|поддерживает|управление через|голосовой помощник) (?:яндекс )?алис[а-я]*/u,
-    bluetooth: /(?:^| )bluetooth(?: |$)/u,
-    rgb: /(?:^| )rgb(?: |$)/u,
-    matter: /(?:^| )matter(?: |$)/u,
-    zigbee: /(?:^| )zigbee(?: |$)/u,
-  };
-  if(missing.length&&(!q.some(w=>!features.has(w)&&!/^\d+$/u.test(w))||
-    (!discovery&&missing.some(w=>!featureEvidence[w]?.test(text)))))return false;
-  for(const w of ["wifi","алиса","bluetooth","zigbee","matter"]){
-    if(!qs.has(w))continue;
-    const pattern=w==="wifi"?"(?:wi fi|wifi|вай фай)":w==="алиса"?"(?:яндекс )?алис[а-я]*":w;
+  if(missing.length&&(!discovery||!q.some(w=>!features.has(w)&&!/^\d+$/u.test(w))))return false;
+  for(const w of q){
+    if(w.length<3||!/^\p{L}+$/u.test(w))continue;
+    const pattern=w==="wifi"?"(?:wi fi|wifi|вай фай)":w;
     if(new RegExp("(?:^| )(?:без|нет|не поддерживает|не работает с|не совместим с) "+pattern+"(?: |$)","u").test(heading+" "+text))return false;
   }
   const relation=/(?:^| )(?:для|for|compatible with|совместимый с|совместим с)(?: |$)/u.exec(heading);
