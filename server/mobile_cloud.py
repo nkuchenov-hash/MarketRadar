@@ -442,10 +442,40 @@ def pack_comparison(offer):
     return {"pack_count":n,"unit_price":unit,"quantity_source":"structured" if typed else "seller_title"}
 
 
+_NET_CONTENT_RE=re.compile(r"\b(?:масса\s+нетто|вес\s+нетто|объ[её]м\s+нетто|net\s+(?:weight|volume|content))\s*[:=]?\s*(\d+(?:[.,]\d+)?)\s*(кг|kg|г|g|мл|ml|л|l)\b",re.I)
+
+def content_comparison(offer):
+    """Normalize stated net contents only; no commodity-specific vocabulary."""
+    title=str(offer.get("title") or offer.get("name") or "")
+    content={}
+    for number,unit in _NET_CONTENT_RE.findall(title):
+        family,factor=_GENERAL_UNIT_MAP[unit.lower()]
+        content.setdefault(family,set()).add(round(float(number.replace(",","."))*factor,8))
+    # These typed fields must describe total net content of the sold pack,
+    # not an individual unit, product capacity or shipping weight.
+    for field,family in (("net_mass_g","mass"),("net_volume_ml","volume")):
+        v=offer.get(field)
+        if offer.get("identity_metadata_source")=="product_record" and type(v) in (float,int) and 0<v<=1e9:
+            content.setdefault(family,set()).add(round(v,8))
+    price=offer.get("price")
+    valid_price=type(price) in (int,float) and 0<price<=50_000_000
+    result={}
+    for family,key,price_key in (("mass","net_mass_g","price_per_kg"),("volume","net_volume_ml","price_per_l")):
+        values=content.get(family,set())
+        value=next(iter(values)) if len(values)==1 else None
+        if value is not None and value<=0:value=None
+        result[key]=value
+        result[price_key]=round(price*1000/value,2) if value and valid_price else None
+    return result
+
+
 def package_key(card):
     p=pack_comparison(card)
     if p["pack_count"] is not None:return ("count",p["pack_count"])
     if p["quantity_source"]=="ambiguous":return ("ambiguous",str(card.get("url") or card.get("title") or ""))
+    content=content_comparison(card)
+    if content["net_mass_g"] or content["net_volume_ml"]:
+        return ("content",content["net_mass_g"],content["net_volume_ml"])
     return ("unspecified",None)
 
 
@@ -485,7 +515,7 @@ def purchase_comparison(job,offers,unresolved):
     q=job.get("_query_spelling",{}).get("query") or job.get("query","")
     max_days=job.get("policy",{}).get("max_days",3)
     def enrich(o,role):
-        return {**o,**pack_comparison(o),"comparison_role":role}
+        return {**o,**pack_comparison(o),**content_comparison(o),"comparison_role":role}
     matched=[enrich(o,"matched") for o in offers]
     compatible=[enrich(o,"seller_declared_compatible") for o in unresolved
                 if any(declared_compatible(q,o,a) for a in matched)]
@@ -493,7 +523,16 @@ def purchase_comparison(job,offers,unresolved):
         day=o.get("delivery_days")
         return (type(day) is not int or not 0<=day<=max_days,
                 o["unit_price"] is None,o["unit_price"] if o["unit_price"] is not None else o["price"],o["price"])
-    return {"matched":sorted(matched,key=priority),"compatible":sorted(compatible,key=priority)}
+    # Never compare numeric values expressed in different units.
+    def by_basis(rows):
+        result={}
+        for key in ("unit_price","price_per_kg","price_per_l"):
+            result[key]=sorted((o for o in rows if o[key] is not None),
+                key=lambda o:(type(o.get("delivery_days")) is not int or not 0<=o["delivery_days"]<=max_days,o[key],o["price"]))
+        return result
+    return {"matched":sorted(matched,key=lambda o:(type(o.get("delivery_days")) is not int or not 0<=o["delivery_days"]<=max_days,o["price"])),
+            "compatible":sorted(compatible,key=lambda o:(type(o.get("delivery_days")) is not int or not 0<=o["delivery_days"]<=max_days,o["price"])),
+            "matched_by_basis":by_basis(matched),"compatible_by_basis":by_basis(compatible)}
 
 
 def sold_object_relation_conflict(query,title):

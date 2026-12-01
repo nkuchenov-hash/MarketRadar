@@ -44,6 +44,9 @@ def purchase_metadata(card):
     data["identity_metadata_source"]=card.get("identity_metadata_source","")
     count=card.get("pack_count")
     data["pack_count"]=count if type(count) is int and 0<count<=100000 else None
+    for field in ("net_mass_g","net_volume_ml"):
+        v=card.get(field)
+        data[field]=v if data["identity_metadata_source"]=="product_record" and type(v) in (float,int) and 0<v<=1e9 else None
     targets=card.get("compatible_models")
     data["compatible_models"]=[v[:160] for v in targets[:30] if isinstance(v,str)] if isinstance(targets,list) else []
     return data

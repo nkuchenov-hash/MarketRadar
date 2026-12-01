@@ -209,3 +209,34 @@ def test_pack_variants_cannot_be_pruned_by_cheaper_small_pack():
     assert m.pack_price_cutoff_allowed(q+" 8 шт",large)
     assert m.pack_comparison({"title":"Сменный элемент для ABC, 4 шт.","price":1200})["unit_price"]==300
     assert m.pack_comparison({"title":"Сменный элемент для ABC 4 шт","price":1200})["unit_price"] is None
+
+
+def test_net_content_normalization_is_dimension_safe():
+    cases=[
+        ({"title":"Товар, масса нетто 500 г","price":150},"price_per_kg",300),
+        ({"title":"Товар, вес нетто 1,5 кг","price":450},"price_per_kg",300),
+        ({"title":"Товар, объем нетто 250 мл","price":100},"price_per_l",400),
+        ({"title":"Товар, net volume 1.5 l","price":300},"price_per_l",200),
+        ({"title":"Товар","price":100,"net_mass_g":250,"identity_metadata_source":"product_record"},"price_per_kg",400),
+    ]
+    for row,key,expected in cases:
+        assert m.content_comparison(row)[key]==expected
+    for row in [
+        {"title":"Устройство объемом 2 л","price":1000},
+        {"title":"Изделие, вес брутто 500 г","price":500},
+        {"title":"Товар","price":500,"net_mass_g":500},
+        {"title":"Товар, масса нетто 500 г, вес нетто 1 кг","price":500},
+        {"title":"Товар, масса нетто 500 г","price":500,"net_mass_g":1000,"identity_metadata_source":"product_record"},
+    ]:
+        result=m.content_comparison(row)
+        assert result["price_per_kg"] is None and result["price_per_l"] is None
+
+def test_unit_price_bases_are_ranked_independently():
+    a={"title":"Товар, масса нетто 500 г","price":100,"delivery_days":2}
+    b={"title":"Товар, объем нетто 2 л","price":100,"delivery_days":1}
+    c={"title":"Товар, 4 шт","price":100,"delivery_days":1}
+    result=m.purchase_comparison({"query":"Товар"},[a,b,c],[])
+    groups=result["matched_by_basis"]
+    assert [o["price_per_kg"] for o in groups["price_per_kg"]]==[200]
+    assert [o["price_per_l"] for o in groups["price_per_l"]]==[50]
+    assert [o["unit_price"] for o in groups["unit_price"]]==[25]
