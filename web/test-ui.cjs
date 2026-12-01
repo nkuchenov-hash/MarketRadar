@@ -5,7 +5,7 @@ const memory=new Map();
 const storage={getItem:k=>memory.get(k)??null,setItem:(k,v)=>memory.set(k,v),removeItem:k=>memory.delete(k)};
 const context={document:{getElementById:id=>{assert(elements.has(id),'Missing HTML element: '+id);return elements.get(id)},documentElement:{dataset:{}}},localStorage:storage,sessionStorage:storage,matchMedia:()=>({matches:false,addEventListener(){}}),Intl,Date,URL,URLSearchParams,console,setTimeout,clearTimeout,alert:()=>{}};
 context.globalThis=context;
-const js=fs.readFileSync('web/app.js','utf8').replace(/\}\)\(\);\s*$/, 'globalThis.testApi={initialComparisonReady,initialComparisonSettled,marketplaceSummary,improvedOffer,chooseOffers,displayKey,days,marketStage,emptyMarket,progressInfo,shopsWithoutOffers,brandGroups,offerIdentity,modelComparisonGroup,tabJobId,rememberTabJob,selectionSections,selectionEligible,selectionRow:(g,late=false,faster=false)=>{activeShops=defaults.shops.slice();return selectionRow(g,late,faster)},fasterSelectionSection:models=>{activeShops=defaults.shops.slice();return fasterSelectionSection(models)}};})();');
+const js=fs.readFileSync('web/app.js','utf8').replace(/\}\)\(\);\s*$/, 'globalThis.testApi={observedRows,observedMarkup,offersOf,initialComparisonReady,initialComparisonSettled,marketplaceSummary,improvedOffer,chooseOffers,displayKey,days,marketStage,emptyMarket,progressInfo,shopsWithoutOffers,brandGroups,offerIdentity,modelComparisonGroup,tabJobId,rememberTabJob,selectionSections,selectionEligible,selectionRow:(g,late=false,faster=false)=>{activeShops=defaults.shops.slice();return selectionRow(g,late,faster)},fasterSelectionSection:models=>{activeShops=defaults.shops.slice();return fasterSelectionSection(models)}};})();');
 vm.createContext(context);vm.runInContext(js,context);
 const {chooseOffers}=context.testApi;
 const row=(market_id,price,delivery_days,title,verified_detail=true)=>({market_id,price,delivery_days,title,verified_detail,condition:''});
@@ -208,3 +208,15 @@ const exactGroup=context.testApi.modelComparisonGroup(generic.slice(0,5),policy)
 assert.equal((context.testApi.selectionRow(exactGroup).match(/class="compare-price-row"/g)||[]).length,3);
 assert.equal(exactGroup.stores.find(s=>s.id==='wb').best.price,800);
 console.log('Generic products without SKU and exact-model comparison card regression passed');
+
+const checked={market_id:'ozon',url:'https://www.ozon.ru/product/123456789/',price:900,delivery_days:2,title:'Confirmed',verified_detail:true};
+const unchecked={market_id:'ozon',url:'https://www.ozon.ru/product/123456790/',price:100,delivery_days:1,title:'<untrusted item>',identity_status:'unresolved',price_in_detail:true};
+const observedJob={offers:[checked],observed_candidates:[unchecked,{...checked,identity_status:'unresolved'},{...unchecked,url:'https://example.com/product/1/'},{...unchecked,price_in_detail:false}]};
+assert.equal(context.testApi.observedRows(observedJob,policy).length,1);
+assert.equal(context.testApi.chooseOffers(context.testApi.offersOf(observedJob),policy,false).best.price,900);
+const htmlObserved=context.testApi.observedMarkup(observedJob,policy);
+assert(htmlObserved.includes('Соответствие не подтверждено'));
+assert(htmlObserved.includes('&lt;untrusted item&gt;'));
+assert(!htmlObserved.includes('example.com'));
+assert(htmlObserved.includes(unchecked.url));
+console.log('Observed catalog cards remain separate from verified price comparison');

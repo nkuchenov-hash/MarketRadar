@@ -38,6 +38,48 @@ def days(label, today=None):
 def amount(v):
     return int(v) if isinstance(v,(int,float)) and not isinstance(v,bool) and 100<=v<=50_000_000 else 0
 
+def observe_catalog_card(job,shop,card,*,detail=False):
+    """Retain independently observed storefront cards for human inspection.
+    This ledger is deliberately disjoint from accepted offers and price
+    cutoffs. It is not a classification result or an assertion of coverage.
+    """
+    ledger=job.get("_observed_catalog")
+    if ledger is None or job.get("_model_comparison") or not isinstance(card,dict):return
+    market={"wb":"Wildberries","ym":"Яндекс Маркет","ozon":"Ozon"}.get(shop)
+    url=str(card.get("url") or "")
+    title=str(card.get("title") or card.get("name") or "").strip()
+    p=amount(card.get("price"))
+    if not market or not is_product_link(market,url) or not title or not p:return
+    if not detail and card.get("source") not in ("dom","network","public_ssr"):return
+    d=card.get("delivery")
+    if not isinstance(d,dict):d={}
+    n=d.get("days",card.get("delivery_days"))
+    label=str(d.get("date") or card.get("delivery_hint") or "")[:100]
+    if type(n) is not int:n=days(label)
+    if n is not None and n<0:n=None
+    key=(shop,url)
+    old=ledger.get(key)
+    if old and old["price_in_detail"] and not detail:return
+    if old and not detail and not old.get("delivery_days") is None and n is None:return
+    regular=card.get("regular")
+    condition="Цена с картой магазина" if detail and type(regular) in (float,int) and regular>p else str(card.get("price_condition") or "")[:100]
+    # Query overlap orders observations only; it cannot reject a result.
+    query=str(job.get("original_query") or job.get("query") or "")
+    words=lambda value:set(re.findall(r"[^\W_]{2,}",value.casefold()))
+    q=words(query)
+    score=len(q&words(title))
+    item={"market_id":shop,"url":url,"title":title[:240],"price":p,
+          "delivery_days":n,"delivery":label,
+          "image_url":str(card.get("image_url") or card.get("image") or "")[:900],
+          "condition":condition,"price_in_detail":bool(detail),
+          "identity_status":"unresolved","verified_detail":False,"_rank":score}
+    ledger[key]=item
+    same=[k for k in ledger if k[0]==shop]
+    if len(same)>160:
+        victim=min(same,key=lambda k:(ledger[k]["price_in_detail"],ledger[k]["_rank"],ledger[k]["delivery_days"] is not None,-ledger[k]["price"]))
+        del ledger[victim]
+
+
 def candidates(rows, query, market, matches, *, card_matches=None):
     found={}
     for x in rows:
@@ -137,6 +179,7 @@ async def run_fast(job,state,shop,exact_product):
     def ingest(data):
         for x in data.get("links",[]):
             if not isinstance(x,dict) or not x.get("url"):continue
+            observe_catalog_card(job,shop,x)
             old=ledger.get(x["url"])
             # Prefer an actual rendered card with a complete price/delivery
             # observation over an earlier public-HTML snapshot of that URL.
@@ -316,6 +359,7 @@ async def run_public_catalog(job,state,shop,exact_product):
         if not active or job.get("state","running")!="running":return
         for card in cards:
             if not isinstance(card,dict) or not card.get("url"):continue
+            observe_catalog_card(job,shop,card)
             prior=ledger.get(card["url"])
             if prior is None or (card.get("price",0) and (not prior.get("price") or card["price"]<prior["price"])):
                 ledger[card["url"]]=card
@@ -483,6 +527,7 @@ async def run_ozon_progressive(job,state,exact_product,legacy):
         observed.add(key)
         if not is_product_link("Ozon",url) or not p:
             reject("invalid_product_or_price");return
+        observe_catalog_card(job,"ozon",o,detail=True)
         identity=identity_query()
         matched=exact_product(identity,title)
         direct_match=matched

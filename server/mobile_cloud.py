@@ -591,7 +591,7 @@ def start_job(query: str, shops: list[str], *, max_days: int = 3, allow_late: bo
         "markets": {s: {"state": "pending", "candidates": 0, "checked": 0,
                         "coverage_complete": False, "message": "", "audit": {}}
                     for s in shops},
-        "offers": [], "errors": [], "timings": {},
+        "offers": [], "_observed_catalog": {}, "errors": [], "timings": {},
     }
     JOBS[job_id] = job
     TASKS[job_id] = asyncio.create_task(run_job(job))
@@ -1255,7 +1255,7 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True,url_p
     Bound automatic scanning only after a confirmed external price and
     repeated observations without a new competitive candidate.
     """
-    from .retail_fast import candidates,offer,days,publishable
+    from .retail_fast import candidates,offer,days,publishable,observe_catalog_card
     market=SHOP_IDS[shop_id]
     max_days=job.get("policy",{}).get("max_days",3)
     seen=set()
@@ -1279,6 +1279,7 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True,url_p
             sig=tuple(c.get(k) for k in ("title","context","price","delivery_hint","source","brand","model","price_condition"))
             prior=identity_cache.get(u)
             if prior is None or prior[0]!=sig:
+                observe_catalog_card(job,shop_id,c)
                 accepted=bool(candidates([c],effective,market,retail_exact_product,card_matches=retail_card_match)
                               and strong_retail_listing_identity(effective,c))
                 prior=(sig,accepted)
@@ -2307,11 +2308,19 @@ def job_status(job_id: str) -> dict | None:
     if selection_search(job):
         offers=selection_visible_offers({**job,"query":job.get("_query_spelling",{}).get("query",job["query"])},offers)
     corrected=job.get("_query_spelling",{}).get("query")
+    known={(o.get("market_id"),o.get("url")) for o in job["offers"]}
+    max_days=job.get("policy",{}).get("max_days",3)
+    observations=[]
+    for shop in job.get("shops",SHOP_IDS):
+        cards=[v for k,v in job.get("_observed_catalog",{}).items() if k[0]==shop and k not in known]
+        cards.sort(key=lambda o:(o["delivery_days"] is None or o["delivery_days"]>max_days,
+                                 not o["price_in_detail"],-o["_rank"],o["price"]))
+        observations.extend({k:v for k,v in o.items() if not k.startswith("_")} for o in cards[:24])
     return {
         "id":job_id, "state":job["state"], "policy":job.get("policy",{}),
         "original_query":job.get("original_query",job.get("query","")), "search_query":corrected or job.get("query",""), "intent_source":job.get("_query_spelling",{}).get("source") if corrected else job.get("intent_source"),
         "comparison_kind":job.get("comparison_kind",comparison_kind(job.get("query",""))),
-        "markets":job["markets"], "offers":offers,
+        "markets":job["markets"], "offers":offers, "observed_candidates":observations,
         "errors":job["errors"][:8], "finished":job["finished"], "timings":job.get("timings",{})
     }
 
