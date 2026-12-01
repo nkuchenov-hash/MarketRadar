@@ -1494,9 +1494,9 @@ final class ScanEngine {
     }
     static String norm(String input){
         return (input==null?"":input.toLowerCase(Locale.ROOT))
-          .replace('ё','е').replace("mini","мини").replace("pro","про")
-          .replace("ultra","ультра").replace("max","макс")
-          .replace("plus","плюс").replace("lite","лайт")
+          .replace('ё','е').replaceAll("\\bmini\\b","мини").replaceAll("\\bpro\\b","про")
+          .replaceAll("\\bultra\\b","ультра").replaceAll("\\bmax\\b","макс")
+          .replaceAll("\\bplus\\b","плюс").replaceAll("\\blite\\b","лайт")
           .replaceAll("[^\\p{L}\\p{N}]+"," ").trim().replaceAll("\\s+"," ");
     }
     static boolean exact(String query,String title){
@@ -1527,13 +1527,12 @@ final class ScanEngine {
             boolean requested=false,matched=false;
             for(String alias:group){
                 if(queryWords.contains(alias))requested=true;
-                if(titleWords.contains(alias)||t.contains("00059"+alias))matched=true;
+                if(titleWords.contains(alias))matched=true;
             }
             if(requested&&!matched)return false;
         }
         // A matching model name inside "accessory FOR model" is NOT the
-        // requested product. Generic containment caused a 2 137 ₽ climate
-        // accessory to be ranked above the actual Mini 3 Pro speaker.
+        // requested product. The same relation check applies to every item.
         String[] accessories={"чехол","крепление","кронштейн","подставка",
              "кабель","адаптер","держатель","пульт","наклейка","корпус",
              "запчасть","модуль","аккумулятор","блок","зарядка","зарядное",
@@ -1545,13 +1544,9 @@ final class ScanEngine {
         for(String word:accessories){
             if(titleWords.contains(word)&&!queryWords.contains(word))return false;
         }
-        if((t.contains("для станции")||t.contains("для яндекс")||
-            t.contains("совместим")||t.contains("подходит для")) &&
-           !(q.contains("для станции")||q.contains("для яндекс")||
-             q.contains("совместим")||q.contains("подходит для")))return false;
-        // Protect all exact-model queries from obvious product-family upsells.
-        for(String unrelated:new String[]{"мини 3 с","мини 3 без про"}){
-            if(t.contains(unrelated)&&!q.contains(unrelated))return false;
+        // Relation and requested edition checks are product-independent.
+        for(String variant:new String[]{"про","макс","ультра","плюс","лайт","fe"}){
+            if(queryWords.contains(variant)&&!titleWords.contains(variant))return false;
         }
         boolean hasQueryColor=false;
         for(String[] group:colorNames){
@@ -1567,17 +1562,6 @@ final class ScanEngine {
                 if(thisInTitle&&!thisRequested)return false;
             }
         }
-        if(q.contains("мини 3 про")||q.contains("yndx 00059")){
-            for(String color:new String[]{"синий","черный","серый","зеленый","белый"}){
-                if(q.contains(color)&&!t.contains(color)&&
-                   !(color.equals("синий")&&t.contains("blu"))&&
-                   !(color.equals("черный")&&t.contains("blk"))&&
-                   !(color.equals("серый")&&t.contains("gry"))&&
-                   !(color.equals("зеленый")&&t.contains("grn")))return false;
-            }
-            return t.contains("мини 3 про")||
-                 t.matches(".*yndx 0*0059(?:blu|blk|gry|grn)?.*");
-        }
         String[] terms=q.split(" ");
         String[] words=t.split(" ");
         Set<String> all=new HashSet<>(java.util.Arrays.asList(words));
@@ -1592,7 +1576,7 @@ final class ScanEngine {
                 if(alias){
                     isColor=true;
                     for(String word:group)
-                        if(titleWords.contains(word)||t.contains("00059"+word))
+                        if(titleWords.contains(word))
                             matchedColor=true;
                     break;
                 }

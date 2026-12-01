@@ -99,7 +99,7 @@ final class OfferPresentation {
                 if(visible.size()>=12)break;
                 if(offer.price<=0||!policy.timely(offer.deliveryHint))continue;
                 // Avoid showing 100 identical-price variants of the same
-                // speaker; extra offers must be within 5% of the global best.
+                // item; extra offers must be within 5% of the global best.
                 if(offer.price*100L>bestTimely*105L)continue;
                 if(extrasPerShop.getOrDefault(offer.shop.id,0)>=2)continue;
                 String key=displayKey(offer,policy);

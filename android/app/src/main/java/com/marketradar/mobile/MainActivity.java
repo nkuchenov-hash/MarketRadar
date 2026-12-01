@@ -285,7 +285,7 @@ public final class MainActivity extends Activity implements ScanEngine.Listener 
         queryInput.setBackground(bg(SURFACE,13,BORDER));
         queryInput.setPadding(dp(15),0,dp(15),0);
         queryInput.setHint("Название или точная модель");
-        queryInput.setText(prefs.getString("last_query","Яндекс Станция Мини 3 Про"));
+        queryInput.setText(prefs.getString("last_query",""));
         add(page,queryInput,-1,58);
         gap(page,12);
 
