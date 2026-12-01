@@ -713,6 +713,8 @@ async def run_parallel_retail(job,shop_id,endpoint,deep_runner=None):
         for task in tasks:
             if not task.done():task.cancel()
         await asyncio.gather(*tasks,return_exceptions=True)
+        # A bounded search cancellation must not discard streamed results.
+        sync(finished=True)
 
 def has_timely_verified_offer(job,shop_id):
     max_days=job.get("policy",{}).get("max_days",3)
@@ -1267,6 +1269,10 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True,url_p
         state["coverage_complete"]=False
         if not bounded or selection_search(job):return False
         reference=shared_verified_frontier(job,shop_id,max_days)
+        if not reference and job.get("policy",{}).get("search_mode")=="auto" and timely and sorted_confirmed:
+            # First-party listing price is a local discovery frontier, not a
+            # verified cross-store minimum. Preserve lower and unknown prices.
+            reference=(min(c["price"] for c in timely),shop_id)
         if not reference or not sorted_confirmed or (not timely and not selection_search(job)):
             quiet=0
             reference_started=None
@@ -1307,6 +1313,11 @@ async def run_deep_market(job:dict,shop_id:str):
         opening=time.monotonic()
         engine,owned=await acquire_retail_browser(job,market)
         open_seconds=round(time.monotonic()-opening,3)
+        corrected=job.get("_query_spelling",{}).get("query")
+        if auto_retail and corrected and not job.get("_model_comparison") and job["query"]==job.get("original_query",job["query"]):
+            job={**job,"query":corrected}
+            url=MARKETS[market]["search"].format(q=quote(retail_transport_query(retail_query_phrase(corrected))))
+            state["started_with_observed_correction"]=True
         engine.listing_observer=retail_listing_observer(job,shop_id,state,provisional,bounded=auto_retail,
                     url_provider=lambda:getattr(engine,"listing_effective_url","")) if stream_retail else None
         scan_started=time.monotonic()
@@ -1344,7 +1355,7 @@ async def run_deep_market(job:dict,shop_id:str):
         # reveal offers missed by the natural-language search. Keep the
         # original query as the identity gate. Never try on an access denial.
         from .retail_fast import model_query_variants,listing_audit
-        if shop_id=="wb" and listing_state=="ok" and not state.get("auto_listing_cutoff") and not (auto_retail and shared_verified_frontier(job,shop_id,job.get("policy",{}).get("max_days",3)) and provisional):
+        if shop_id=="wb" and not auto_retail and listing_state=="ok" and not state.get("auto_listing_cutoff") and not (auto_retail and shared_verified_frontier(job,shop_id,job.get("policy",{}).get("max_days",3)) and provisional):
             variants=[] if selection_search(job) else model_query_variants(job["query"],all_cards,identity_match)
             if variants:
                 state["audit"]["model_query_variants"]=variants
@@ -1464,7 +1475,7 @@ async def run_deep_market(job:dict,shop_id:str):
                         if reference:
                             batch=[c for c in batch if not c.get("price") or c["price"]<=reference[0]*1.05]
                     if not batch:continue
-                    if auto_retail and selection_search(job):
+                    if auto_retail:
                         # Deterministic complete evidence does not need repeated NLI.
                         # Missing features and ambiguous titles still go through AI.
                         # A missing requested feature cannot be supplied by
@@ -1568,6 +1579,15 @@ async def run_deep_market(job:dict,shop_id:str):
                         pruned+=1
                         continue
                 ceiling=0 if selection_search(job) else verified_timely
+                if auto_retail and not selection_search(job) and processed and not ceiling:
+                    local_observed=min((o["price"] for o in job["offers"]
+                        if o.get("market_id")==shop_id and type(o.get("delivery_days")) is int
+                        and 0<=o["delivery_days"]<=max_days and o.get("price",0)>0
+                        and retail_exact_product(job["query"],str(o.get("title","")))),default=0)
+                    # Keep unknown delivery and condition-specific prices in
+                    # the queue; an observed reference is not proof of minimum.
+                    if d is not None and d<=max_days and not candidate.get("price_condition"):
+                        ceiling=local_observed
                 if d is not None and d>max_days:
                     # An exceptionally cheap unqualified WB tile may represent
                     # an installment and may also have an outdated arrival date.
@@ -1577,7 +1597,7 @@ async def run_deep_market(job:dict,shop_id:str):
                         and verified_timely>0 and 0<price*2<verified_timely
                         and not candidate.get("price_condition")
                         and identity_match(job["query"],candidate.get("title","")))
-                    if not suspicious_tile and ((auto_retail and not selection_search(job)) or not allow_late):
+                    if not suspicious_tile and not allow_late:
                         pruned+=1
                         continue
                     ceiling=0 if suspicious_tile or selection_search(job) else verified_timely*(1-discount/100)
@@ -1680,7 +1700,7 @@ async def run_deep_market(job:dict,shop_id:str):
                     if detail_identity_seen:
                         detail_card = {"title":detail_title,
                                        "context":str(page.get("detail_text") or page.get("text",""))[:1800]}
-                        if auto_retail and selection_search(job) and strong_retail_listing_identity(job["query"],detail_card):
+                        if auto_retail and strong_retail_listing_identity(job["query"],detail_card):
                             verdict="structural"
                         else:
                             detail_verdicts = await semantic_identity.assess(
@@ -1953,7 +1973,13 @@ async def coordinate_market_searches(job, initial_search, corrected_search=None)
                 ready={s:cards for s,cards in job.get("_listing_ledgers",{}).items() if initial[s].done() and not (s in followups and not followups[s].done())}
                 if ready:reconcile_discovered_listings({**comparison_job,"_listing_ledgers":ready,"_ledger_reconciled":job.setdefault("_ledger_reconciled",set())})
                 queued={}
-                for target in selection_model_targets(comparison_job):
+                targets=selection_model_targets(comparison_job)
+                if job.get("policy",{}).get("search_mode")=="auto":
+                    # The complete list is useful in explicit deep mode; auto
+                    # must not launch another full browser crawl per SKU.
+                    job.setdefault("timings",{})["model_lookups_deferred"]=len(targets)
+                    targets=[]
+                for target in targets:
                     shop,query,code=target
                     if not initial[shop].done() or (shop in followups and not followups[shop].done()) or (shop,code) in attempted:
                         continue
@@ -2022,11 +2048,34 @@ async def run_job(job: dict):
                     async with OZON_LIMIT:
                         if job["state"]!="running":return
                         state.update(state="searching",phase="listing",message="Поиск Ozon")
+                        corrected=branch.get("_query_spelling",{}).get("query")
+                        if corrected and branch["query"]==branch.get("original_query",branch["query"]):
+                            branch["query"]=corrected
+                            state["started_with_observed_correction"]=True
                         await execute_market(shop,branch)
                 # Independent HTML transport can return an initial offer while
                 # the specialist is busy. No second Chromium is started.
                 await run_parallel_retail(target,shop,None,deep_runner=worker)
-            await coordinate_market_searches(job,safe_market,corrected_search=safe_market)
+            async def corrected_market(shop,branch):
+                if job["policy"].get("search_mode")=="auto" and shop in ("wb","ym"):
+                    # Retry only the lightweight catalog source, not Chromium.
+                    from .retail_fast import run_public_catalog
+                    await run_public_catalog(branch,branch["markets"][shop],shop,retail_exact_product)
+                else:
+                    await safe_market(shop,branch)
+            if job["policy"].get("search_mode")=="auto":
+                budget=max(15,min(120,int(os.getenv("MARKETRADAR_AUTO_BUDGET_SECONDS","60"))))
+                timings["automatic_budget_seconds"]=budget
+                try:
+                    await asyncio.wait_for(coordinate_market_searches(job,safe_market,corrected_search=corrected_market),timeout=max(.1,budget-elapsed()))
+                except asyncio.TimeoutError:
+                    timings["automatic_budget_reached"]=True
+                    for state in job["markets"].values():
+                        if state.get("state") in ("pending","searching","checking"):
+                            state.update(state="partial",phase="done",coverage_complete=False,
+                                         message="Быстрый поиск не завершён; сохранены найденные предложения")
+            else:
+                await coordinate_market_searches(job,safe_market,corrected_search=corrected_market)
         if job["state"] == "running":
             job["state"] = "finished"
     except asyncio.CancelledError:

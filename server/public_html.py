@@ -284,6 +284,7 @@ def fetch_public_search_html(url: str, *, max_pages=None, request_timeout=18, re
                                     raw.decode("utf-8","replace"),response.url)
                                 if result["links"]:
                                     result["retried"]=attempt>0
+                                    result["effective_url"]=response.url
                                     return result
             except (OSError,ValueError,UnicodeError):
                 pass
@@ -293,7 +294,10 @@ def fetch_public_search_html(url: str, *, max_pages=None, request_timeout=18, re
         return {}
 
     first=fetch_one(1)
-    if first and on_page:on_page(first["links"])
+    if first and on_page:
+        for card in first["links"]:
+            card["storefront_search_url"]=first.get("effective_url","")
+        on_page(first["links"])
     # A denial on page 1 does not prove that later public pages are blocked.
     # Keep probing configured pages, but report the missing first page.
     products={x["url"]:x for x in first["links"]} if first else {}
@@ -339,7 +343,7 @@ def fetch_public_search_html(url: str, *, max_pages=None, request_timeout=18, re
         item["price"]<=0,item["price"] or 10**12,item["url"]))
     priced=[x for x in links if x["price"]>0]
     return {
-        "state":"ok", "url":url, "title":"Публичная выдача",
+        "state":"ok", "url":first.get("effective_url",url) if first else url, "title":"Публичная выдача",
         "links":links,
         "price_fragments":[f"{x['price']} ₽" for x in priced[:100]],
         "text":"Публичная поисковая выдача магазина",

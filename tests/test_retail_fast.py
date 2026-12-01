@@ -1492,3 +1492,39 @@ def test_busy_ozon_worker_has_bounded_wait_and_no_duplicate_search(monkeypatch):
         assert state["coverage_complete"] is False
         assert calls==["/health"]
     asyncio.run(check())
+
+
+def test_public_catalog_uses_corrected_storefront_url_on_first_page(monkeypatch):
+    from urllib.parse import quote
+    from server import mobile_cloud as m
+    query="Кассеты gilette proglide"
+    corrected="Кассеты gillette proglide"
+    card={"url":"https://market.yandex.ru/card/example/12345678","title":"Кассеты Gillette ProGlide 4 шт",
+          "price":1500,"delivery_hint":"завтра","source":"public_ssr",
+          "storefront_search_url":"https://market.yandex.ru/search?text="+quote(corrected)}
+    def fetch(url,**kwargs):
+        kwargs["on_page"]([card])
+        return {"links":[card],"audit":{}}
+    monkeypatch.setattr(r,"fetch_public_search_html",fetch)
+    job={"query":query,"original_query":query,"_query_spelling":{},"state":"running",
+         "comparison_kind":"selection","offers":[],"policy":{"max_days":3}}
+    asyncio.run(r.run_public_catalog(job,{},"ym",m.retail_exact_product))
+    assert job["_query_spelling"]["query"]==corrected
+    assert job["offers"][0]["price"]==1500
+
+
+def test_auto_selection_reuses_initial_ledgers_without_full_model_fanout(monkeypatch):
+    from server import mobile_cloud as m
+    title="Чайник Polaris PWK 1725CGLD Wi-Fi с Алисой"
+    job={"query":"Чайник Wifi Алиса","comparison_kind":"selection","state":"running",
+         "shops":["ozon","ym","wb"],"offers":[],"errors":[],
+         "markets":{s:{} for s in ("ozon","ym","wb")},"policy":{"max_days":3,"search_mode":"auto"}}
+    async def initial(shop):
+        if shop=="ym":
+            job["offers"].append({"market_id":shop,"title":title,"price":4403,"delivery_days":1})
+        job["markets"][shop]["state"]="partial"
+    async def compare(*args):raise AssertionError("Automatic mode must not repeat full searches per model")
+    monkeypatch.setattr(m,"compare_discovered_model",compare)
+    asyncio.run(m.coordinate_market_searches(job,initial))
+    assert job["timings"]["model_lookups_deferred"]==2
+    assert job["offers"][0]["price"]==4403

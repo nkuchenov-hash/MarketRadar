@@ -319,7 +319,8 @@ async def run_public_catalog(job,state,shop,exact_product):
             prior=ledger.get(card["url"])
             if prior is None or (card.get("price",0) and (not prior.get("price") or card["price"]<prior["price"])):
                 ledger[card["url"]]=card
-        effective=effective_catalog_query(job,shop,list(ledger.values()))
+        actual_url=next((str(c.get("storefront_search_url")) for c in cards if isinstance(c,dict) and c.get("storefront_search_url")),"")
+        effective=effective_catalog_query(job,shop,list(ledger.values()),actual_url)
         rows=candidates(list(ledger.values()),effective,market,exact_product,
                         card_matches=retail_card_match if exact_product is retail_exact_product else None)
         eligible=publishable(rows,max_days,policy.get("allow_late",False),policy.get("discount_percent",20))
