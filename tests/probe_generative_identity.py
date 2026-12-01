@@ -44,18 +44,24 @@ SYSTEM="""Ты сопоставляешь покупательские запр�
 Исправь очевидные опечатки, сохрани марку, модель, назначение, версию, размер, количество, объём, единицы и все ограничения.
 Распознавай синонимы и транслитерацию. Не подменяй товар аналогом. Не считай совместимость доказательством бренда или комплектации.
 Поставь match=true только если название подтверждает запрошенный товар и все явные ограничения. При сомнении false.
-Верни только JSON: {"query":"исправленный запрос","decisions":[{"id":0,"match":true}]}.
-Ровно одно решение для каждого id."""
+Верни исправленный запрос и отдельное логическое решение для КАЖДОЙ карточки. Каждая карточка независима. Сравни каждую с запросом, не с предыдущей карточкой. Поля m0, m1 и т.д. соответствуют id=0, id=1 и т.д. Не пропускай ни одного поля."""
 
 def request(query, rows):
+    fields=["m"+str(i) for i in range(len(rows))]
+    schema={"type":"object","properties":{"query":{"type":"string"},**{key:{"type":"boolean"} for key in fields}},
+            "required":["query",*fields],"additionalProperties":False}
     body={"messages":[{"role":"system","content":SYSTEM},{"role":"user","content":json.dumps({"query":query,"cards":[{"id":i,"title":t} for i,(t,_) in enumerate(rows)]},ensure_ascii=False)}],
           "temperature":0,"max_tokens":240,"stream":False,"chat_template_kwargs":{"enable_thinking":False},
-          "response_format":{"type":"json_object"}}
+          "response_format":{"type":"json_schema","json_schema":{"name":"product_identity","strict":True,"schema":schema}}}
     req=urllib.request.Request("http://127.0.0.1:8080/v1/chat/completions",
         data=json.dumps(body).encode(),headers={"Content-Type":"application/json"})
     with urllib.request.urlopen(req,timeout=120) as response:data=json.load(response)
     content=data["choices"][0]["message"]["content"]
-    return json.loads(content), data.get("usage",{})
+    result=json.loads(content)
+    if set(result)!={"query",*fields}:raise ValueError("Incomplete decision object")
+    if any(type(result[key]) is not bool for key in fields):raise ValueError("Non-boolean model decision")
+    result={"query":result["query"],"decisions":[{"id":i,"match":result[key]} for i,key in enumerate(fields)]}
+    return result, data.get("usage",{})
 
 def main():
     failures=[]
