@@ -1661,3 +1661,11 @@ def test_local_model_is_explicitly_configured_and_rewrite_cannot_add_units(monke
     async def invent(*args):return m.QueryIntent(search_query="Кружка 350 мл",confident=True)
     monkeypatch.setattr(agent,"model_json",invent)
     assert asyncio.run(m.interpret_query("Кружка 350"))==("Кружка 350","literal")
+
+
+def test_general_numeric_constraints_cannot_be_changed_or_invented():
+    from server import mobile_cloud as m
+    assert m.general_specs("Кабель 3 м")==m.general_specs("Кабель 300 см")
+    assert m.general_specs("Кружка 350 ml")==m.general_specs("Кружка 350 мл")
+    assert m.retail_identity_evidence("Кружка 350 мл","Кружка 350 г")=="unknown"
+    assert m.retail_identity_evidence("Кружка 350 мл","Кружка 250 мл")=="conflict"

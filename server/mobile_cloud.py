@@ -42,6 +42,28 @@ def capacities(text):
     return {(float(n.replace(",",".")), "tb" if unit.lower() in ("tb","тб") else "gb")
             for n,unit in _CAPACITY_RE.findall(text)}
 
+# Unit families must remain explicit, even when a model suggests a plausible
+# but unstated unit. Normalize common unit aliases, not product names.
+_GENERAL_UNIT_MAP={
+    "мм":("length",1),"mm":("length",1),"см":("length",10),"cm":("length",10),
+    "м":("length",1000),"m":("length",1000),"метр":("length",1000),"метра":("length",1000),"метров":("length",1000),
+    "мл":("volume",1),"ml":("volume",1),"л":("volume",1000),"l":("volume",1000),"литр":("volume",1000),"литра":("volume",1000),"литров":("volume",1000),
+    "г":("mass",1),"g":("mass",1),"кг":("mass",1000),"kg":("mass",1000),
+    "в":("voltage",1),"v":("voltage",1),"вольт":("voltage",1),
+    "а":("current",1),"a":("current",1),"ампер":("current",1),
+    "ма":("current",.001),"ma":("current",.001),
+    "мач":("charge",1),"mah":("charge",1),"мaч":("charge",1),
+    "гц":("frequency",1),"hz":("frequency",1),"кгц":("frequency",1000),"khz":("frequency",1000),"мгц":("frequency",1000000),"mhz":("frequency",1000000),
+}
+_GENERAL_UNIT_RE=re.compile(r"(?<![\w.,])(\d+(?:[.,]\d+)?)\s*("+"|".join(re.escape(s) for s in sorted(_GENERAL_UNIT_MAP,key=len,reverse=True))+r")\b",re.I)
+
+def general_specs(text):
+    found={}
+    for number,unit in _GENERAL_UNIT_RE.findall(text):
+        family,factor=_GENERAL_UNIT_MAP[unit.lower()]
+        found.setdefault(family,set()).add(round(float(number.replace(",","."))*factor,8))
+    return found
+
 def capacity_variant(query):
     # Ozon's sidecar requires each numeric token literally, so a translated
     # spelling is a distinct storefront query, not a different capacity.
@@ -99,7 +121,7 @@ async def alternate_search_phrases(query):
         out=[]
         for phrase in result.phrases[:2]:
             phrase=phrase.strip()
-            if 3<=len(phrase)<=180 and normalize(phrase) not in seen and explicit_numbers_preserved(query,phrase) and physical_specs(query)==physical_specs(phrase) and capacities(query)==capacities(phrase) and explicit_pack_counts(query)==explicit_pack_counts(phrase):
+            if 3<=len(phrase)<=180 and normalize(phrase) not in seen and explicit_numbers_preserved(query,phrase) and physical_specs(query)==physical_specs(phrase) and general_specs(query)==general_specs(phrase) and capacities(query)==capacities(phrase) and explicit_pack_counts(query)==explicit_pack_counts(phrase):
                 seen.add(normalize(phrase));out.append(phrase)
         return out
     except Exception:return []
@@ -123,7 +145,7 @@ async def interpret_query(query:str):
         if result.confident and 3<=len(candidate)<=180 and re.findall(r'\d+',candidate)==re.findall(r'\d+',query):
             # Preserve explicit alphanumeric SKU/model identifiers.
             ids=re.findall(r'(?i)\b(?=[a-z0-9-]*[a-z])(?=[a-z0-9-]*\d)[a-z0-9-]{3,}\b',query)
-            if all(x.lower() in candidate.lower() for x in ids) and physical_specs(query)==physical_specs(candidate) and capacities(query)==capacities(candidate) and explicit_pack_counts(query)==explicit_pack_counts(candidate):
+            if all(x.lower() in candidate.lower() for x in ids) and physical_specs(query)==physical_specs(candidate) and general_specs(query)==general_specs(candidate) and capacities(query)==capacities(candidate) and explicit_pack_counts(query)==explicit_pack_counts(candidate):
                 return candidate,"model"
     except Exception:
         pass
@@ -135,7 +157,8 @@ def exact_product(query: str, title: str) -> bool:
         return False
     if not capacities(query).issubset(capacities(title)):
         return False
-    required,actual=physical_specs(query),physical_specs(title)
+    required={**physical_specs(query),**general_specs(query)}
+    actual={**physical_specs(title),**general_specs(title)}
     if any(not values.issubset(actual.get(kind,set())) for kind,values in required.items()):
         return False
     query,title=match_text(query),match_text(title)
@@ -236,7 +259,7 @@ def spelling_from_store_url(query,shop,url):
     changed=[(x,y) for x,y in zip(a,b) if x!=y]
     if len(changed)!=1 or not one_letter_edit(*changed[0]):return ""
     if changed[0][0] in _RETAIL_EDITION or changed[0][1] in _RETAIL_EDITION:return ""
-    if not explicit_numbers_preserved(query,value) or physical_specs(query)!=physical_specs(value) or capacities(query)!=capacities(value) or explicit_pack_counts(query)!=explicit_pack_counts(value):return ""
+    if not explicit_numbers_preserved(query,value) or physical_specs(query)!=physical_specs(value) or general_specs(query)!=general_specs(value) or capacities(query)!=capacities(value) or explicit_pack_counts(query)!=explicit_pack_counts(value):return ""
     return value
 
 
@@ -340,7 +363,8 @@ def retail_identity_evidence(query, title):
         return "conflict"
     if (t&_RETAIL_EDITION)-(q&_RETAIL_EDITION):
         return "conflict"
-    requested,actual=physical_specs(query),physical_specs(title)
+    requested={**physical_specs(query),**general_specs(query)}
+    actual={**physical_specs(title),**general_specs(title)}
     if any(kind in actual and not values.issubset(actual[kind]) for kind,values in requested.items()):
         return "conflict"
     capacity,observed=capacities(query),capacities(title)
