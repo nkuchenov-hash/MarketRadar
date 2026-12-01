@@ -2107,7 +2107,9 @@ async def run_deep_market(job:dict,shop_id:str):
                     isinstance(page,dict) and page.get("state")=="ok")
                 detail_title = ((page.get("heading") or page.get("title") or "")
                                 if detail_accessible else "")
-                detail_match = detail_accessible and (retail_card_match(job["query"],{"title":detail_title,"context":str(page.get("detail_text") or page.get("text") or "")[:1800]}) if stream_retail else identity_match(job["query"],detail_title))
+                detail_card = {**page,"title":detail_title,
+                               "context":str(page.get("detail_text") or page.get("text",""))[:1800]} if detail_accessible else {}
+                detail_match = detail_accessible and (retail_card_match(job["query"],detail_card) if stream_retail else identity_match(job["query"],detail_title))
                 if shop_id=="wb" and len(detail_evidence)<30 and not detail_pages_unavailable:
                     data=page if isinstance(page,dict) else {}
                     detail_evidence.append({"url":candidate["url"],"listing_price":candidate.get("price"),
@@ -2151,8 +2153,6 @@ async def run_deep_market(job:dict,shop_id:str):
                     # Use the fuller accessible product text to resolve uncertain
                     # listing evidence. A conflicting detail title is never ignored.
                     if detail_identity_seen:
-                        detail_card = {"title":detail_title,
-                                       "context":str(page.get("detail_text") or page.get("text",""))[:1800]}
                         if auto_retail and selection_search(job) and strong_retail_listing_identity(job["query"],detail_card):
                             verdict="structural"
                         else:

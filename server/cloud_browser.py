@@ -6,6 +6,7 @@ No account or browser cookies are transported from Android.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import shutil
@@ -179,6 +180,56 @@ def network_products(payload, origin: str, max_nodes=60000, market: str | None =
                          "image_url": image_url})
     return products, visited
 
+
+def detail_identity_record(url, heading, documents):
+    """Read identity only from JSON-LD Product records tied to this page.
+
+    Do not use an offer price, related product, seller SKU as model, or a
+    record belonging to another product. A missing field stays missing.
+    """
+    from .core import normalize
+    if not heading or not market_of(url) or not is_product_link(market_of(url),url):
+        return {}
+    def string(value):
+        return value.strip()[:160] if isinstance(value,str) else ""
+    def named(value):
+        return string(value.get("name")) if isinstance(value,dict) else string(value)
+    target=canonical(url)
+    found=[]
+    for document in documents[:40]:
+        if not isinstance(document,str) or len(document)>500000:continue
+        try:root=json.loads(document)
+        except (ValueError,TypeError,RecursionError):continue
+        pending=[root]
+        visited=0
+        while pending and visited<200:
+            record=pending.pop()
+            visited+=1
+            if isinstance(record,list):
+                pending.extend(record[:200])
+                continue
+            if not isinstance(record,dict):continue
+            for key in ("@graph","mainEntity"):
+                if isinstance(record.get(key),(list,dict)):pending.append(record[key])
+            kinds=record.get("@type",[])
+            if isinstance(kinds,str):kinds=[kinds]
+            if not isinstance(kinds,list) or not any(isinstance(v,str) and v.rsplit("/",1)[-1]=="Product" for v in kinds):continue
+            raw=record.get("url") or record.get("@id")
+            if not isinstance(raw,str):continue
+            link=urljoin(url,raw)
+            if market_of(link)!=market_of(url) or canonical(link)!=target:continue
+            if normalize(string(record.get("name")))!=normalize(heading):continue
+            data={"brand":named(record.get("brand")),
+                  "manufacturer_model":named(record.get("model")),
+                  "category":string(record.get("category"))}
+            if any(data.values()):found.append(data)
+    if not found:return {}
+    merged={}
+    for field in ("brand","manufacturer_model","category"):
+        values={normalize(row[field]):row[field] for row in found if row[field]}
+        if len(values)>1:return {"identity_metadata_source":"conflicting_records"}
+        merged[field]=next(iter(values.values()),"")
+    return {**merged,"identity_metadata_source":"product_record"}
 
 # Independent of site CSS frameworks. Each product link is always preserved,
 # even when price and title cannot be associated with its tile.
@@ -1273,7 +1324,15 @@ class CloudBrowser:
             links = all_products
             seen_prices = {v["price"] for v in links if v["price"]}
             orphans = sorted(p for p in visual_prices if p not in seen_prices)[:20]
+            identity={}
+            if not search and not blocked and last_snapshot.get("heading"):
+                try:
+                    documents=await page.evaluate("""() => [...document.querySelectorAll('script[type="application/ld+json"]')].slice(0,40).map(x=>(x.textContent||'').slice(0,500001))""")
+                    identity=detail_identity_record(page.url,last_snapshot["heading"],documents)
+                except Exception:
+                    pass
             return {
+                **identity,
                 "state": "blocked" if blocked else ("partial" if empty_search else "ok"),
                 "url": page.url, "title": title[:250],
                 "heading": str(last_snapshot.get("heading",""))[:300],
