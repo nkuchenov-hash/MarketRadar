@@ -192,3 +192,20 @@ def test_purchase_metadata_survives_observation_ledger():
     assert item["pack_count"]==4
     assert item["category"]=="Фильтры"
     assert m.pack_comparison(item)["unit_price"]==300
+
+
+def test_pack_variants_cannot_be_pruned_by_cheaper_small_pack():
+    q="Сменный элемент ABC-1234"
+    small={"title":q+", 2 шт","price":800,"url":"https://www.ozon.ru/product/123456789/","market_id":"ozon","delivery_days":1,"verified_detail":True}
+    large={"title":q+", 8 шт","price":1600,"url":"https://www.ozon.ru/product/123456790/","market_id":"ozon","delivery_days":1,"delivery_hint":"завтра"}
+    job={"query":q,"offers":[small],"policy":{"max_days":3},"comparison_kind":"selection"}
+    assert m.pack_comparison(small)["unit_price"]==400
+    assert m.pack_comparison(large)["unit_price"]==200
+    assert m.package_key(small)!=m.package_key(large)
+    assert m.selection_model_reference(job,large,3)==0
+    assert not m.selection_detail_dominated(job,large,"ozon")
+    assert len(m.selection_visible_offers(job,[small,large]))==2
+    assert not m.pack_price_cutoff_allowed(q,large)
+    assert m.pack_price_cutoff_allowed(q+" 8 шт",large)
+    assert m.pack_comparison({"title":"Сменный элемент для ABC, 4 шт.","price":1200})["unit_price"]==300
+    assert m.pack_comparison({"title":"Сменный элемент для ABC 4 шт","price":1200})["unit_price"] is None

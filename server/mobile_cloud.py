@@ -432,13 +432,29 @@ def pack_comparison(offer):
     target=re.search(r"\b(?:для|for|compatible with|совместим\w* с)\b",title,re.I)
     # A number in the target name or target description can be a
     # compatibility parameter rather than a quantity of the sold object.
-    if target and not typed and explicit_pack_counts(title[target.start():]):
+    trailing=re.search(r"[,;]\s*\d{1,5}\s*(?:шт(?:ук[аи]?)?|pcs|pieces|ед(?:иниц[аы]?)?)\.?\s*$",title,re.I)
+    if target and not typed and explicit_pack_counts(title[target.start():]) and not trailing:
         return {"pack_count":None,"unit_price":None,"quantity_source":"ambiguous"}
     n=typed or next(iter(counts),None)
     if type(n) is not int or n<=0:return {"pack_count":None,"unit_price":None,"quantity_source":"unknown"}
     p=offer.get("price")
     unit=round(p/n,2) if type(p) in (int,float) and 0<p<=50_000_000 else None
     return {"pack_count":n,"unit_price":unit,"quantity_source":"structured" if typed else "seller_title"}
+
+
+def package_key(card):
+    p=pack_comparison(card)
+    if p["pack_count"] is not None:return ("count",p["pack_count"])
+    if p["quantity_source"]=="ambiguous":return ("ambiguous",str(card.get("url") or card.get("title") or ""))
+    return ("unspecified",None)
+
+
+def pack_price_cutoff_allowed(query,card):
+    """Do not use a total-price cutoff on an unrequested pack variant."""
+    required=explicit_pack_counts(query)
+    count=pack_comparison(card)["pack_count"]
+    if required:return count in required
+    return package_key(card)==("unspecified",None)
 
 
 def declared_compatible(query,card,anchor):
@@ -1335,7 +1351,7 @@ def selection_model_reference(job, card, max_days, shop_id=None):
     code=selection_model_code(card.get("title"))
     if not code:return 0
     return min((o["price"] for o in job.get("offers",[])+job.get("_shared_offers",[])
-                if selection_model_code(o.get("title"))==code
+                if selection_model_code(o.get("title"))==code and package_key(o)==package_key(card)
                 and (shop_id is None or o.get("market_id")==shop_id)
                 and type(o.get("delivery_days")) is int and 0<=o["delivery_days"]<=max_days
                 and type(o.get("price")) in (int,float) and o["price"]>0),default=0)
@@ -1364,6 +1380,7 @@ def selection_detail_dominated(job, card, shop_id):
     if not code or not price or d is None:return False
     return any(o.get("market_id")==shop_id and o.get("url")!=card.get("url")
                and selection_model_code(o.get("title"))==code
+               and package_key(o)==package_key(card)
                and type(o.get("delivery_days")) is int and o["delivery_days"]<=d
                and o.get("price",0)>0 and price>o["price"]*1.05
                for o in job.get("offers",[]))
@@ -1383,7 +1400,7 @@ def selection_visible_offers(job, offers):
         if not code:
             keep.append(o)
             continue
-        key=(code,o.get("market_id"))
+        key=(code,package_key(o),o.get("market_id"))
         comparison.setdefault(key,[]).append(o)
     for group in comparison.values():
         cheapest=min(group,key=lambda o:(o["price"],o["delivery_days"]))
@@ -1391,6 +1408,7 @@ def selection_visible_offers(job, offers):
         keep.append(cheapest)
         if fastest["delivery_days"]<cheapest["delivery_days"] and not any(
                 o is not fastest and selection_model_code(o.get("title"))==selection_model_code(fastest.get("title"))
+                and package_key(o)==package_key(fastest)
                 and o["price"]<=fastest["price"] and o["delivery_days"]<=fastest["delivery_days"]
                 and (o["price"]<fastest["price"] or o["delivery_days"]<fastest["delivery_days"])
                 for o in timely):
@@ -1399,7 +1417,7 @@ def selection_visible_offers(job, offers):
     for o in offers:
         if type(o.get("delivery_days")) is not int or o["delivery_days"]<=max_days:continue
         own=selection_model_reference(job,o,max_days)
-        if selection_late_price_worth_showing(job,o["price"],own or reference):late.append(o)
+        if selection_late_price_worth_showing(job,o["price"],own or (reference if pack_price_cutoff_allowed(job.get("query",""),o) else 0)):late.append(o)
     return keep+late
 
 
@@ -1416,6 +1434,7 @@ def shared_verified_frontier(job, shop_id, max_days):
             continue
         if source==shop_id or source not in ("ozon","wb","ym"):
             continue
+        if not pack_price_cutoff_allowed(job.get("query",""),o):continue
         d=o.get("delivery_days")
         p=o.get("price")
         if not o.get("verified_detail") or type(d) is not int or not 0<=d<=max_days:
@@ -1501,7 +1520,7 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True,url_p
                 if not code:
                     independent.append(c)
                     continue
-                key=(code,days(c.get("delivery_hint"))>max_days)
+                key=(code,package_key(c),days(c.get("delivery_hint"))>max_days)
                 if key not in best_by_model or c["price"]<best_by_model[key]["price"]:best_by_model[key]=c
             selected=independent+list(best_by_model.values())
         else:
@@ -1540,7 +1559,7 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True,url_p
                 state["auto_discovery_slice"]=True
                 state["auto_discovery_seconds"]=round(spent,3)
                 return True
-        if selection_search(job):return False
+        if selection_search(job) or any(not pack_price_cutoff_allowed(effective,c) for c in cards):return False
         reference=shared_verified_frontier(job,shop_id,max_days)
         if not reference and job.get("policy",{}).get("search_mode")=="auto" and timely and sorted_confirmed:
             # First-party listing price is a local discovery frontier, not a
@@ -1836,7 +1855,7 @@ async def run_deep_market(job:dict,shop_id:str):
                     elif auto_retail:
                         reference=shared_verified_frontier(job,shop_id,job.get("policy",{}).get("max_days",3))
                         if reference:
-                            batch=[c for c in batch if not c.get("price") or c["price"]<=reference[0]*1.05]
+                            batch=[c for c in batch if not pack_price_cutoff_allowed(job["query"],c) or not c.get("price") or c["price"]<=reference[0]*1.05]
                     if auto_retail and not job.get("policy",{}).get("allow_late",False):
                         batch=[c for c in batch if delivery_days(c) is None or delivery_days(c)<=job.get("policy",{}).get("max_days",3)]
                     if not batch:continue
@@ -1969,13 +1988,14 @@ async def run_deep_market(job:dict,shop_id:str):
                 # A cross-store reference only skips expensive DETAIL visits,
                 # after at least one local on-time observation was inspected.
                 # Keep cheaper/unknown-price candidates and all late-policy checks.
-                if shared and local and (d is None or d<=max_days) and price>max(shared[0],local)*1.05:
+                comparable_pack=pack_price_cutoff_allowed(job["query"],candidate)
+                if comparable_pack and shared and local and (d is None or d<=max_days) and price>max(shared[0],local)*1.05:
                     shared_pruned+=1
                     pruned+=1
                     continue
                 # Listing prices can change: use a 5% tolerance and report
                 # the heuristic explicitly rather than claim full coverage.
-                if ceiling and price>ceiling*1.05:
+                if comparable_pack and ceiling and price>ceiling*1.05:
                     pruned+=1
                     continue
                 # Do not prune by the absolute minimum: a more expensive
