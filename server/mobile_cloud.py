@@ -11,9 +11,9 @@ import re
 import secrets
 import time
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlparse, parse_qs
 from pydantic import BaseModel, ConfigDict
-from .core import MARKETS, model_match, normalize, canonical
+from .core import MARKETS, model_match, normalize, canonical, market_of
 from .cloud_browser import CloudBrowser
 from . import semantic_identity
 
@@ -206,6 +206,86 @@ def retail_terms(value, *, query=False):
     value=re.sub(r"(?<=\d)(?=(?!tb\b|gb\b)[a-zа-я])|(?<=[a-zа-я])(?=\d)", " ", value)
     terms={_RETAIL_ALIASES.get(w,w) for w in value.split()}
     return terms-_RETAIL_FILLER if query else terms
+
+def one_letter_edit(a,b):
+    # A possible spelling correction, never a new quantity/model number.
+    a,b=a.casefold(),b.casefold()
+    if a==b or min(len(a),len(b))<4 or abs(len(a)-len(b))>1:return False
+    if not a.isalpha() or not b.isalpha() or a.isascii()!=b.isascii():return False
+    if len(a)==len(b):
+        different=[i for i,(x,y) in enumerate(zip(a,b)) if x!=y]
+        return len(different)==1 or (len(different)==2 and different[1]==different[0]+1
+             and a[different[0]]==b[different[1]] and a[different[1]]==b[different[0]])
+    if len(a)>len(b):a,b=b,a
+    for i in range(len(b)):
+        if b[:i]+b[i+1:]==a:return True
+    return False
+
+
+def spelling_from_store_url(query,shop,url):
+    # The final search URL may contain a storefront's own spelling repair.
+    # Accept at most one alphabetic edit, with every other token unchanged.
+    if not url or market_of(url)!=SHOP_IDS.get(shop):return ""
+    parsed=urlparse(url)
+    if "search" not in parsed.path:return ""
+    q=parse_qs(parsed.query)
+    value=(q.get("search" if shop=="wb" else "text") or [""])[0].strip()
+    if not value or len(value)>180:return ""
+    a,b=re.findall(r"[^\W_]+",query.casefold()),re.findall(r"[^\W_]+",value.casefold())
+    if len(a)!=len(b):return ""
+    changed=[(x,y) for x,y in zip(a,b) if x!=y]
+    if len(changed)!=1 or not one_letter_edit(*changed[0]):return ""
+    if changed[0][0] in _RETAIL_EDITION or changed[0][1] in _RETAIL_EDITION:return ""
+    if not explicit_numbers_preserved(query,value) or physical_specs(query)!=physical_specs(value) or capacities(query)!=capacities(value) or explicit_pack_counts(query)!=explicit_pack_counts(value):return ""
+    return value
+
+
+def spelling_from_cards(query,cards):
+    # Require consensus from distinct observed cards sharing another
+    # substantial unchanged token. Do not repair a valid observed spelling.
+    parts=list(re.finditer(r"[^\W_]+",query))
+    words=[p.group().casefold() for p in parts]
+    rows=[(str(c.get("url","")),set(re.findall(r"[^\W_]+",str(c.get("title","")).casefold()))) for c in cards if c.get("url")]
+    proposals=[]
+    for i,word in enumerate(words):
+        if len(word)<5 or not word.isalpha() or word in _RETAIL_FILLER or word in _RETAIL_EDITION:continue
+        anchors={w for j,w in enumerate(words) if j!=i and len(w)>=5 and w not in _RETAIL_FILLER and w not in _RETAIL_EDITION}
+        if not anchors:continue
+        related=[(u,v) for u,v in rows if v&anchors]
+        if any(word in v for _,v in related):continue
+        support={}
+        for u,v in related:
+            for alternative in v:
+                if alternative not in _RETAIL_EDITION and one_letter_edit(word,alternative):
+                    support.setdefault(alternative,set()).add(u)
+        if len(support)!=1:continue
+        alternative,urls=next(iter(support.items()))
+        if len(urls)<3:continue
+        part=parts[i]
+        proposals.append((query[:part.start()]+alternative+query[part.end():],len(urls)))
+    return proposals[0] if len(proposals)==1 else ("",0)
+
+
+def effective_catalog_query(job,shop,cards,actual_url=""):
+    """Share observed spelling evidence across the active job, not users."""
+    shared=job.get("_query_spelling")
+    original=job.get("original_query",job["query"])
+    if shared is None or job.get("_model_comparison") or job["query"]!=original:return job["query"]
+    if shared.get("query"):return shared["query"]
+    from_url=spelling_from_store_url(original,shop,actual_url)
+    if from_url:
+        shared.update(query=from_url,source="storefront_correction",shop=shop)
+        return from_url
+    counts=shared.setdefault("sample_sizes",{})
+    previous=counts.get(shop,0)
+    if len(cards)<3 or (previous and len(cards)-previous<24 and not actual_url):return original
+    counts[shop]=len(cards)
+    correction,support=spelling_from_cards(original,cards)
+    if correction:
+        shared.update(query=correction,source="observed_spelling",shop=shop,support=support)
+        return correction
+    return original
+
 
 def explicit_pack_counts(text):
     return {int(n) for n in re.findall(r"(?<!\d)(\d{1,5})\s*(?:шт(?:ук[аи]?)?|pcs|pieces|ед(?:иниц[аы]?)?)\b",normalize(text))}
@@ -1131,9 +1211,14 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True):
     quiet=0
     reference_started=None
     identity_cache={}
+    last_query=job["query"]
     def observe(cards,sorted_confirmed):
-        nonlocal quiet,reference_started
+        nonlocal quiet,reference_started,last_query
         if job["state"]!="running":return True
+        effective=effective_catalog_query(job,shop_id,cards)
+        if effective!=last_query:
+            identity_cache.clear()
+            last_query=effective
         # The browser ledger repeats earlier cards at every scroll. Re-run
         # identity/physical-spec checks only when relevant evidence changes.
         rows=[]
@@ -1142,8 +1227,8 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True):
             sig=tuple(c.get(k) for k in ("title","context","price","delivery_hint","source","brand","model","price_condition"))
             prior=identity_cache.get(u)
             if prior is None or prior[0]!=sig:
-                accepted=bool(candidates([c],job["query"],market,retail_exact_product,card_matches=retail_card_match)
-                              and strong_retail_listing_identity(job["query"],c))
+                accepted=bool(candidates([c],effective,market,retail_exact_product,card_matches=retail_card_match)
+                              and strong_retail_listing_identity(effective,c))
                 prior=(sig,accepted)
                 identity_cache[u]=prior
             if prior[1]:rows.append(c)
@@ -1170,7 +1255,7 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True):
             selected=timely[:1]+late[:1]
         for c in selected:
             x=offer(shop_id,c)
-            if not retail_exact_product(job["query"],c.get("title","")):
+            if not retail_exact_product(effective,c.get("title","")):
                 x["identity_evidence"]="explicit_card_features"
             old=provisional.get(x["url"])
             if old is None:
@@ -1239,6 +1324,13 @@ async def run_deep_market(job:dict,shop_id:str):
         # Such a result remains partial regardless of how many details succeed.
         listing_state = listing.get("state", "error")
         all_cards = listing.get("links", [])
+        if stream_retail:
+            effective=effective_catalog_query(job,shop_id,all_cards,listing.get("url",""))
+            if effective!=job["query"]:
+                state["audit"]["spelling_query"]=effective
+                # Matching only: preserve the original user request and the
+                # independent query already running on other marketplaces.
+                job={**job,"query":effective}
         if listing_state != "ok":
             state["coverage_complete"] = False
             state["listing_failure_state"] = listing_state
@@ -1788,17 +1880,39 @@ async def run_deep_market(job:dict,shop_id:str):
             if owned:await engine.close()
         merge_market_offers(job,shop_id)
 
-async def coordinate_market_searches(job, initial_search):
+async def coordinate_market_searches(job, initial_search, corrected_search=None):
     """Start independent model comparisons as soon as their shop is idle."""
     job.setdefault("_detail_cache",{})
     job.setdefault("_detail_access_limited",{})
     job.setdefault("_listing_ledgers",{})
+    job.setdefault("_query_spelling",{})
     initial={shop:asyncio.create_task(initial_search(shop)) for shop in job["shops"]}
     followups={}
     attempted=set()
+    correction_attempted=False
+    async def retry_ozon(corrected):
+        shop="ozon"
+        before=dict(job["markets"][shop])
+        started=time.monotonic()
+        branch={**job,"query":corrected,"offers":[],"errors":[],"timings":{},
+                "markets":{shop:{**before,"audit":{},"checked":0,"candidates":0}}}
+        try:
+            await corrected_search(shop,branch)
+            job["offers"].extend(branch["offers"])
+            merge_market_offers(job,shop)
+            result=branch["markets"][shop]
+            job["markets"][shop].update(result)
+            job["markets"][shop].setdefault("audit",{})["original_spelling_search"]=before
+            job["errors"].extend(branch["errors"])
+        except asyncio.CancelledError:raise
+        except Exception as exc:
+            job["markets"][shop].update(state="partial",phase="done",failure_type=type(exc).__name__)
+        finally:
+            job.setdefault("timings",{})["spelling_retry_seconds"]=round(time.monotonic()-started,3)
     async def compare(targets):
         try:
-            await compare_discovered_model(job,targets)
+            corrected=job.get("_query_spelling",{}).get("query",job["query"])
+            await compare_discovered_model({**job,"query":corrected},targets)
         except asyncio.CancelledError:raise
         except Exception as exc:
             job["errors"].append("Дополнительное сравнение: "+type(exc).__name__)
@@ -1807,13 +1921,20 @@ async def coordinate_market_searches(job, initial_search):
                          message="Дополнительное сравнение не завершено")
     try:
         while job["state"]=="running":
+            corrected=job.get("_query_spelling",{}).get("query")
+            comparison_job={**job,"query":corrected or job["query"]}
+            if (corrected_search and corrected and not correction_attempted and "ozon" in initial
+                    and initial["ozon"].done() and not ("ozon" in followups and not followups["ozon"].done())
+                    and not any(o.get("market_id")=="ozon" for o in job["offers"])):
+                correction_attempted=True
+                followups["ozon"]=asyncio.create_task(retry_ozon(corrected))
             if selection_search(job):
                 # Only use a completed shop's ledger: its detail inspection
                 # may still retract or revise an earlier observation.
                 ready={s:cards for s,cards in job.get("_listing_ledgers",{}).items() if initial[s].done() and not (s in followups and not followups[s].done())}
-                if ready:reconcile_discovered_listings({**job,"_listing_ledgers":ready,"_ledger_reconciled":job.setdefault("_ledger_reconciled",set())})
+                if ready:reconcile_discovered_listings({**comparison_job,"_listing_ledgers":ready,"_ledger_reconciled":job.setdefault("_ledger_reconciled",set())})
                 queued={}
-                for target in selection_model_targets(job):
+                for target in selection_model_targets(comparison_job):
                     shop,query,code=target
                     if not initial[shop].done() or (shop in followups and not followups[shop].done()) or (shop,code) in attempted:
                         continue
@@ -1851,7 +1972,7 @@ async def run_job(job: dict):
             job["comparison_kind"]=comparison_kind(job["query"]) if requested=="auto" else requested
             timings["intent_seconds"]=round(time.monotonic()-intent_started,3)
             async def execute_market(shop,target=job):
-                market_timing=timings.setdefault("markets",{}).setdefault(shop,{})
+                market_timing=target.setdefault("timings",{}).setdefault("markets",{}).setdefault(shop,{})
                 market_timing["start_seconds"]=elapsed()
                 try:
                     await run_market(target,shop)
@@ -1871,9 +1992,9 @@ async def run_job(job: dict):
                     target["errors"].append(shop+":"+type(exc).__name__)
                 finally:
                     market_timing["finish_seconds"]=elapsed()
-            async def safe_market(shop):
+            async def safe_market(shop,target=job):
                 if shop!="ozon" or not os.getenv("MARKETRADAR_OZON_MCP_URL","").strip():
-                    await execute_market(shop)
+                    await execute_market(shop,target)
                     return
                 async def worker(branch):
                     state=branch["markets"][shop]
@@ -1885,8 +2006,8 @@ async def run_job(job: dict):
                         await execute_market(shop,branch)
                 # Independent HTML transport can return an initial offer while
                 # the specialist is busy. No second Chromium is started.
-                await run_parallel_retail(job,shop,None,deep_runner=worker)
-            await coordinate_market_searches(job,safe_market)
+                await run_parallel_retail(target,shop,None,deep_runner=worker)
+            await coordinate_market_searches(job,safe_market,corrected_search=safe_market)
         if job["state"] == "running":
             job["state"] = "finished"
     except asyncio.CancelledError:
@@ -1914,10 +2035,11 @@ def job_status(job_id: str) -> dict | None:
         return None
     offers = sorted(job["offers"],key=lambda item: (item["price"], item["market_id"]))
     if selection_search(job):
-        offers=selection_visible_offers(job,offers)
+        offers=selection_visible_offers({**job,"query":job.get("_query_spelling",{}).get("query",job["query"])},offers)
+    corrected=job.get("_query_spelling",{}).get("query")
     return {
         "id":job_id, "state":job["state"], "policy":job.get("policy",{}),
-        "original_query":job.get("original_query",job.get("query","")), "search_query":job.get("query",""), "intent_source":job.get("intent_source"),
+        "original_query":job.get("original_query",job.get("query","")), "search_query":corrected or job.get("query",""), "intent_source":job.get("_query_spelling",{}).get("source") if corrected else job.get("intent_source"),
         "comparison_kind":job.get("comparison_kind",comparison_kind(job.get("query",""))),
         "markets":job["markets"], "offers":offers,
         "errors":job["errors"][:8], "finished":job["finished"], "timings":job.get("timings",{})

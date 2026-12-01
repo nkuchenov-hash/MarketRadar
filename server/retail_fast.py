@@ -299,7 +299,7 @@ async def run_fast(job,state,shop,exact_product):
 
 async def run_public_catalog(job,state,shop,exact_product):
     """Stream first-party HTML results as each page becomes available."""
-    from .mobile_cloud import retail_transport_query,retail_card_match,retail_exact_product
+    from .mobile_cloud import retail_transport_query,retail_card_match,retail_exact_product,effective_catalog_query
     market={"wb":"Wildberries","ym":"Яндекс Маркет","ozon":"Ozon"}[shop]
     url=sorted_search_url(MARKETS[market]["search"].format(q=quote(retail_transport_query(job["query"]))))
     t=time.monotonic()
@@ -319,7 +319,8 @@ async def run_public_catalog(job,state,shop,exact_product):
             prior=ledger.get(card["url"])
             if prior is None or (card.get("price",0) and (not prior.get("price") or card["price"]<prior["price"])):
                 ledger[card["url"]]=card
-        rows=candidates(list(ledger.values()),job["query"],market,exact_product,
+        effective=effective_catalog_query(job,shop,list(ledger.values()))
+        rows=candidates(list(ledger.values()),effective,market,exact_product,
                         card_matches=retail_card_match if exact_product is retail_exact_product else None)
         eligible=publishable(rows,max_days,policy.get("allow_late",False),policy.get("discount_percent",20))
         later=[x for x in rows if (d:=days(x.get("delivery_hint"))) is not None and d>max_days]
@@ -328,7 +329,7 @@ async def run_public_catalog(job,state,shop,exact_product):
         elif later and later[0] not in eligible:eligible.append(later[0])
         offers=[offer(shop,x) for x in eligible]
         for x in offers:
-            if not exact_product(job["query"],x["title"]):x["identity_evidence"]="explicit_card_features"
+            if not exact_product(effective,x["title"]):x["identity_evidence"]="explicit_card_features"
         job["offers"][:]=[o for o in job["offers"] if o.get("market_id")!=shop]+offers
         state.update(candidates=len(ledger),matching_cards=len(rows),checked=0,
                      best_found=min((o["price"] for o in offers),default=0),best_verified=0)

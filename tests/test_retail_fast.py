@@ -1359,3 +1359,59 @@ def test_independent_ozon_catalog_publishes_while_worker_pending(monkeypatch):
             release.set()
             await asyncio.gather(task,return_exceptions=True)
     asyncio.run(check())
+
+def test_storefront_spelling_repair_preserves_numbers_and_other_terms():
+    from server import mobile_cloud as m
+    from urllib.parse import quote
+    base="https://market.yandex.ru/search?text="
+    assert m.spelling_from_store_url("Лезвия gilette proglide","ym",base+quote("Лезвия gillette proglide"))=="Лезвия gillette proglide"
+    assert not m.spelling_from_store_url("Лезвия gilette proglide 4 шт","ym",base+quote("Лезвия gillette proglide 8 шт"))
+    assert not m.spelling_from_store_url("Пины для кроксов","ym",base+quote("Кроксы"))
+    assert not m.spelling_from_store_url("Лезвия gilette proglide","ym","https://example.com/search?text="+quote("Лезвия gillette proglide"))
+
+
+def test_catalog_spelling_uses_evidence_without_brand_dictionary():
+    from server import mobile_cloud as m
+    q="Лезвия gilette proglide"
+    rows=[{"url":"https://www.wildberries.ru/catalog/"+str(i)+"/detail.aspx","title":"Сменные кассеты Gillette ProGlide "+str(i)+" шт"} for i in (4,8,12)]
+    corrected,support=m.spelling_from_cards(q,rows)
+    assert corrected=="Лезвия gillette proglide"
+    assert support==3
+    assert m.spelling_from_cards(q,rows[:2])==("",0)
+    assert m.spelling_from_cards(q,rows+[{"url":"other","title":"Лезвия Gilette Proglide"}])==("",0)
+    # Different spellings with plausible evidence must remain ambiguous.
+    assert m.spelling_from_cards(q,rows+[{"url":"other","title":"Лезвия Gilett Proglide"}])==("",0)
+    assert m.spelling_from_cards("Пылесос AB1234",rows)==("",0)
+
+
+def test_empty_ozon_retries_observed_spelling_while_other_shop_running():
+    from server import mobile_cloud as m
+    async def check():
+        corrected="Лезвия gillette proglide"
+        started=asyncio.Event()
+        release=asyncio.Event()
+        job={"query":"Лезвия gilette proglide","original_query":"Лезвия gilette proglide",
+             "state":"running","shops":["ozon","ym"],"comparison_kind":"selection","offers":[],
+             "markets":{"ozon":{},"ym":{}},"errors":[],"policy":{"max_days":3}}
+        async def initial(shop):
+            if shop=="ozon":job["markets"][shop].update(state="partial",candidates=0)
+            else:
+                job["_query_spelling"].update(query=corrected,source="storefront_correction",shop="ym")
+                await release.wait()
+        async def retry(shop,branch):
+            assert shop=="ozon" and branch["query"]==corrected
+            branch["offers"].append({"market_id":"ozon","title":"Лезвия Gillette ProGlide","url":"https://www.ozon.ru/product/123456789/","price":1500,"delivery_days":1})
+            branch["markets"][shop].update(state="partial",audit={})
+            started.set()
+        task=asyncio.create_task(m.coordinate_market_searches(job,initial,corrected_search=retry))
+        try:
+            await asyncio.wait_for(started.wait(),2)
+            assert not task.done()
+            release.set()
+            await asyncio.wait_for(task,2)
+            assert job["query"]=="Лезвия gilette proglide"
+            assert job["offers"][0]["price"]==1500
+        finally:
+            release.set()
+            await asyncio.gather(task,return_exceptions=True)
+    asyncio.run(check())
