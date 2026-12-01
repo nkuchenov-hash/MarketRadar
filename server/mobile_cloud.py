@@ -597,6 +597,16 @@ def start_job(query: str, shops: list[str], *, max_days: int = 3, allow_late: bo
     TASKS[job_id] = asyncio.create_task(run_job(job))
     return {"id": job_id, "state": "running"}
 
+def named_product_retrieval_phrase(query):
+    if comparison_kind(query)!="selection" or re.search(r"\d",query):return ""
+    if not re.search(r"[а-яё]",query,re.I):return ""
+    words=re.findall(r"(?<![\w-])[A-Za-z][A-Za-z-]{2,}(?![\w-])",query)
+    if len(words)<2:return ""
+    if any(w.casefold() in {"wifi","bluetooth","smart","zigbee","matter","with","for","and","the","buy"} for w in words):return ""
+    phrase=" ".join(words)
+    return phrase if normalize(phrase)!=normalize(query) else ""
+
+
 async def run_market(job: dict, shop_id: str):
     market = SHOP_IDS[shop_id]
     state = job["markets"][shop_id]
@@ -614,6 +624,12 @@ async def run_market(job: dict, shop_id: str):
         if not job.get("_model_comparison") and state.get("state")=="partial" and not any(o.get("market_id")=="ozon" for o in job["offers"]) and job["state"]=="running" and alternate==transport:
             variants=await alternate_search_phrases(original)
             if variants:alternate=variants[0]
+            elif mode=="auto" and state.get("audit",{}).get("scanned",0) and not state.get("audit",{}).get("candidates",0):
+                # Search by observed spelling/name only when the original
+                # catalog was accessible but the strict worker found no match.
+                # The original product identity remains mandatory in accept().
+                corrected=job.get("_query_spelling",{}).get("query",original)
+                alternate=named_product_retrieval_phrase(corrected) or alternate
         if (state.get("state")=="partial" and not any(o.get("market_id")=="ozon" for o in job["offers"])
                 and alternate!=transport and job["state"]=="running"):
             first_audit=dict(state.get("audit",{}))
@@ -1307,7 +1323,9 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True,url_p
             # Reserve detail-verification time even when the catalog keeps
             # growing. This is a discovery slice, not evidence of exhaustion.
             # No fixed number of products is treated as complete coverage.
+            q=retail_terms(effective,query=True)
             promising=any(retail_discovery_candidate(effective,c.get("title",""))
+                          and len(q&retail_terms(c.get("title","")))>=min(2,len(q))
                           and (days(c.get("delivery_hint")) is None or days(c.get("delivery_hint"))<=max_days)
                           for c in cards)
             if (spent>=6 and (timely or promising)) or spent>=12:
@@ -1539,11 +1557,17 @@ async def run_deep_market(job:dict,shop_id:str):
             return None
         def priority(c):
             days=delivery_days(c)
-            # Known compatible, inexpensive on-time products first. Unknown
-            # delivery/identity is a verification task, never a false match.
             evidence=retail_card_match(job["query"],c) if stream_retail else identity_match(job["query"],c.get("title",""))
+            rank=0
+            if auto_retail and selection_search(job):
+                # Missing features may be recoverable on a detail page.
+                # Rank weak incidental token matches last; never publish them
+                # without positive evidence or mark the search exhaustive.
+                q=retail_terms(job["query"],query=True)
+                title_terms=retail_terms(c.get("title",""))
+                rank=0 if evidence else 1 if len(q&title_terms)>=min(2,len(q)) else 2
             return (0 if days is not None and days<=job.get("policy",{}).get("max_days",3) else 1 if days is None else 2,
-                    not evidence if auto_retail and selection_search(job) else False,not bool(c.get("price",0)),c.get("price",0) or 10**12,c["url"])
+                    rank,not bool(c.get("price",0)),c.get("price",0) or 10**12,c["url"])
         # First verify cheap timely offers on WB, rather than spending the
         # entire detail-access budget on suspicious late-delivery cards.
         # Keep late offers for the configured discount exception.
@@ -2058,7 +2082,9 @@ async def coordinate_market_searches(job, initial_search, corrected_search=None)
     followups={}
     attempted=set()
     correction_attempted=set()
-    auto_ozon_lookup=False
+    automatic_started=time.monotonic()
+    automatic_budget=float(job.get("timings",{}).get("automatic_budget_seconds",60))
+    automatic_lookup_seconds=6.0
     async def retry_spelling(shop,corrected):
         before=dict(job["markets"][shop])
         started=time.monotonic()
@@ -2090,6 +2116,8 @@ async def coordinate_market_searches(job, initial_search, corrected_search=None)
             timings.setdefault("spelling_retries",{})[shop]=elapsed
             if shop=="ozon":timings["spelling_retry_seconds"]=elapsed
     async def compare(targets):
+        nonlocal automatic_lookup_seconds
+        started=time.monotonic()
         try:
             corrected=job.get("_query_spelling",{}).get("query",job["query"])
             await compare_discovered_model({**job,"query":corrected},targets)
@@ -2099,6 +2127,9 @@ async def coordinate_market_searches(job, initial_search, corrected_search=None)
             state=job["markets"][targets[0][0]]
             state.update(state="partial",phase="done",coverage_complete=False,
                          message="Дополнительное сравнение не завершено")
+        finally:
+            if len(targets)==1 and targets[0][0]=="ozon":
+                automatic_lookup_seconds=max(2.0,round(time.monotonic()-started,3))
     try:
         while job["state"]=="running":
             corrected=job.get("_query_spelling",{}).get("query")
@@ -2123,19 +2154,22 @@ async def coordinate_market_searches(job, initial_search, corrected_search=None)
                 queued={}
                 targets=selection_model_targets(comparison_job)
                 if job.get("policy",{}).get("search_mode")=="auto":
-                    # One targeted lookup of an independently discovered SKU
-                    # can recover the otherwise empty but accessible Ozon
-                    # worker. Do not start new Chromium scans for WB/Market.
+                    # Spend available time on distinct, observed compatible
+                    # models, not an arbitrary one-model limit. Launch one
+                    # lookup at a time; update cost estimate on completion.
+                    # Never start extra Chromium crawls for WB/Market.
                     ozon_state=job["markets"].get("ozon",{})
-                    scanned=ozon_state.get("audit",{}).get("deep",{}).get("scanned",0)
+                    audit=ozon_state.get("audit",{})
+                    scanned=audit.get("deep",{}).get("scanned",0)
+                    remaining=automatic_budget-(time.monotonic()-automatic_started)
                     chosen=[]
-                    if (not auto_ozon_lookup and scanned and "ozon" in initial
-                            and initial["ozon"].done()
+                    if (scanned and "ozon" in initial and initial["ozon"].done()
                             and not ("ozon" in followups and not followups["ozon"].done())
-                            and not any(o.get("market_id")=="ozon" for o in job["offers"])):
-                        chosen=[target for target in targets if target[0]=="ozon"][:1]
-                        if chosen:auto_ozon_lookup=True
-                    job.setdefault("timings",{})["model_lookups_deferred"]=max(0,len(targets)-len(chosen))
+                            and remaining>=automatic_lookup_seconds+3):
+                        chosen=[target for target in targets if target[0]=="ozon"
+                                and (target[0],target[2]) not in attempted][:1]
+                    job.setdefault("timings",{})["model_lookups_deferred"]=sum(
+                        (target[0],target[2]) not in attempted and target not in chosen for target in targets)
                     targets=chosen
                 for target in targets:
                     shop,query,code=target
