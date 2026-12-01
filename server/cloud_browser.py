@@ -1027,13 +1027,29 @@ class CloudBrowser:
             audit["sort_ui_confirmed"]=bool(navigation.get("sort_ui_selected"))
             return fallback
 
+        native_result_urls=set()
+        async def capture_native_results(native_page):
+            # Preserve the normal search results before the price sort.
+            if not host_allowed(native_page.url) or market_of(native_page.url)!=market_of(target):
+                return
+            try:
+                raw=await native_page.evaluate(_DOM_SNAPSHOT,True)
+                if any(w in str(raw.get("body","")).lower() for w in BLOCK_WORDS):
+                    return
+                for item in raw.get("products",[]):
+                    preserve(item)
+                    if item.get("url"):native_result_urls.add(item["url"])
+            except Exception:
+                pass
+
         page.on("response", on_response)
         try:
             if use_shop_ui:
                 from .human_navigation import open_search_via_ui
                 response,navigation = await open_search_via_ui(
                     page,market_of(target),target,
-                    on_search_start=lambda:capturing_search.__setitem__(0,True))
+                    on_search_start=lambda:capturing_search.__setitem__(0,True),
+                    on_native_results=capture_native_results)
             else:
                 response = await page.goto(target, wait_until="domcontentloaded", timeout=35000)
             if (search and response
@@ -1299,6 +1315,7 @@ class CloudBrowser:
                     "page_scroll_limited":limited_page,
                     "priced_products": sum(x["price"] > 0 for x in links),
                     "unlinked_low_prices": orphans,
+                    "native_search_observed": len(native_result_urls),
                     "sort_requested": bool(search),
                     "sort_ui_confirmed": bool(navigation.get("sort_ui_selected")),
                     "plain_search_fallback": bool(navigation.get("plain_search_fallback")),
