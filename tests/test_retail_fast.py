@@ -1222,3 +1222,34 @@ def test_targeted_model_observer_avoids_rechecking_unchanged_cards(monkeypatch):
     asyncio.run(m.retail_discovered_listing_search(branch,"wb","PWK 1725CGLD","Чайник Wifi Алиса"))
     assert published==[[4039],[3992]]
     assert branch["markets"]["wb"]["audit"]["matching_cache_reuses"]>=9
+
+def test_gillette_cartridge_intent_and_identity():
+    from server import mobile_cloud as m
+    q="Лезвия gilette proglide"
+    assert m.obvious_intent(q)=="Лезвия Gillette ProGlide"
+    assert m.retail_transport_query(q)=="кассеты Gillette ProGlide"
+    assert m.retail_exact_product(q,"Сменные кассеты Gillette Fusion5 ProGlide 4 шт")
+    assert m.retail_exact_product(q,"Gillette ProGlide лезвия 8 шт")
+    assert not m.retail_exact_product(q,"Бритва Gillette ProGlide с 2 кассетами")
+    assert not m.retail_exact_product(q,"Кассеты Gillette Fusion5 4 шт")
+    assert not m.retail_exact_product(q,"Аналог Gillette ProGlide кассеты 4 шт")
+    assert not m.retail_exact_product(q+" 4 шт","Кассеты Gillette ProGlide 8 шт")
+    assert not m.retail_exact_product(q+" 4 шт","Кассеты Gillette ProGlide 4 лезвия 8 шт")
+    assert m.retail_exact_product(q+" 4 шт","Сменные кассеты Gillette ProGlide 4 шт")
+
+def test_ozon_cartridge_fallback_keeps_identity_gate(monkeypatch):
+    from server import mobile_cloud as m
+    monkeypatch.setenv("MARKETRADAR_OZON_MCP_URL","http://test")
+    calls=[]
+    async def progressive(job,state,match,legacy):
+        calls.append(job["query"])
+        state.update(state="partial",candidates=0,audit={"source":"ozon_mcp"})
+        if len(calls)==2:
+            assert match(job["query"],"Сменные кассеты Gillette ProGlide 8 шт")
+            assert not match(job["query"],"Бритва Gillette ProGlide")
+            job["offers"].append({"market_id":"ozon","price":1500})
+    monkeypatch.setattr(r,"run_ozon_progressive",progressive)
+    job={"query":"Лезвия gilette proglide","state":"running","markets":{"ozon":{}},"offers":[]}
+    asyncio.run(m.run_market(job,"ozon"))
+    assert calls==["кассеты Gillette ProGlide","Gillette ProGlide"]
+    assert job["offers"][0]["price"]==1500

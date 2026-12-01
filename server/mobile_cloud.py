@@ -64,7 +64,27 @@ class QueryIntent(BaseModel):
     search_query:str
     confident:bool
 
+def razor_cartridge_text(value):
+    """Recognize the named cartridge family without guessing the pack size."""
+    value=re.sub(r"\b(?:gilette|gillett|гиллет(?:т)?|жиллет(?:т)?)\b","Gillette",value,flags=re.I)
+    value=re.sub(r"\b(?:pro[\s-]*glide|про[\s-]*глайд)\b","ProGlide",value,flags=re.I)
+    return value
+
+
+def cartridge_query(query):
+    q=normalize(razor_cartridge_text(query))
+    return bool(re.search(r"\bgillette\b",q) and re.search(r"\bproglide\b",q)
+                and re.search(r"\b(?:лезви[а-я]*|кассет[а-я]*|картридж[а-я]*|cartridges?|blades?)\b",q))
+
+
+def cartridge_pack_sizes(value):
+    return {int(n) for n in re.findall(r"(?<!\d)(\d{1,3})\s*(?:шт(?:ук[аи]?)?|кассет[а-я]*|картридж[а-я]*|cartridges?|pcs)\b",normalize(value))}
+
+
 def obvious_intent(query:str)->str:
+    # Correct the actual family spelling locally; keep numbers, version and
+    # quantity, and never broaden to other Gillette lines.
+    if cartridge_query(query):return razor_cartridge_text(query)
     # A consumer smart bulb described as 1300 W is commonly a mistaken
     # brightness unit. Do not convert plausible wattages or other devices.
     q=normalize(query)
@@ -173,6 +193,10 @@ _RETAIL_ACCESSORY=re.compile(r"\b(?:чех[оа]л[а-я]*|насадк[а-я]*|
 
 def retail_terms(value, *, query=False):
     value=normalize(match_text(value))
+    corrected=normalize(razor_cartridge_text(value))
+    if "gillette" in corrected.split() and "proglide" in corrected.split():
+        value=re.sub(r"\b(?:лезви[а-я]*|кассет[а-я]*|картридж[а-я]*|cartridges?|blades?)\b","кассеты",corrected)
+        value=re.sub(r"\b(?:шт(?:ук[аи]?)?|pcs)\b","шт",value)
     value=re.sub(r"\bwi\s+fi\b|\bвай\s*фай\b","wifi",value)
     value=re.sub(r"(?<=\d)(?=(?!tb\b|gb\b)[a-zа-я])|(?<=[a-zа-я])(?=\d)", " ", value)
     terms={_RETAIL_ALIASES.get(w,w) for w in value.split()}
@@ -183,6 +207,19 @@ def retail_identity_evidence(query, title):
     q,t=retail_terms(query,query=True),retail_terms(title)
     if not q or not t:return "unknown"
     qtext,ttext=normalize(query),normalize(title)
+    if cartridge_query(query):
+        # A handle, complete razor kit, stand or blade sharpener is not a
+        # cartridge pack. "5 blades" is not five cartridges.
+        if re.search(r"\b(?:станок|бритва|ручка|держатель|точилка|подставка|shaver|handle|sharpener)\b",ttext) and not re.search(r"\b(?:кассет[а-я]*|картридж[а-я]*|cartridges?)\b",ttext):
+            return "conflict"
+        if re.search(r"^(?:(?:мужская|мужской|безопасная|механический|gillette|fusion[ ]?5|proglide)\s+)*(?:станок|бритва|ручка|держатель|точилка|подставка|handle|razor)\b",normalize(razor_cartridge_text(title))):
+            return "conflict"
+        if re.search(r"\b(?:аналог|реплика|копия|неоригинальн[а-я]*|compatible|replacement for)\b",ttext):
+            return "conflict"
+        requested_pack=cartridge_pack_sizes(query)
+        observed_pack=cartridge_pack_sizes(title)
+        if requested_pack and not requested_pack.issubset(observed_pack):
+            return "conflict" if observed_pack else "unknown"
     # A product sold FOR another product is not the requested object.
     # Require the requested non-feature identity in the sold-object portion.
     relation=re.search(r"\b(?:для|совместим\w* с|for|compatible with)\b",ttext)
@@ -288,6 +325,11 @@ def retail_transport_query(query):
     # Retrieval spelling only; the original requested identity remains the gate.
     phrase=re.sub(r"\b(?:с\s+)?алис(?:ой|ою|а|у|е|ы)\b","Алиса",query,flags=re.I)
     phrase=re.sub(r"\bwi[\s‐‑–-]*fi\b","Wi-Fi",phrase,flags=re.I)
+    if cartridge_query(phrase):
+        phrase=razor_cartridge_text(phrase)
+        # Keep the query's quantity, but retrieve the storefront's more
+        # common name for the sold object.
+        phrase=re.sub(r"\b(?:лезви[а-я]*|кассет[а-я]*|картридж[а-я]*|cartridges?|blades?)\b","кассеты",phrase,flags=re.I)
     return re.sub(r"\s+"," ",phrase).strip()
 
 
@@ -447,6 +489,19 @@ async def run_market(job: dict, shop_id: str):
         transport=retail_transport_query(original)
         variant={**job,"query":transport} if transport!=original else job
         await run_ozon_progressive(variant, state, lambda _q,title:retail_exact_product(original,title), run_ozon_mcp)
+        if cartridge_query(original) and state.get("state")=="partial" and not any(o.get("market_id")=="ozon" for o in job["offers"]) and job["state"]=="running":
+            # The deployed sidecar uses literal title terms. If its cartridge
+            # spelling yields no usable offer, retrieve the family alone and
+            # still require cartridges, brand, family and requested quantity
+            # in Python. Never substitute handles or unrelated blades.
+            first_audit=dict(state.get("audit",{}))
+            alternate="Gillette ProGlide"
+            state.update(state="searching",phase="retry",retry_attempt=1,message="Уточняем название сменных кассет")
+            await run_ozon_progressive({**job,"query":alternate},state,
+                lambda _q,title:retail_exact_product(original,title),run_ozon_mcp)
+            state.setdefault("audit",{})["original_query_audit"]=first_audit
+            state["audit"]["alternate_query"]=alternate
+            return
         alternate=capacity_variant(transport)
         if (state.get("state")=="partial" and not state.get("candidates")
                 and alternate!=transport and job["state"]=="running"):

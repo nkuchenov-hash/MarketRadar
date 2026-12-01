@@ -49,7 +49,8 @@ jobs:
           # Test the user-visible automatic mode first, then both engines.
           kettle="Чайник wifi Алиса"
           kettles={kettle,"Чайник Wifi с Алисой"}
-          cases=[("auto",kettle),("auto","Чайник Wifi с Алисой"),("auto",queries[0])]
+          # Current real user query comes first, before older benchmarks.
+          cases=[("auto","Лезвия gilette proglide"),("auto",kettle),("auto","Чайник Wifi с Алисой"),("auto",queries[0])]
           if os.getenv("FULL_ACCEPTANCE")=="true":
               cases += [(mode,query) for mode in ("fast","deep") for query in queries]
           default_shops=["wb","ym"]
@@ -129,6 +130,9 @@ jobs:
               if report.get("rate_limited"):
                   raise SystemExit("Service rate limit reached; remaining cases not executed. No retries or quota bypass.")
               if (mode,query)!=cases[-1]:time.sleep(max(0,65-(time.monotonic()-start)))
+          cartridge=[r for r in reports if r["query"]=="Лезвия gilette proglide"]
+          if not cartridge or any(r.get("state")!="finished" or any(not r.get("markets",{}).get(s,{}).get("offers") for s in ("ozon","wb","ym")) for r in cartridge):
+              raise SystemExit("Current Gillette cartridge search failed; inspect actual evidence")
           # A missing offer means cross-shop comparison has not passed this
           # acceptance sample. Finding offers still does not prove a minimum.
           if any(r.get("state")!="finished" or r.get("effective_mode")!=r["mode"] or any(not r.get("markets",{}).get(s,{}).get("verified") for s in default_shops) for r in reports if r["query"] not in kettles):
