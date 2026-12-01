@@ -46,3 +46,23 @@ def test_unresolved_requires_grounded_price_source():
     job={}
     r.retain_unresolved(job,"ozon",{"name":"Unclassified","url":"https://www.ozon.ru/product/123456789/","price":1200})
     assert not job.get("_unresolved_catalog")
+
+
+def test_cross_script_retrieval_is_observed_not_a_brand_dictionary():
+    examples=[
+        ("лезвия жилет про глайд","лезвия gillette proglide","Gillette Fusion ProGlide"),
+        ("ремень кельвин кляйн","ремень calvin klein","Calvin Klein"),
+        ("футляр джек лондон","футляр jack london","Jack London"),
+    ]
+    for query,expected,title in examples:
+        cards=[{"url":"https://www.ozon.ru/product/"+str(123456780+i)+"/","title":title+" "+str(i)} for i in range(3)]
+        assert m.observed_script_retrieval(query,cards)==(expected,3)
+        assert m.observed_script_retrieval(query,cards[:2])==("",0)
+        assert m.observed_script_retrieval(query,[cards[0]]*3)==("",0)
+    # The observed variant is never the verified identity query.
+    query,expected,title=examples[0]
+    job={"query":query,"_query_spelling":{},"_retrieval_variants":{}}
+    cards=[{"url":str(i),"title":title} for i in range(3)]
+    assert m.effective_catalog_query(job,"ozon",cards)==query
+    assert job["_retrieval_variants"]["query"]==expected
+    assert not job["_query_spelling"].get("query")

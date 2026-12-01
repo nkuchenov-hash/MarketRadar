@@ -278,7 +278,99 @@ def spelling_from_cards(query,cards):
     return proposals[0] if len(proposals)==1 else ("",0)
 
 
+_CYRILLIC_SOUND=str.maketrans({
+    "а":"a","б":"b","в":"v","г":"g","д":"d","е":"e","ё":"e","ж":"j",
+    "з":"z","и":"i","й":"y","к":"k","л":"l","м":"m","н":"n","о":"o",
+    "п":"p","р":"r","с":"s","т":"t","у":"u","ф":"f","х":"h",
+    "ц":"ts","ч":"ch","ш":"sh","щ":"sh","ъ":"","ы":"y","ь":"",
+    "э":"e","ю":"u","я":"a"
+})
+
+def retrieval_sound(value):
+    """Approximate cross-script pronunciation for discovery ONLY."""
+    s=value.casefold()
+    if re.search(r"[а-яё]",s):
+        s=s.translate(_CYRILLIC_SOUND)
+    else:
+        s=re.sub(r"g(?=[eiy])","j",s)
+        s=re.sub(r"c(?=[eiy])","s",s)
+        s=s.replace("ph","f").replace("ck","k")
+        s=re.sub(r"c","k",s)
+    s=re.sub(r"[^a-z]","",s)
+    s=re.sub(r"[aeiouy]","",s)
+    return re.sub(r"(.)\1+",r"\1",s)
+
+
+def observed_script_retrieval(query,cards):
+    """Propose only Latin spellings attested by several independent cards.
+
+    Two disjoint sound anchors are required. No number, unit, or original
+    identity constraint is removed. Ambiguity produces no automatic rewrite.
+    """
+    parts=list(re.finditer(r"[а-яё]+",query,re.I))
+    if len(parts)<2:return "",0
+    qspans=[]
+    for i,first in enumerate(parts):
+        for j in range(i,min(i+3,len(parts))):
+            last=parts[j]
+            if j>i and not query[parts[j-1].end():last.start()].isspace():break
+            key=retrieval_sound(query[first.start():last.end()])
+            if len(key)>=3:qspans.append((i,j,first.start(),last.end(),key))
+    support={}
+    seen=set()
+    for c in cards:
+        url=str(c.get("url") or "")
+        if not url or url in seen:continue
+        seen.add(url)
+        title=str(c.get("title") or c.get("name") or "")[:350]
+        latin=list(re.finditer(r"[a-z]+",title,re.I))
+        actual={}
+        for i,first in enumerate(latin):
+            for j in range(i,min(i+3,len(latin))):
+                last=latin[j]
+                if j>i and not re.fullmatch(r"[\s-]+",title[latin[j-1].end():last.start()]):break
+                phrase=title[first.start():last.end()]
+                key=retrieval_sound(phrase)
+                if len(key)>=3:actual.setdefault(key,set()).add(phrase.casefold())
+        options=[]
+        for i,j,start,end,key in qspans:
+            choices=actual.get(key,set())
+            if len(choices)==1:options.append((i,j,start,end,next(iter(choices))))
+        # Greedy longest non-overlapping spans. Require two independently
+        # attested anchors rather than a single approximate brand guess.
+        selected=[]
+        occupied=set()
+        used=set()
+        for i,j,start,end,phrase in sorted(options,key=lambda o:(-(o[1]-o[0]+1),o[0])):
+            indices=set(range(i,j+1))
+            if occupied&indices or phrase in used:continue
+            occupied.update(indices);used.add(phrase)
+            selected.append((start,end,phrase))
+        if len(selected)<2:continue
+        variant=query
+        for start,end,phrase in sorted(selected,reverse=True):
+            variant=variant[:start]+phrase+variant[end:]
+        if not explicit_numbers_preserved(query,variant) or physical_specs(query)!=physical_specs(variant) or general_specs(query)!=general_specs(variant) or capacities(query)!=capacities(variant) or explicit_pack_counts(query)!=explicit_pack_counts(variant):continue
+        support.setdefault(variant,set()).add(url)
+    reliable=[(v,len(u)) for v,u in support.items() if len(u)>=3]
+    return reliable[0] if len(reliable)==1 else ("",0)
+
+
+def remember_script_retrieval(job,shop,cards):
+    shared=job.get("_retrieval_variants")
+    if shared is None or shared.get("query") or job.get("_model_comparison"):return
+    original=job.get("original_query",job["query"])
+    if job["query"]!=original:return
+    sizes=shared.setdefault("sample_sizes",{})
+    previous=sizes.get(shop,0)
+    if len(cards)<3 or (previous and len(cards)-previous<12):return
+    sizes[shop]=len(cards)
+    variant,support=observed_script_retrieval(original,cards)
+    if variant:shared.update(query=variant,source="observed_cross_script",shop=shop,support=support)
+
+
 def effective_catalog_query(job,shop,cards,actual_url=""):
+    remember_script_retrieval(job,shop,cards)
     """Share observed spelling evidence across the active job, not users."""
     shared=job.get("_query_spelling")
     original=job.get("original_query",job["query"])
@@ -604,6 +696,8 @@ async def run_market(job: dict, shop_id: str):
         if not job.get("_model_comparison") and state.get("state")=="partial" and not any(o.get("market_id")=="ozon" for o in job["offers"]) and job["state"]=="running" and alternate==transport:
             variants=await alternate_search_phrases(original)
             if variants:alternate=variants[0]
+            elif job.get("_retrieval_variants",{}).get("query"):
+                alternate=job["_retrieval_variants"]["query"]
             elif mode=="auto" and state.get("audit",{}).get("scanned",0) and not state.get("audit",{}).get("candidates",0):
                 # Search by observed spelling/name only when the original
                 # catalog was accessible but the strict worker found no match.
@@ -2056,6 +2150,7 @@ async def coordinate_market_searches(job, initial_search, corrected_search=None)
     job.setdefault("_detail_access_limited",{})
     job.setdefault("_listing_ledgers",{})
     job.setdefault("_query_spelling",{})
+    job.setdefault("_retrieval_variants",{})
     initial={shop:asyncio.create_task(initial_search(shop)) for shop in job["shops"]}
     followups={}
     attempted=set()
@@ -2289,6 +2384,7 @@ def job_status(job_id: str) -> dict | None:
         "comparison_kind":job.get("comparison_kind",comparison_kind(job.get("query",""))),
         "markets":job["markets"], "offers":offers,
         "unresolved_candidates":unresolved[:50], "unresolved_count":len(unresolved),
+        "retrieval_variant":job.get("_retrieval_variants",{}).get("query"),
         "errors":job["errors"][:8], "finished":job["finished"], "timings":job.get("timings",{})
     }
 

@@ -499,6 +499,7 @@ async def run_ozon_progressive(job,state,exact_product,legacy):
     observed=set()
     rejected={}
     rejection_examples=[]
+    observed_headings={}
     max_days=job.get("policy",{}).get("max_days",3)
     def reject(reason,example=None):
         rejected[reason]=rejected.get(reason,0)+1
@@ -523,6 +524,9 @@ async def run_ozon_progressive(job,state,exact_product,legacy):
         observed.add(key)
         if not is_product_link("Ozon",url) or not p:
             reject("invalid_product_or_price");return
+        from .mobile_cloud import remember_script_retrieval
+        observed_headings[url]={"url":url,"title":title}
+        remember_script_retrieval(job,"ozon",list(observed_headings.values()))
         identity=identity_query()
         matched=exact_product(identity,title)
         direct_match=matched
