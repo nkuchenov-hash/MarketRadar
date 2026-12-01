@@ -334,9 +334,21 @@ async def open_search_via_ui(page, market: str, target: str, on_search_start=Non
                    result.get("plain_search_http_status")==200)
     if not result["search_ui_submitted"] and not plain_working:
         if on_search_start: on_search_start()
-        response=await page.goto(target,wait_until="domcontentloaded",timeout=35000)
         result["sort_url_requested"]=True
         result["strategy"]="url_last_resort"
+        try:
+            response=await page.goto(target,wait_until="domcontentloaded",timeout=35000)
+        except Exception as exc:
+            # Browser-side redirects can interrupt the original navigation.
+            # Continue only when the actual current page has the same query;
+            # never retry an explicit access denial or claim HTTP success.
+            if "net::ERR_ABORTED" not in str(exc):raise
+            result["navigation_interrupted"]=True
+            await page.wait_for_timeout(600)
+            if not is_store_search(page.url,market) or search_term(page.url,market)!=search_term(target,market):raise
+            response=None
+            result["strategy"]="interrupted_search_document"
+            if on_native_results:await on_native_results(page)
     elif not plain_working:
         response = None
         result["strategy"]=("ui_search_sorted_ui" if result["sort_ui_selected"]

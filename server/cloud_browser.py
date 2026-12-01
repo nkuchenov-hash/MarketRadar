@@ -1103,10 +1103,14 @@ class CloudBrowser:
         try:
             if use_shop_ui:
                 from .human_navigation import open_search_via_ui
+                import inspect
+                navigation_kwargs={"on_search_start":lambda:capturing_search.__setitem__(0,True)}
+                if "on_native_results" in inspect.signature(open_search_via_ui).parameters:
+                    navigation_kwargs["on_native_results"]=capture_native_results
                 response,navigation = await open_search_via_ui(
-                    page,market_of(target),target,
-                    on_search_start=lambda:capturing_search.__setitem__(0,True),
-                    on_native_results=capture_native_results)
+                    page,market_of(target),target,**navigation_kwargs)
+                if search and not native_result_urls:
+                    await capture_native_results(page)
             else:
                 response = await page.goto(target, wait_until="domcontentloaded", timeout=35000)
             if (search and response
