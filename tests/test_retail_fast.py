@@ -1590,7 +1590,7 @@ def test_browser_close_releases_driver_after_context_failure():
     asyncio.run(scenario())
 
 
-def test_auto_empty_accessible_ozon_gets_only_one_observed_model_lookup(monkeypatch):
+def test_auto_accessible_ozon_compares_distinct_observed_models_without_repeating(monkeypatch):
     from server import mobile_cloud as m
     a="Чайник Polaris PWK 1725CGLD Wi-Fi с Алисой"
     b="Чайник Polaris PWK 1841CGLD Wi-Fi с Алисой"
@@ -1606,10 +1606,10 @@ def test_auto_empty_accessible_ozon_gets_only_one_observed_model_lookup(monkeypa
                                       {"market_id":"ym","title":b,"price":4776,"delivery_days":1}])
         async def compare(job,targets):
             calls.extend(targets)
-            # Even an empty retry must not start a second model lookup.
+            # Even an empty result must not cause another lookup of the same model.
         monkeypatch.setattr(m,"compare_discovered_model",compare)
         await asyncio.wait_for(m.coordinate_market_searches(job,initial),2)
-        assert calls==[("ozon","Polaris PWK 1725CGLD","PWK 1725CGLD")]
+        assert calls==[("ozon","Polaris PWK 1725CGLD","PWK 1725CGLD"),("ozon","Polaris PWK 1841CGLD","PWK 1841CGLD")]
         assert len(job["offers"])==2
     asyncio.run(scenario())
 
@@ -1698,3 +1698,13 @@ def test_auto_wb_checks_first_promising_detail_during_discovery_and_reuses_it(mo
     assert job["offers"][0]["verified_detail"]
     assert job["markets"]["wb"]["audit"]["early_detail"]["verified"]==1
     assert job["markets"]["wb"]["audit"]["detail_reused"]==1
+
+
+def test_named_retrieval_phrase_never_changes_identity_or_numbers():
+    from server import mobile_cloud as m
+    assert m.named_product_retrieval_phrase("Лезвия Gillette ProGlide")=="Gillette ProGlide"
+    assert m.named_product_retrieval_phrase("Крепление Logitech StreamCam")=="Logitech StreamCam"
+    assert not m.named_product_retrieval_phrase("Лезвия Gillette ProGlide 8 шт")
+    assert not m.named_product_retrieval_phrase("Чайник Wifi Алиса")
+    assert not m.retail_exact_product("Лезвия Gillette ProGlide","Станок Gillette ProGlide")
+    assert not m.retail_exact_product("Крепление Logitech StreamCam","Веб-камера Logitech StreamCam")
