@@ -617,8 +617,16 @@ async def run_market(job: dict, shop_id: str):
         from .retail_fast import run_ozon_progressive
         original=job["query"]
         transport=retail_transport_query(original)
-        variant={**job,"query":transport} if transport!=original else job
-        await run_ozon_progressive(variant, state, lambda _q,title:retail_exact_product(original,title), run_ozon_mcp)
+        def current_identity():
+            # The retrieval phrase may omit a noun, but the identity gate
+            # must retain it. A corroborated spelling correction arriving
+            # during the request must also update the gate, not just transport.
+            if job.get("_model_comparison"):return original
+            return job.get("_query_spelling",{}).get("query") or original
+        def matches(_q,title):
+            return retail_exact_product(current_identity(),title)
+        variant={**job,"query":transport,"_ozon_identity_query":original}
+        await run_ozon_progressive(variant,state,matches,run_ozon_mcp)
         alternate=capacity_variant(transport)
         # A product-independent rewrite, never a table of named products.
         if not job.get("_model_comparison") and state.get("state")=="partial" and not any(o.get("market_id")=="ozon" for o in job["offers"]) and job["state"]=="running" and alternate==transport:
@@ -636,10 +644,9 @@ async def run_market(job: dict, shop_id: str):
             state.update(state="searching",phase="retry",retry_attempt=1,message="Уточняем название модели")
             # Copy the job envelope, but share its offers and errors lists.
             # Other market workers keep the original search query.
-            variant={**job,"query":alternate}
+            variant={**job,"query":alternate,"_ozon_identity_query":current_identity()}
             try:
-                await run_ozon_progressive(variant,state,
-                    lambda _q,title:retail_exact_product(original,title),run_ozon_mcp)
+                await run_ozon_progressive(variant,state,matches,run_ozon_mcp)
             except asyncio.TimeoutError:
                 state.update(state="partial",message="Повторный поиск не завершился",coverage_complete=False)
             state.setdefault("audit",{})["original_query_audit"]=first_audit
