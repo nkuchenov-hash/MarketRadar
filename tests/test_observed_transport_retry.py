@@ -36,3 +36,20 @@ def test_observed_variant_not_retried_when_worker_already_used_it():
         await m.coordinate_market_searches(job,initial,retry)
         assert "spelling_retries" not in job.get("timings",{})
     asyncio.run(exercise())
+
+def test_retry_retracts_disproved_provisional_card():
+    async def exercise():
+        job={"query":"original","shops":["wb"],"state":"running","markets":{"wb":{}},
+             "offers":[],"errors":[],"comparison_kind":"model","policy":{}}
+        async def initial(shop):
+            job["_retrieval_variants"]["query"]="variant"
+            job["markets"][shop]["state"]="partial"
+        async def retry(shop,branch):
+            branch["offers"].append({"market_id":shop,"url":"https://www.wildberries.ru/catalog/123456789/detail.aspx",
+                                     "title":"example","price":150,"delivery_days":1})
+            await asyncio.sleep(.35)
+            branch["offers"].clear()
+            branch["markets"][shop]["state"]="partial"
+        await m.coordinate_market_searches(job,initial,retry)
+        assert not job["offers"]
+    asyncio.run(exercise())

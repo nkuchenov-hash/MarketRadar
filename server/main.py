@@ -29,6 +29,15 @@ GUEST_STARTS=deque()
 @asynccontextmanager
 async def lifespan(app):
     db.setup()
+    # Initialize the optional taxonomy before serving requests; never add
+    # a network fetch or multi-second index construction to a shopper query.
+    from .product_taxonomy import configured_index
+    if os.getenv("MARKETRADAR_TAXONOMY_RU") and os.getenv("MARKETRADAR_TAXONOMY_EN"):
+        try:
+            app.state.product_taxonomy=await asyncio.to_thread(configured_index)
+        except Exception:
+            # Missing/corrupt snapshot is not a reason to block live prices.
+            app.state.product_taxonomy=None
     yield
 
 app=FastAPI(title='MarketRadar',docs_url=None,redoc_url=None,lifespan=lifespan)

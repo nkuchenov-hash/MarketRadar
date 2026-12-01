@@ -2377,16 +2377,12 @@ async def coordinate_market_searches(job, initial_search, corrected_search=None)
                 **({"_transport_query":corrected} if transport_only else {}),
                 "offers":[],"errors":[],"timings":{},
                 "markets":{shop:{**before,"audit":{},"checked":0,"candidates":0}}}
+        baseline=[o for o in job["offers"] if o.get("market_id")==shop]
         task=asyncio.create_task(corrected_search(shop,branch))
         def sync():
-            # A retry starts only after an empty result. Preserve independent
-            # observations, including any subsequently confirmed offers.
-            existing={o.get("url"):o for o in job["offers"] if o.get("market_id")==shop}
-            for o in branch["offers"]:
-                old=existing.get(o.get("url"))
-                if old is None or o.get("verified_detail") or not old.get("verified_detail"):
-                    existing[o.get("url")]=o
-            job["offers"][:]=[o for o in job["offers"] if o.get("market_id")!=shop]+list(existing.values())
+            # Rebuild from the pre-retry baseline and current branch, so a
+            # provisional result retracted by the retry cannot survive.
+            job["offers"][:]=[o for o in job["offers"] if o.get("market_id")!=shop]+baseline+list(branch["offers"])
             merge_market_offers(job,shop)
             job["markets"][shop].update(branch["markets"][shop])
         try:
@@ -2511,8 +2507,10 @@ async def run_job(job: dict):
             intent_started=time.monotonic()
             from .product_taxonomy import configured_index
             try:
-                # The default (no configured snapshot) does not load data.
-                job["_taxonomy_index"]=await asyncio.to_thread(configured_index)
+                # Configured snapshot is prewarmed by the server lifespan.
+                # Standalone tests and unconfigured workers remain supported.
+                if os.getenv("MARKETRADAR_TAXONOMY_RU") and os.getenv("MARKETRADAR_TAXONOMY_EN"):
+                    job["_taxonomy_index"]=await asyncio.to_thread(configured_index)
             except Exception as exc:
                 timings["taxonomy_error"]=type(exc).__name__
             job["query"],job["intent_source"]=await interpret_query(original)
