@@ -421,27 +421,26 @@ def explicit_pack_counts(text):
 
 
 def sold_object_relation_conflict(query,title):
-    """Generic direction of sale: the object before 'for' is sold, not its target."""
-    q=normalize(query);t=normalize(title)
-    relation=r"\b(?:для|for|compatible with|совместим\w* с)\b"
-    qr=re.search(relation,q)
-    tr=re.search(r"\b(?:для|for|compatible with|совместим\w* с|с|with|в комплекте с)\b",t)
-    if not tr:return False
-    # If the buyer names an object and its intended target, the object must
-    # appear on the sold-object side, not solely as an included attachment.
-    if qr:
-        object_terms=retail_terms(q[:qr.start()],query=True)
-        before=retail_terms(t[:tr.start()])
-        after=retail_terms(t[tr.end():])
-        return bool(object_terms and object_terms.issubset(after|before) and not object_terms.intersection(before))
-    # A requested object may appear after 'for' in an unrelated listing.
-    if re.match(relation,t[tr.start():]):
-        object_terms=retail_terms(q,query=True)
-        before=retail_terms(t[:tr.start()])
-        after=retail_terms(t[tr.end():])
-        return bool(object_terms and object_terms.issubset(after) and not object_terms.intersection(before))
-    return False
+    """Distinguish the primary sold object from a compatibility target.
 
+    Compare the same grammar-normalized evidence on each side of an explicit
+    relation. Matching a requested feature cannot compensate for the primary
+    object appearing solely as a compatibility target.
+    """
+    q,t=normalize(query),normalize(title)
+    relation=r"\b(?:для|for|compatible with|совместим\w* с)\b"
+    qualifiers=r"\b(?:для|for|compatible with|совместим\w* с|с|со|with|в комплекте с)\b"
+    tr=re.search(relation,t)
+    if not tr:return False
+    qr=re.search(qualifiers,q)
+    primary=retail_terms(q[:qr.start()] if qr else q,query=True)
+    before=retail_terms(t[:tr.start()])
+    after=retail_terms(t[tr.end():])
+    if not primary:return False
+    # Positive proof that the complete requested object occurs only as
+    # the target. An unknown synonym is not a negative decision.
+    return (not lexical_missing(primary,after) and
+            len(lexical_missing(primary,before))==len(primary))
 
 def retail_identity_evidence(query, title):
     """Match, missing evidence, or explicit conflict, independently of discovery."""
@@ -452,16 +451,6 @@ def retail_identity_evidence(query, title):
     requested_pack,observed_pack=explicit_pack_counts(query),explicit_pack_counts(title)
     if requested_pack and not requested_pack.issubset(observed_pack):
         return "conflict" if observed_pack else "unknown"
-    # A product sold FOR another product is not the requested object.
-    # Require the requested non-feature identity in the sold-object portion.
-    relation=re.search(r"\b(?:для|совместим\w* с|for|compatible with)\b",ttext)
-    if relation:
-        identity=q-{"wifi","bluetooth","rgb","matter","zigbee"}
-        identity={w for w in identity if not w.isdecimal()}
-        before=retail_terms(ttext[:relation.start()])
-        after=retail_terms(ttext[relation.end():])
-        if identity and identity.issubset(after|before) and not identity.intersection(before):
-            return "conflict"
     qa,ta=_RETAIL_ACCESSORY.search(qtext),_RETAIL_ACCESSORY.search(ttext)
     if ta and not qa and (ta.start()<40 or re.search(r"\b(?:для|совместим\w* с)\b",ttext[ta.start():])):
         return "conflict"

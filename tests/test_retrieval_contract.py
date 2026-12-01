@@ -89,3 +89,15 @@ def test_explicit_positive_relationship_not_a_product_specific_rule():
     assert not m.retail_card_match(q,{"title":"Другая вещь","context":"Совместима с модулем"})
 
     assert not m.retail_card_match("Система с модулем",{"title":"Система","context":"Совместима с модулем"})
+
+
+def test_relation_conflict_uses_primary_object_not_shared_feature():
+    cases=[
+        ("Проектор с Wi-Fi","Wi-Fi адаптер для проектора"),
+        ("Система с модулем","Контроллер для системы с модулем"),
+        ("Термометр с Bluetooth","Bluetooth приемник для термометра"),
+    ]
+    for q,title in cases:
+        assert m.retail_identity_evidence(q,title)=="conflict"
+    assert m.retail_identity_evidence("Адаптер для проектора","Адаптер для проектора")=="match"
+    assert m.retail_identity_evidence("Комплект креплений для панели TX-802","Комплект крепления для панелей TX-802")=="match"
