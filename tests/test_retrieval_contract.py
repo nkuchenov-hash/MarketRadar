@@ -177,3 +177,18 @@ def test_explicit_compatible_substitute_never_enters_matched_ledger():
     assert comparison["compatible"][0]["unit_price"]==250
     assert comparison["compatible"][0]["comparison_role"]=="seller_declared_compatible"
     assert job["offers"]==[anchor]
+
+
+def test_purchase_metadata_survives_observation_ledger():
+    from server.cloud_browser import network_products
+    payload={"products":[{"id":123456789,"name":"Фильтр BX 4 шт","price":1200,"brand":"Other",
+              "model":"BX","subjectName":"Фильтры","compatibleModels":["Northwind ZX-602"],"packCount":4}]}
+    rows,_=network_products(payload,"https://www.wildberries.ru/")
+    assert len(rows)==1
+    job={}
+    r.retain_unresolved(job,"wb",rows[0])
+    item=next(iter(job["_unresolved_catalog"].values()))
+    assert item["compatible_models"]==["Northwind ZX-602"]
+    assert item["pack_count"]==4
+    assert item["category"]=="Фильтры"
+    assert m.pack_comparison(item)["unit_price"]==300

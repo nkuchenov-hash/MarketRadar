@@ -137,6 +137,8 @@ export async function findOffers({query,alternateQuery,city,maxDays=3,lateRatio=
       const offer={sku:String(d.sku),name:d.name,url:d.url,price:d.price,regular:d.priceRegular??null,listingPrice:x.price,
         brand:typeof d.brand==="string"?d.brand:typeof x.brand==="string"?x.brand:"",model:typeof d.model==="string"?d.model:typeof x.model==="string"?x.model:"",
         manufacturer_model:typeof d.model==="string"?d.model:"",
+        pack_count:[d.packCount,d.quantityInPack].find(v=>Number.isSafeInteger(v)&&v>0&&v<=100000)??null,
+        compatible_models:Array.isArray(d.compatibleModels)?d.compatibleModels.filter(v=>typeof v==="string").slice(0,30):[],
         category:[d.categoryName,d.productType,d.category].find(v=>typeof v==="string"&&v.trim())??"",
         identity_metadata_source:typeof d.brand==="string"&&d.brand.trim()?"product_record":"",
         identityContext:context.slice(0,1800),image:d.images?.[0]??"",city:d.location?.city??location?.city??null,delivery:selected,deliveries,total};

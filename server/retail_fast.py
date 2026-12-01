@@ -38,6 +38,17 @@ def days(label, today=None):
 def amount(v):
     return int(v) if isinstance(v,(int,float)) and not isinstance(v,bool) and 100<=v<=50_000_000 else 0
 
+def purchase_metadata(card):
+    fields=("brand","manufacturer_model","category")
+    data={k:str(card.get(k) or "")[:160] for k in fields}
+    data["identity_metadata_source"]=card.get("identity_metadata_source","")
+    count=card.get("pack_count")
+    data["pack_count"]=count if type(count) is int and 0<count<=100000 else None
+    targets=card.get("compatible_models")
+    data["compatible_models"]=[v[:160] for v in targets[:30] if isinstance(v,str)] if isinstance(targets,list) else []
+    return data
+
+
 def retain_unresolved(job,shop,card,*,verified_detail=False):
     """Preserve accessible storefront evidence without claiming identity.
     
@@ -60,6 +71,7 @@ def retain_unresolved(job,shop,card,*,verified_detail=False):
     entry={"market_id":shop,"url":url,"title":title[:240],"price":p,
            "delivery_days":n,"delivery":str(delivery.get("date") or card.get("delivery_hint") or "")[:100],
            "image_url":str(card.get("image_url") or card.get("image") or "")[:900],
+           **purchase_metadata(card),
            "verified_detail":bool(verified_detail),"identity_status":"unresolved",
            "identity_verified_ai":False}
     key=(shop,url)
@@ -157,9 +169,7 @@ def offer(shop,x,verified=False,detail=None):
     return {"market_id":shop,"title":str(d.get("heading") or d.get("title") or x["title"])[:240] if verified else x["title"][:240],
             "url":x["url"],"price":p,"listing_price":amount(x["price"]),"detail_price":p if verified else None,
             "brand":str(d.get("brand") or x.get("brand") or "")[:120],"model":str(d.get("model") or x.get("model") or "")[:120],
-            "manufacturer_model":str(d.get("manufacturer_model") or x.get("manufacturer_model") or "")[:120],
-            "category":str(d.get("category") or x.get("category") or "")[:160],
-            "identity_metadata_source":d.get("identity_metadata_source") or x.get("identity_metadata_source") or "",
+            **purchase_metadata(d if d.get("identity_metadata_source")=="product_record" else x),
             "detail_price_source":str(d.get("detail_price_source") or "") if verified else "",
             "image_url":str(d.get("primary_image") or x.get("image_url") or "")[:900],
             "delivery":delivery[:100],"delivery_days":days(delivery),"delivery_city":None,
@@ -564,7 +574,7 @@ async def run_ozon_progressive(job,state,exact_product,legacy):
         conditional=type(regular) in (int,float) and regular>p
         x={"market_id":"ozon","title":title[:240],"url":url,"price":p,
            "listing_price":o.get("listingPrice"),"detail_price":p,"detail_price_source":"ozon_mcp",
-           "brand":clean_worker_brand(o.get("brand")),"model":str(o.get("model") or "")[:120],
+           **purchase_metadata(o),"brand":clean_worker_brand(o.get("brand")),"model":str(o.get("model") or "")[:120],
            "image_url":str(o.get("image") or "")[:900],"delivery":str(d.get("date") or "")[:100],
            "delivery_days":n,"delivery_fee":fee,"total_price":p+fee if fee is not None else None,
            "price_regular":regular,"delivery_city":o.get("city"),"verified_detail":True,

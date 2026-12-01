@@ -429,6 +429,11 @@ def pack_comparison(offer):
     nested=bool(re.search(r"\d\s*(?:[xх×*]|(?:упаков\w*|комплект\w*|набор\w*|packs?)\s+(?:по|of))\s*\d",title,re.I))
     if nested or len(counts)>1 or (typed and counts and typed not in counts):
         return {"pack_count":None,"unit_price":None,"quantity_source":"ambiguous"}
+    target=re.search(r"\b(?:для|for|compatible with|совместим\w* с)\b",title,re.I)
+    # A number in the target name or target description can be a
+    # compatibility parameter rather than a quantity of the sold object.
+    if target and not typed and explicit_pack_counts(title[target.start():]):
+        return {"pack_count":None,"unit_price":None,"quantity_source":"ambiguous"}
     n=typed or next(iter(counts),None)
     if type(n) is not int or n<=0:return {"pack_count":None,"unit_price":None,"quantity_source":"unknown"}
     p=offer.get("price")
@@ -1795,8 +1800,9 @@ async def run_deep_market(job:dict,shop_id:str):
                 return
             if not (retail_card_match(job["query"],card) if stream_retail else identity_match(job["query"],card.get("title",""))):
                 return
+            from .retail_fast import purchase_metadata
             image=str(card.get("image_url",""))
-            offer={"market_id":shop_id,"title":str(card.get("title",""))[:240],
+            offer={**purchase_metadata(card),"market_id":shop_id,"title":str(card.get("title",""))[:240],
                    "url":link,"price":price,"listing_price":price,
                    "brand":str(card.get("brand") or "")[:120], "model":str(card.get("model") or "")[:120],
                    "image_url":image[:900] if image.startswith("https://") else "",
@@ -2126,7 +2132,9 @@ async def run_deep_market(job:dict,shop_id:str):
                     # Never report complete coverage while any offer remains
                     # unverified, even when the listing crawl itself finished.
                     state["coverage_complete"] = False
+                from .retail_fast import purchase_metadata
                 offer={
+                    **purchase_metadata(page if detail_accessible and page.get("identity_metadata_source")=="product_record" else candidate),
                     "market_id":shop_id,
                     "title":(detail_title if detail_match
                               else candidate.get("title",""))[:240],

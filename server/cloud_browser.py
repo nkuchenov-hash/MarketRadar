@@ -174,6 +174,8 @@ def network_products(payload, origin: str, max_nodes=60000, market: str | None =
                          "category": next((node[k][:160] for k in ("categoryName","subjectName","productType")
                                            if isinstance(node.get(k),str) and node[k].strip()),""),
                          "identity_metadata_source":"product_record",
+                         "pack_count": next((node[k] for k in ("packCount","quantityInPack") if type(node.get(k)) is int and 0<node[k]<=100000),None),
+                         "compatible_models": [v[:160] for v in node.get("compatibleModels",[])[:30] if isinstance(v,str)] if isinstance(node.get("compatibleModels"),list) else [],
                          "image_url": image_url})
     return products, visited
 
@@ -912,6 +914,8 @@ class CloudBrowser:
                                "manufacturer_model": str(item.get("manufacturer_model") or "")[:120],
                                "category": str(item.get("category") or "")[:160],
                                "identity_metadata_source": item.get("identity_metadata_source",""),
+                               "pack_count": item.get("pack_count"),
+                               "compatible_models": item.get("compatible_models",[]),
                                "price": amount, "source": item.get("source","unknown"),
                                "price_condition": str(item.get("price_condition",""))[:100],
                                "image_url": str(item.get("image_url",""))[:900],
@@ -930,6 +934,10 @@ class CloudBrowser:
                         for k in fields:
                             if item.get(k):existing[k]=str(item[k])[:160]
                         existing["identity_metadata_source"]="product_record"
+                        if item.get("pack_count") is not None:
+                            existing["pack_count"]=item["pack_count"]
+                        if item.get("compatible_models"):
+                            existing["compatible_models"]=item["compatible_models"]
                 new_title=str(item.get("title",""))[:300]
                 def quality(s):
                     if not s.strip():
