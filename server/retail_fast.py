@@ -416,7 +416,12 @@ async def run_ozon_progressive(job,state,exact_product,legacy):
     state.update(state="searching",message="Поиск Ozon",coverage_complete=False,
                  audit={"source":"ozon_mcp","transport":"ndjson","comparison_supported":supported})
     ledger={}
+    observed=set()
+    rejected={}
     max_days=job.get("policy",{}).get("max_days",3)
+    def reject(reason):
+        rejected[reason]=rejected.get(reason,0)+1
+        state["offer_rejections"]=dict(rejected)
     def accept(o):
         if job["state"]!="running" or not isinstance(o,dict):return
         title=str(o.get("name") or "")
@@ -425,19 +430,31 @@ async def run_ozon_progressive(job,state,exact_product,legacy):
         d=o.get("delivery") or {}
         n=d.get("days")
         fee=d.get("fee")
-        if not exact_product(job["query"],title) or not is_product_link("Ozon",url) or not p:return
-        if type(n) is not int or n<0 or type(fee) not in (int,float) or not 0<=fee<=50_000_000:return
+        key=(url,p,str(n),str(fee))
+        if key in observed:return
+        observed.add(key)
+        if not is_product_link("Ozon",url) or not p:
+            reject("invalid_product_or_price");return
+        if not exact_product(job["query"],title):
+            reject("identity");return
+        if type(n) is not int or n<0:
+            reject("unknown_delivery");return
+        # A known arrival date is useful even when the shipping fee is
+        # unspecified. Never fabricate free shipping or a total.
+        if type(fee) not in (int,float) or not 0<=fee<=50_000_000:
+            fee=None
+            state["unknown_delivery_fee"]=state.get("unknown_delivery_fee",0)+1
         regular=o.get("regular")
         conditional=type(regular) in (int,float) and regular>p
         x={"market_id":"ozon","title":title[:240],"url":url,"price":p,
            "listing_price":o.get("listingPrice"),"detail_price":p,"detail_price_source":"ozon_mcp",
            "brand":clean_worker_brand(o.get("brand")),"model":str(o.get("model") or "")[:120],
            "image_url":str(o.get("image") or "")[:900],"delivery":str(d.get("date") or "")[:100],
-           "delivery_days":n,"delivery_fee":fee,"total_price":p+fee,
+           "delivery_days":n,"delivery_fee":fee,"total_price":p+fee if fee is not None else None,
            "price_regular":regular,"delivery_city":o.get("city"),"verified_detail":True,
            "identity_verified_ai":False,"identity_evidence":"title_rules_and_product_page",
            "condition":"Цена с Ozon Картой" if conditional else "",
-           "note":"Цена проверена в карточке Ozon"}
+           "note":"Цена проверена в карточке Ozon"+("; стоимость доставки не указана" if fee is None else "")}
         key=(url,p,n,fee)
         if key in ledger:return
         ledger[key]=x
@@ -454,6 +471,10 @@ async def run_ozon_progressive(job,state,exact_product,legacy):
         state.update(audit={**audit,"source":"ozon_mcp","transport":"ndjson","comparison_supported":supported and (requested_kind=="model" or audit.get("comparisonKind")==requested_kind)},
                      candidates=int(audit.get("candidates",0)),checked=int(audit.get("checked",0)),
                      state="partial",phase="done",coverage_complete=False)
+        state["audit"]["offers_received"]=len(observed)
+        state["audit"]["offers_accepted"]=len(ledger)
+        state["audit"]["offer_rejections"]=dict(rejected)
+        state["message"]="Найдено предложений: "+str(len(ledger)) if ledger else "Ozon не вернул предложений с подтверждённой датой и идентичностью"
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(125,connect=5),trust_env=False) as client:
             async with client.stream("POST",endpoint+"/search",headers={"Accept":"application/x-ndjson"},
@@ -490,3 +511,4 @@ async def run_ozon_progressive(job,state,exact_product,legacy):
         job["errors"].append("Ozon stream: "+type(exc).__name__)
     finally:
         state["sidecar_response_seconds"]=round(time.monotonic()-start,3)
+        state.setdefault("audit",{}).update(offers_received=len(observed),offers_accepted=len(ledger),offer_rejections=dict(rejected))

@@ -121,8 +121,13 @@ async def codex_model_json(system:str,user:str,schema:type[BaseModel]):
                 stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,creationflags=flags)
             out,err=await asyncio.wait_for(proc.communicate(prompt.encode('utf-8')),timeout=180)
+        except asyncio.CancelledError:
+            if proc.returncode is None:proc.kill()
+            await proc.communicate()
+            raise
         except asyncio.TimeoutError:
-            proc.kill();await proc.communicate()
+            if proc.returncode is None:proc.kill()
+            await proc.communicate()
             raise RuntimeError('Codex превысил время ожидания')
         except OSError as exc:
             raise RuntimeError('Не удалось запустить Codex: '+str(exc)) from exc

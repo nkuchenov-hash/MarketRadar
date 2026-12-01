@@ -529,17 +529,13 @@ async def run_market(job: dict, shop_id: str):
         from .retail_fast import run_fast, run_specialist
         endpoint=os.getenv("MARKETRADAR_"+shop_id.upper()+"_SPECIALIST_URL","").strip()
         if mode=="auto":
-            if endpoint or shop_id=="ym":
-                await run_parallel_retail(job,shop_id,endpoint or None)
-            else:
-                # A browser cannot serve as two independent data sources.
-                # Without a configured WB worker use one full browser crawl.
-                await run_single_retail_browser(job,shop_id)
+            await run_parallel_retail(job,shop_id,endpoint or None)
             return
         if endpoint:
             await run_specialist(job,state,shop_id,retail_exact_product,endpoint)
         else:
-            state.update(state="blocked",phase="done",coverage_complete=False,message="Отдельный сервис пока не подключён",audit={"source":"specialist_unconfigured"})
+            from .retail_fast import run_public_catalog
+            await run_public_catalog(job,state,shop_id,retail_exact_product)
         return
     try:
         await run_deep_market(job,shop_id)
@@ -596,14 +592,17 @@ async def run_parallel_retail(job,shop_id,endpoint):
         if cheapest_late and cheapest_late not in eligible:eligible.append(cheapest_late)
         job["offers"][:]=[o for o in job["offers"] if o.get("market_id")!=shop_id]+eligible
         snapshots={k:v["markets"][shop_id] for k,v in engines.items()}
-        state.update(phase="done" if finished else "parallel",state=("partial" if eligible else "blocked") if finished else "searching",
+        both_failed=all(x.get("state") in ("error","blocked") for x in snapshots.values())
+        state.update(phase="done" if finished else "parallel",state=("partial" if eligible or not both_failed else "blocked") if finished else "searching",
                      candidates=sum(x.get("candidates",0) or 0 for x in snapshots.values()),
                      checked=sum(x.get("checked",0) or 0 for x in snapshots.values()),
                      best_found=min((o["price"] for o in eligible),default=0),
                      best_verified=min((o["price"] for o in eligible if o.get("verified_detail")),default=0),
                      coverage_complete=False,
                      audit={"source":"parallel_retail","browser_passes":1,"fast":snapshots["fast"].get("audit",{}),"deep":snapshots["deep"].get("audit",{}),
-                            "engine_states":{k:x.get("state") for k,x in snapshots.items()},"coverageComplete":False},
+                            "engine_states":{k:x.get("state") for k,x in snapshots.items()},
+                            "engine_failures":{k:x.get("failure_type") for k,x in snapshots.items() if x.get("failure_type")},
+                            "coverageComplete":False},
                      message=f"Найдено предложений: {len(eligible)}" if finished else "Быстрый и расширенный поиск")
     async def execute(name):
         branch=engines[name]; st=branch["markets"][shop_id]
@@ -1857,9 +1856,11 @@ async def run_job(job: dict):
                     # once, with a short bound, never on an empty valid result.
                     if shop=="ozon" and state.get("state")=="error" and not any(o.get("market_id")==shop for o in job["offers"]):
                         market_timing["retry_seconds"]=elapsed()
+                        first_failure={k:state.get(k) for k in ("failure_type","sidecar_http_status","sidecar_response_seconds","offer_rejections","audit")}
                         state.update(state="searching",message="Повторное подключение",retry_attempt=1)
                         try:await run_market(job,shop)
                         except asyncio.TimeoutError:state.update(state="error",message="Повторный запрос не завершился",coverage_complete=False)
+                        state.setdefault("audit",{})["first_attempt"]=first_failure
                 except asyncio.CancelledError:raise
                 except Exception as exc:
                     job["markets"][shop].update(state="error",message="Не удалось проверить площадку",coverage_complete=False)

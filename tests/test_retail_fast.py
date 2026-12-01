@@ -198,11 +198,15 @@ def test_unconfigured_auto_wb_uses_one_browser(monkeypatch):
         calls.append(shop)
         job["offers"].append({"market_id":shop,"url":"https://www.wildberries.ru/catalog/100001/detail.aspx","price":11500,"delivery":"завтра","verified_detail":True})
         job["markets"][shop].update(state="partial",checked=4,audit={"source":"chromium"})
+    async def public(job,state,shop,match):
+        calls.append("public")
+        state.update(state="blocked",audit={"source":"public_catalog"})
+    monkeypatch.setattr(r,"run_public_catalog",public)
     monkeypatch.setattr(r,"run_fast",fast)
     monkeypatch.setattr(mobile_cloud,"run_deep_market",deep)
     job={"query":Q,"state":"running","offers":[],"markets":{"wb":{}},"policy":{"max_days":3}}
     asyncio.run(mobile_cloud.run_market(job,"wb"))
-    assert calls==["wb"]
+    assert sorted(calls)==["public","wb"]
     assert job["offers"][0]["price"]==11500
     assert job["offers"][0]["delivery_days"]==1
     assert job["markets"]["wb"]["audit"]["browser_passes"]==1
@@ -270,12 +274,16 @@ def test_search_modes_are_independent(monkeypatch):
     monkeypatch.setattr(r,"run_fast",fast)
     monkeypatch.setattr(mobile_cloud,"run_deep_market",deep)
     monkeypatch.delenv("MARKETRADAR_WB_SPECIALIST_URL",raising=False)
-    for mode,expected in [("fast",[]),("deep",["deep"]),("auto",["deep"])]:
+    async def public(job,state,shop,match):
+        calls.append("public")
+        state.update(state="blocked",audit={"source":"public_catalog"})
+    monkeypatch.setattr(r,"run_public_catalog",public)
+    for mode,expected in [("fast",["public"]),("deep",["deep"]),("auto",["deep","public"])]:
         calls.clear()
         job={"query":Q,"state":"running","offers":[],"markets":{"wb":{}},"policy":{"search_mode":mode}}
         asyncio.run(mobile_cloud.run_market(job,"wb"))
-        assert calls==expected
-        if mode=="fast":assert job["markets"]["wb"]["audit"]["source"]=="specialist_unconfigured"
+        assert sorted(calls)==expected
+        if mode=="fast":assert job["markets"]["wb"]["audit"]["source"]=="public_catalog"
     async def specialist(job,state,shop,match,endpoint):
         calls.append("specialist")
         state.update(state="partial",audit={"source":"specialist"})
@@ -1253,3 +1261,27 @@ def test_ozon_generic_retrieval_retry_keeps_identity_gate(monkeypatch):
     asyncio.run(m.run_market(job,"ozon"))
     assert calls==["Пины для кроксов","Пины для обуви"]
     assert job["offers"][0]["price"]==1500
+
+def test_ozon_known_delivery_survives_unknown_fee_and_reports_rejections(monkeypatch):
+    import json,httpx
+    async def check():
+        good={"name":Q,"url":"https://www.ozon.ru/product/123456789/","price":1116,
+              "delivery":{"days":2,"fee":None,"date":"послезавтра"}}
+        unknown={**good,"url":"https://www.ozon.ru/product/123456790/","delivery":{"days":None,"fee":0}}
+        wrong={**good,"url":"https://www.ozon.ru/product/123456791/","name":"wrong"}
+        def handler(req):
+            if req.url.path=="/health":return httpx.Response(200,json={"streaming":True})
+            return httpx.Response(200,json={"offers":[good,unknown,wrong],"audit":{"candidates":3,"checked":3}})
+        original=httpx.AsyncClient
+        monkeypatch.setattr(httpx,"AsyncClient",lambda **kw:original(transport=httpx.MockTransport(handler),**kw))
+        monkeypatch.setenv("MARKETRADAR_OZON_MCP_URL","http://worker")
+        async def legacy(*args):raise AssertionError("legacy")
+        job={"query":Q,"state":"running","offers":[],"errors":[]}
+        state={}
+        await r.run_ozon_progressive(job,state,lambda q,t:q==t,legacy)
+        assert len(job["offers"])==1
+        assert job["offers"][0]["delivery_fee"] is None
+        assert job["offers"][0]["total_price"] is None
+        assert state["audit"]["offers_received"]==3
+        assert state["audit"]["offer_rejections"]=={"unknown_delivery":1,"identity":1}
+    asyncio.run(check())

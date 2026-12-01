@@ -28,16 +28,13 @@ async def run_web_cloud(job_id,query):
     mobile_id=None
     try:
         mobile_id=mobile_cloud.start_job(query,list(mobile_cloud.SHOP_IDS))["id"]
-        deadline=time.monotonic()+180
         while True:
             result=mobile_cloud.job_status(mobile_id)
             if result is None:raise RuntimeError("Cloud job disappeared")
             progress=web_snapshot(result)
             terminal=result["state"]!="running"
-            timed_out=time.monotonic()>=deadline
             db.run("UPDATE jobs SET progress_json=?,updated=? WHERE id=?",(json.dumps(progress,ensure_ascii=False),int(time.time()),job_id))
-            if terminal or timed_out:
-                if timed_out and not terminal:mobile_cloud.cancel_job(mobile_id)
+            if terminal:
                 for o in progress["retail_offers"]:
                     if o.get("verified_detail"):
                         db.add_offer(job_id,o["market"],o["url"],o["title"],o["price"],o["kind"],o.get("condition",""),o.get("note",""),now())
