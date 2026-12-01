@@ -97,3 +97,23 @@ assert.equal(earlyResult.audit.checked,2);
 assert.equal(earlyResult.offers[0].price,11000);
 assert.equal(earlyEvents.filter(x=>x.event==="offer"&&x.offer.sku==="early").length,1);
 console.log("Initial offer precedes full search and each SKU is inspected once");
+
+
+// A feature may be absent from the title, but must be confirmed on the
+// actual product page. Accessories and incompatible products remain excluded.
+const hiddenFeature="Чайник электрический Polaris Wi-Fi";
+assert(!matches(kettle,hiddenFeature));
+assert(matches(kettle,hiddenFeature,"работает с Алисой"));
+assert(!matches(kettle,hiddenFeature,"не работает с Алисой"));
+assert(!matches(kettle,"WiFi реле для чайника","работает с Алисой",true));
+const verifiedContext=await findOffers({query:kettle,comparisonKind:"selection"},{
+ getLocation:async()=>({city:"Санкт-Петербург"}),
+ search:async()=>({items:[listing("good",3000,hiddenFeature),listing("bad",2500,"Чайник электрический Wi-Fi"),listing("relay",300,relay)]}),
+ details:async({product})=>({sku:product,name:product==="good"?hiddenFeature:"Чайник электрический Wi-Fi",price:product==="good"?3000:2500,available:true,
+ description:product==="good"?"работает с Алисой":"не работает с Алисой",url:"https://www.ozon.ru/product/"+product+"/",
+ delivery:{options:[{dateText:"Завтра",priceBadge:"Входит в заказ"}]}})
+});
+assert.deepEqual(verifiedContext.offers.map(x=>x.sku),["good"]);
+assert.equal(verifiedContext.audit.rejected.detail_identity,1);
+assert.equal(verifiedContext.offers[0].identityContext,"работает с Алисой");
+console.log("Missing title feature recovered only from actual positive product evidence");

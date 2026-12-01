@@ -42,6 +42,28 @@ def capacities(text):
     return {(float(n.replace(",",".")), "tb" if unit.lower() in ("tb","тб") else "gb")
             for n,unit in _CAPACITY_RE.findall(text)}
 
+# Unit families must remain explicit, even when a model suggests a plausible
+# but unstated unit. Normalize common unit aliases, not product names.
+_GENERAL_UNIT_MAP={
+    "мм":("length",1),"mm":("length",1),"см":("length",10),"cm":("length",10),
+    "м":("length",1000),"m":("length",1000),"метр":("length",1000),"метра":("length",1000),"метров":("length",1000),
+    "мл":("volume",1),"ml":("volume",1),"л":("volume",1000),"l":("volume",1000),"литр":("volume",1000),"литра":("volume",1000),"литров":("volume",1000),
+    "г":("mass",1),"g":("mass",1),"кг":("mass",1000),"kg":("mass",1000),
+    "в":("voltage",1),"v":("voltage",1),"вольт":("voltage",1),
+    "а":("current",1),"a":("current",1),"ампер":("current",1),
+    "ма":("current",.001),"ma":("current",.001),
+    "мач":("charge",1),"mah":("charge",1),"мaч":("charge",1),
+    "гц":("frequency",1),"hz":("frequency",1),"кгц":("frequency",1000),"khz":("frequency",1000),"мгц":("frequency",1000000),"mhz":("frequency",1000000),
+}
+_GENERAL_UNIT_RE=re.compile(r"(?<![\w.,])(\d+(?:[.,]\d+)?)\s*("+"|".join(re.escape(s) for s in sorted(_GENERAL_UNIT_MAP,key=len,reverse=True))+r")\b",re.I)
+
+def general_specs(text):
+    found={}
+    for number,unit in _GENERAL_UNIT_RE.findall(text):
+        family,factor=_GENERAL_UNIT_MAP[unit.lower()]
+        found.setdefault(family,set()).add(round(float(number.replace(",","."))*factor,8))
+    return found
+
 def capacity_variant(query):
     # Ozon's sidecar requires each numeric token literally, so a translated
     # spelling is a distinct storefront query, not a different capacity.
@@ -72,7 +94,7 @@ def obvious_intent(query:str)->str:
 
 def query_model_available():
     provider=os.getenv("MARKETRADAR_AI_PROVIDER","").strip().lower()
-    return (provider=="api" and bool(os.getenv("OPENAI_API_KEY","").strip())) or provider=="codex"
+    return (provider=="api" and bool(os.getenv("OPENAI_API_KEY","").strip())) or provider=="codex" or (provider=="local" and bool(os.getenv("MARKETRADAR_LOCAL_AI_URL","").strip()))
 
 
 class QueryAlternatives(BaseModel):
@@ -99,7 +121,7 @@ async def alternate_search_phrases(query):
         out=[]
         for phrase in result.phrases[:2]:
             phrase=phrase.strip()
-            if 3<=len(phrase)<=180 and normalize(phrase) not in seen and explicit_numbers_preserved(query,phrase) and physical_specs(query)==physical_specs(phrase) and capacities(query)==capacities(phrase) and explicit_pack_counts(query)==explicit_pack_counts(phrase):
+            if 3<=len(phrase)<=180 and normalize(phrase) not in seen and explicit_numbers_preserved(query,phrase) and physical_specs(query)==physical_specs(phrase) and general_specs(query)==general_specs(phrase) and capacities(query)==capacities(phrase) and explicit_pack_counts(query)==explicit_pack_counts(phrase):
                 seen.add(normalize(phrase));out.append(phrase)
         return out
     except Exception:return []
@@ -123,7 +145,7 @@ async def interpret_query(query:str):
         if result.confident and 3<=len(candidate)<=180 and re.findall(r'\d+',candidate)==re.findall(r'\d+',query):
             # Preserve explicit alphanumeric SKU/model identifiers.
             ids=re.findall(r'(?i)\b(?=[a-z0-9-]*[a-z])(?=[a-z0-9-]*\d)[a-z0-9-]{3,}\b',query)
-            if all(x.lower() in candidate.lower() for x in ids) and (not physical_specs(query) or physical_specs(query)==physical_specs(candidate)) and (not capacities(query) or capacities(query)==capacities(candidate)) and (not explicit_pack_counts(query) or explicit_pack_counts(query)==explicit_pack_counts(candidate)):
+            if all(x.lower() in candidate.lower() for x in ids) and physical_specs(query)==physical_specs(candidate) and general_specs(query)==general_specs(candidate) and capacities(query)==capacities(candidate) and explicit_pack_counts(query)==explicit_pack_counts(candidate):
                 return candidate,"model"
     except Exception:
         pass
@@ -135,7 +157,8 @@ def exact_product(query: str, title: str) -> bool:
         return False
     if not capacities(query).issubset(capacities(title)):
         return False
-    required,actual=physical_specs(query),physical_specs(title)
+    required={**physical_specs(query),**general_specs(query)}
+    actual={**physical_specs(title),**general_specs(title)}
     if any(not values.issubset(actual.get(kind,set())) for kind,values in required.items()):
         return False
     query,title=match_text(query),match_text(title)
@@ -236,7 +259,7 @@ def spelling_from_store_url(query,shop,url):
     changed=[(x,y) for x,y in zip(a,b) if x!=y]
     if len(changed)!=1 or not one_letter_edit(*changed[0]):return ""
     if changed[0][0] in _RETAIL_EDITION or changed[0][1] in _RETAIL_EDITION:return ""
-    if not explicit_numbers_preserved(query,value) or physical_specs(query)!=physical_specs(value) or capacities(query)!=capacities(value) or explicit_pack_counts(query)!=explicit_pack_counts(value):return ""
+    if not explicit_numbers_preserved(query,value) or physical_specs(query)!=physical_specs(value) or general_specs(query)!=general_specs(value) or capacities(query)!=capacities(value) or explicit_pack_counts(query)!=explicit_pack_counts(value):return ""
     return value
 
 
@@ -340,7 +363,8 @@ def retail_identity_evidence(query, title):
         return "conflict"
     if (t&_RETAIL_EDITION)-(q&_RETAIL_EDITION):
         return "conflict"
-    requested,actual=physical_specs(query),physical_specs(title)
+    requested={**physical_specs(query),**general_specs(query)}
+    actual={**physical_specs(title),**general_specs(title)}
     if any(kind in actual and not values.issubset(actual[kind]) for kind,values in requested.items()):
         return "conflict"
     capacity,observed=capacities(query),capacities(title)
@@ -444,7 +468,7 @@ def retail_card_match(query,card):
     if comparison_kind(query)!="selection" or retail_identity_evidence(query,title)=="conflict":return False
     missing=q-retail_terms(title)
     if not missing or not missing.issubset({"алиса","wifi"}):return False
-    if "алиса" in missing and not re.search(r"\b(?:работает с|совместим[а-я]* с|поддерживает|управление через|голосов[а-я]* управлен[а-я]* через)\s+(?:яндекс\s+)?алис[а-я]*\b",c):return False
+    if "алиса" in missing and not re.search(r"\b(?:работает с|совместим[а-я]* с|поддерживает|поддержка|управление через|голосовой помощник|голосов[а-я]* управлен[а-я]* через)\s+(?:яндекс\s+)?алис[а-я]*\b",c):return False
     if "wifi" in missing and not re.search(r"\b(?:wi\s*fi|вай\s*фай)\b",c):return False
     return True
 
@@ -684,6 +708,7 @@ async def run_parallel_retail(job,shop_id,endpoint,deep_runner=None):
                             "engine_states":{k:x.get("state") for k,x in snapshots.items()},
                             "engine_phases":{k:x.get("phase") for k,x in snapshots.items()},
                             "engine_failures":{k:x.get("failure_type") for k,x in snapshots.items() if x.get("failure_type")},
+                            "engine_listing_counts":{k:{field:x[field] for field in ("matching_cards","listing_identity_matches","listing_timely_matches","listing_late_matches","listing_unknown_delivery_matches","auto_discovery_seconds","identity_ai_checked","detail_total") if field in x} for k,x in snapshots.items()},
                             "coverageComplete":False},
                      message=f"Найдено предложений: {len(eligible)}" if finished else "Быстрый и расширенный поиск")
     async def execute(name):
@@ -1214,8 +1239,9 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True,url_p
     reference_started=None
     identity_cache={}
     last_query=job["query"]
+    discovery_started=None
     def observe(cards,sorted_confirmed):
-        nonlocal quiet,reference_started,last_query
+        nonlocal quiet,reference_started,last_query,discovery_started
         if job["state"]!="running":return True
         effective=effective_catalog_query(job,shop_id,cards,url_provider() if url_provider else "")
         if effective!=last_query:
@@ -1267,7 +1293,26 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True,url_p
                 old.update(x)
         state["candidates"]=len(cards)
         state["coverage_complete"]=False
-        if not bounded or selection_search(job):return False
+        state["listing_identity_matches"]=len(rows)
+        state["listing_timely_matches"]=sum(1 for c in rows if (d:=days(c.get("delivery_hint"))) is not None and 0<=d<=max_days)
+        state["listing_late_matches"]=len(late)
+        state["listing_unknown_delivery_matches"]=sum(days(c.get("delivery_hint")) is None for c in rows)
+        if not bounded:return False
+        if job.get("policy",{}).get("search_mode")=="auto" and cards:
+            now=time.monotonic()
+            if discovery_started is None:discovery_started=now
+            spent=now-discovery_started
+            # Reserve detail-verification time even when the catalog keeps
+            # growing. This is a discovery slice, not evidence of exhaustion.
+            # No fixed number of products is treated as complete coverage.
+            promising=any(retail_discovery_candidate(effective,c.get("title",""))
+                          and (days(c.get("delivery_hint")) is None or days(c.get("delivery_hint"))<=max_days)
+                          for c in cards)
+            if (spent>=6 and (timely or promising)) or spent>=12:
+                state["auto_discovery_slice"]=True
+                state["auto_discovery_seconds"]=round(spent,3)
+                return True
+        if selection_search(job):return False
         reference=shared_verified_frontier(job,shop_id,max_days)
         if not reference and job.get("policy",{}).get("search_mode")=="auto" and timely and sorted_confirmed:
             # First-party listing price is a local discovery frontier, not a
@@ -1332,7 +1377,10 @@ async def run_deep_market(job:dict,shop_id:str):
         audit["browser_open_seconds"]=open_seconds
         audit["browser_reused"]=not owned and bool(job.get("_model_comparison"))
         state["audit"] = audit
-        state["coverage_complete"] = bool(listing.get("coverage_complete", False))
+        if state.get("auto_discovery_slice"):
+            audit["discovery_slice_seconds"]=state["auto_discovery_seconds"]
+            audit["discovery_slice_partial"]=True
+        state["coverage_complete"] = bool(listing.get("coverage_complete", False)) and not state.get("auto_discovery_slice",False)
         state["candidates"] = len(listing.get("links", []))
         state["message"] = listing.get("diagnostic","")[:180]
         # Chromium may have captured genuine DOM/JSON products before a later
@@ -1424,8 +1472,11 @@ async def run_deep_market(job:dict,shop_id:str):
             return None
         def priority(c):
             days=delivery_days(c)
+            # Known compatible, inexpensive on-time products first. Unknown
+            # delivery/identity is a verification task, never a false match.
+            evidence=retail_card_match(job["query"],c) if stream_retail else identity_match(job["query"],c.get("title",""))
             return (0 if days is not None and days<=job.get("policy",{}).get("max_days",3) else 1 if days is None else 2,
-                    not bool(c.get("price",0)),c.get("price",0) or 10**12,c["url"])
+                    not evidence if auto_retail and selection_search(job) else False,not bool(c.get("price",0)),c.get("price",0) or 10**12,c["url"])
         # First verify cheap timely offers on WB, rather than spending the
         # entire detail-access budget on suspicious late-delivery cards.
         # Keep late offers for the configured discount exception.
@@ -1486,6 +1537,8 @@ async def run_deep_market(job:dict,shop_id:str):
                         reference=shared_verified_frontier(job,shop_id,job.get("policy",{}).get("max_days",3))
                         if reference:
                             batch=[c for c in batch if not c.get("price") or c["price"]<=reference[0]*1.05]
+                    if auto_retail and not job.get("policy",{}).get("allow_late",False):
+                        batch=[c for c in batch if delivery_days(c) is None or delivery_days(c)<=job.get("policy",{}).get("max_days",3)]
                     if not batch:continue
                     if auto_retail and selection_search(job):
                         # Deterministic complete evidence does not need repeated NLI.
@@ -1659,7 +1712,10 @@ async def run_deep_market(job:dict,shop_id:str):
                     if url in detail_cache:
                         reused_details+=1
                         return detail_cache[url]
-                    page=await asyncio.wait_for(engine.snapshot(url),timeout=30)
+                    try:
+                        page=await asyncio.wait_for(engine.snapshot(url),timeout=10 if auto_retail else 30)
+                    except asyncio.TimeoutError:
+                        return {"state":"error","diagnostic":"detail_timeout"}
                     if isinstance(page,dict):detail_cache[url]=page
                     return page
                 attempted_urls.update(c["url"] for c in batch)
@@ -1674,7 +1730,7 @@ async def run_deep_market(job:dict,shop_id:str):
                     isinstance(page,dict) and page.get("state")=="ok")
                 detail_title = ((page.get("heading") or page.get("title") or "")
                                 if detail_accessible else "")
-                detail_match = detail_accessible and (retail_card_match(job["query"],{"title":detail_title,"context":str(page.get("detail_text") or "")}) if stream_retail else identity_match(job["query"],detail_title))
+                detail_match = detail_accessible and (retail_card_match(job["query"],{"title":detail_title,"context":str(page.get("detail_text") or page.get("text") or "")[:1800]}) if stream_retail else identity_match(job["query"],detail_title))
                 if shop_id=="wb" and len(detail_evidence)<30 and not detail_pages_unavailable:
                     data=page if isinstance(page,dict) else {}
                     detail_evidence.append({"url":candidate["url"],"listing_price":candidate.get("price"),

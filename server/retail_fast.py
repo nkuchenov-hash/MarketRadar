@@ -333,6 +333,9 @@ async def run_public_catalog(job,state,shop,exact_product):
             if not exact_product(effective,x["title"]):x["identity_evidence"]="explicit_card_features"
         job["offers"][:]=[o for o in job["offers"] if o.get("market_id")!=shop]+offers
         state.update(candidates=len(ledger),matching_cards=len(rows),checked=0,
+                     listing_timely_matches=sum(1 for c in rows if (d:=days(c.get("delivery_hint"))) is not None and 0<=d<=max_days),
+                     listing_late_matches=len(later),
+                     listing_unknown_delivery_matches=sum(days(c.get("delivery_hint")) is None for c in rows),
                      best_found=min((o["price"] for o in offers),default=0),best_verified=0)
         if offers:
             state["audit"].setdefault("first_offer_seconds",round(time.monotonic()-t,3))
@@ -470,7 +473,11 @@ async def run_ozon_progressive(job,state,exact_product,legacy):
         observed.add(key)
         if not is_product_link("Ozon",url) or not p:
             reject("invalid_product_or_price");return
-        if not exact_product(job["query"],title):
+        matched=exact_product(job["query"],title)
+        if not matched and capabilities.get("identityContext") is True and job.get("comparison_kind")=="selection":
+            from .mobile_cloud import retail_card_match
+            matched=retail_card_match(job["query"],{"title":title,"context":str(o.get("identityContext") or "")[:1800]})
+        if not matched:
             reject("identity");return
         if type(n) is not int or n<0:
             reject("unknown_delivery");return
@@ -487,7 +494,7 @@ async def run_ozon_progressive(job,state,exact_product,legacy):
            "image_url":str(o.get("image") or "")[:900],"delivery":str(d.get("date") or "")[:100],
            "delivery_days":n,"delivery_fee":fee,"total_price":p+fee if fee is not None else None,
            "price_regular":regular,"delivery_city":o.get("city"),"verified_detail":True,
-           "identity_verified_ai":False,"identity_evidence":"title_rules_and_product_page",
+           "identity_verified_ai":False,"identity_evidence":"title_rules_and_product_page" if exact_product(job["query"],title) else "explicit_card_features",
            "condition":"Цена с Ozon Картой" if conditional else "",
            "note":"Цена проверена в карточке Ozon"+("; стоимость доставки не указана" if fee is None else "")}
         key=(url,p,n,fee)

@@ -6,7 +6,7 @@ let busy=false, warmed=false;
 const api={search,details,getLocation,setCity};
 const server=http.createServer(async(req,res)=>{
   const reply=(code,body)=>{res.writeHead(code,{"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store"});res.end(JSON.stringify(body));};
-  if(req.method==="GET"&&req.url==="/health")return reply(200,{ok:true,busy,warmed,streaming:true,comparisonKinds:["model","selection"]});
+  if(req.method==="GET"&&req.url==="/health")return reply(200,{ok:true,busy,warmed,streaming:true,identityContext:true,comparisonKinds:["model","selection"]});
   if(req.method!=="POST"||req.url!=="/search")return reply(404,{error:"not found"});
   if(busy)return reply(429,{error:"busy"});
   busy=true;
