@@ -69,8 +69,8 @@ def capacity_variant(query):
     # spelling is a distinct storefront query, not a different capacity.
     return _CAPACITY_RE.sub(lambda m:m.group(1)+" "+({"tb":"ТБ","gb":"ГБ","тб":"TB","гб":"GB"}[m.group(2).lower()]),query)
 
-def match_text(text):
-    # Separate attached measurement units, normalize common lamp synonyms.
+def match_text(text, *, general_quantities=False):
+    # Canonicalize explicit quantities before tokenization. No product synonyms.
     def canonical(m):
         n=float(m.group(1).replace(',','.'))
         unit=m.group(2).lower()
@@ -79,7 +79,13 @@ def match_text(text):
         return format(n,'g')+' '+family
     text=_SPEC_RE.sub(canonical,text)
     text=_CAPACITY_RE.sub(lambda m:format(float(m.group(1).replace(",",".")),"g")+("tb" if m.group(2).lower() in ("tb","тб") else "gb"),text)
-    return text
+    # Match equivalent measures without letting "500 g" and "0.5 kg"
+    # create contradictory lexical numeric/model anchors. Preserve family.
+    def general(m):
+        family,factor=_GENERAL_UNIT_MAP[m.group(2).lower()]
+        number=round(float(m.group(1).replace(",","."))*factor,8)
+        return " quantity_"+family+"_"+format(number,".12g").replace(".","_decimal_")+" "
+    return _GENERAL_UNIT_RE.sub(general,text) if general_quantities else text
 
 class QueryIntent(BaseModel):
     model_config=ConfigDict(extra='forbid')
@@ -213,7 +219,7 @@ _RETAIL_ACCESSORY=re.compile(r"\b(?:чех[оа]л[а-я]*|насадк[а-я]*|
     r"аккумулятор|батарея|пауэрбанк|powerbank|накладк[а-я]*|case|replacement)\b")
 
 def retail_terms(value, *, query=False):
-    value=normalize(match_text(value))
+    value=normalize(match_text(value,general_quantities=True))
     value=re.sub(r"\bwi\s+fi\b|\bвай\s*фай\b","wifi",value)
     value=re.sub(r"(?<=\d)(?=(?!tb\b|gb\b)[a-zа-я])|(?<=[a-zа-я])(?=\d)", " ", value)
     terms={_RETAIL_ALIASES.get(w,w) for w in value.split()}
