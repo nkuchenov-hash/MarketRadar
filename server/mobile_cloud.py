@@ -585,8 +585,13 @@ def sold_object_relation_conflict(query,title):
     pairs=edition_number_pairs(primary_text)
     if pairs and pairs.issubset(edition_number_pairs(t[tr.end():])) and not pairs.issubset(edition_number_pairs(t[:tr.start()])):
         return True
-    code=selection_model_code(primary_text)
-    return bool(code and code==selection_model_code(t[tr.end():]) and code!=selection_model_code(t[:tr.start()]))
+    code=selection_model_code(query)
+    if not code:return False
+    needle=retail_token_sequence(code)
+    def contains(text):
+        tokens=retail_token_sequence(text)
+        return bool(needle and any(tokens[i:i+len(needle)]==needle for i in range(len(tokens)-len(needle)+1)))
+    return contains(primary_text) and contains(t[tr.end():]) and not contains(t[:tr.start()])
 
 def retail_identity_evidence(query, title):
     """Match, missing evidence, or explicit conflict, independently of discovery."""
