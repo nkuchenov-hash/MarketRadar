@@ -176,7 +176,9 @@ def network_products(payload, origin: str, max_nodes=60000, market: str | None =
 
 # Independent of site CSS frameworks. Each product link is always preserved,
 # even when price and title cannot be associated with its tile.
-_DOM_SNAPSHOT = r"""(incremental = false) => {
+_DOM_SNAPSHOT = r"""(mode = false) => {
+    const incremental=mode===true;
+    const searchScan=incremental||mode==='full_search';
     const products = [];
     // Only search scans keep a per-document cache; detail pages and fixture
     // calls always read the complete document. Mutation tracking is local
@@ -390,20 +392,29 @@ _DOM_SNAPSHOT = r"""(incremental = false) => {
     const prices = [...body.matchAll(price)].map(m => Number(m[1].replace(/\D/g,'')))
         .filter(n => n >= 100 && n <= 50000000);
     const scroll = document.scrollingElement || document.documentElement;
-    const controls = [...document.querySelectorAll('a[href*="page="],a[rel="next"],nav a[href],a[aria-label],button,[role="button"]')]
-        .filter(el => {
-            if(el.disabled || el.getAttribute('aria-disabled')==='true')return false;
-            const label=(el.innerText||el.getAttribute('aria-label')||'').trim();
-            return (el.tagName==='A' && /[?&]page=\d+/.test(el.href||'')) ||
-                /^(?:показать ещё|показать еще|загрузить ещё|загрузить еще|следующая(?: страница)?|далее|next|›|→)$/i.test(label) ||
-                el.rel==='next';
-        })
-        .slice(0,100).map(el => ({tag:el.tagName,url:el.href||'',
-            label:(el.innerText||el.getAttribute('aria-label')||'').slice(0,70)}));
+    const controls=[];
+    const nextLabel=/^(?:показать ещё|показать еще|загрузить ещё|загрузить еще|следующая(?: страница)?|далее|next|›|→)$/i;
+    for(const el of document.querySelectorAll('a[href*="page="],a[rel="next"],nav a[href],a[aria-label],button,[role="button"]')){
+        if(el.disabled||el.getAttribute('aria-disabled')==='true')continue;
+        const paging=(el.tagName==='A'&&/[?&]page=\d+/.test(el.href||''))||el.rel==='next';
+        // Thousands of cart/favorite buttons are unrelated to pagination.
+        // textContent avoids forcing layout for them. The visible label is
+        // still read for a possible next/load-more control.
+        const rough=(el.textContent||'').replace(/\s+/g,' ').trim();
+        const aria=(el.getAttribute('aria-label')||'').trim();
+        if(!paging&&!nextLabel.test(rough)&&!nextLabel.test(aria)&&
+                !/(?:показать|загрузить|следующая|далее|next|›|→)/i.test(rough))continue;
+        const label=(el.innerText||aria).trim();
+        if(paging||nextLabel.test(label)){
+            controls.push({tag:el.tagName,url:el.href||'',label:label.slice(0,70)});
+            if(controls.length>=100)break;
+        }
+    }
     const h1=[...document.querySelectorAll('h1')].map(el=>(el.innerText||'').trim())
         .find(t=>t.length>=8&&/[a-zа-яё]{3,}/i.test(t))?.slice(0,300)||'';
     const primaryImg=document.querySelector('meta[property="og:image"]')?.content||'';
     let primaryPrice=0;
+    if(!searchScan){
     for(const node of document.querySelectorAll(
         '[itemprop="price"][content],meta[property="product:price:amount"],meta[property="og:price:amount"]')){
         const n=Number((node.content||'').replace(',', '.'));
@@ -427,6 +438,7 @@ _DOM_SNAPSHOT = r"""(incremental = false) => {
                 if(item['@graph'])todo.push(item['@graph']);
             }
         }catch(e){}
+    }
     }
     // A WB product page is rendered by the client. Its actual purchase
     // price may not appear in JSON-LD or meta tags at all. Read only visible
@@ -1142,7 +1154,7 @@ class CloudBrowser:
             if search and not blocked_http and not any(w in page_text.lower() for w in BLOCK_WORDS):
                 try:
                     started=time.monotonic()
-                    final_snapshot=await page.evaluate(_DOM_SNAPSHOT,False)
+                    final_snapshot=await page.evaluate(_DOM_SNAPSHOT,"full_search")
                     snapshot_seconds+=time.monotonic()-started
                     for product in final_snapshot.get("products",[]):preserve(product)
                     if getattr(self,"listing_observer",None):

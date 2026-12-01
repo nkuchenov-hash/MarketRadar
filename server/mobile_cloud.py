@@ -680,7 +680,9 @@ async def retail_discovered_listing_search(branch, shop, code, original):
     from .retail_fast import candidates, offer, days, listing_audit, amount
     state=branch["markets"][shop]
     market=SHOP_IDS[shop]
+    opened=time.monotonic()
     engine,owned=await acquire_retail_browser(branch,market)
+    open_seconds=round(time.monotonic()-opened,3)
     cache=branch.setdefault("_detail_cache",{}).setdefault(shop,{})
     access_limited=bool(branch.get("_detail_access_limited",{}).get(shop))
     max_days=branch.get("policy",{}).get("max_days",3)
@@ -730,8 +732,11 @@ async def retail_discovered_listing_search(branch, shop, code, original):
         return False
     engine.listing_observer=observe
     try:
+        scanning=time.monotonic()
         data=await engine.snapshot(MARKETS[market]["search"].format(q=quote(branch["query"])))
+        scan_seconds=round(time.monotonic()-scanning,3)
         observe(data.get("links",[]),False)
+        verifying=time.monotonic()
         reused=0
         checked=0
         failures=0
@@ -772,7 +777,9 @@ async def retail_discovered_listing_search(branch, shop, code, original):
         state["checked"]=checked
         state["audit"]={**data.get("audit",{}),"cheapest_matching_listings":listing_audit(list(ledger.values()),branch["query"],matches,max_days),
                         "detail_reused":reused,"detail_checked":checked,"detail_access_limited":access_limited,
-                        "matching_cache_reuses":reused_matches,"targeted_model_search":True}
+                        "matching_cache_reuses":reused_matches,"targeted_model_search":True,
+                        "browser_open_seconds":open_seconds,"listing_seconds":scan_seconds,
+                        "detail_seconds":round(time.monotonic()-verifying,3)}
         state["state"]="partial" if branch["offers"] else data.get("state","partial")
     finally:
         engine.listing_observer=None
@@ -882,7 +889,12 @@ async def compare_discovered_model(job, targets=None):
             record={"query":query,"offers":len(matched),"seconds":round(time.monotonic()-started,3),
                     "state":result.get("state"),"failure_type":result.get("failure_type"),"audit":result.get("audit",{})}
             history=list(previous.get("audit",{}).get("model_comparisons",[]))
-            history.append({k:v for k,v in record.items() if k!="audit"})
+            # Retain lightweight stage measurements for every lookup, not
+            # just the most recent model. Full raw evidence remains in the
+            # latest comparison to bound response size.
+            stages={k:v for k,v in record["audit"].items() if k.endswith("_seconds") or k in
+                    ("source","unique_products","dom_snapshots","raw_dom_anchors","unchanged_dom_anchors","detail_checked","detail_reused","detail_access_limited")}
+            history.append({**{k:v for k,v in record.items() if k!="audit"},"stages":stages})
             state["audit"]={**previous.get("audit",{}),"model_comparison":record,"model_comparisons":history}
             state["checked"]=previous.get("checked",0)+result.get("checked",0)
             state["coverage_complete"]=False

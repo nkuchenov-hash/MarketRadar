@@ -482,6 +482,30 @@ class CloudSearchTests(unittest.TestCase):
                     await browser.close()
         asyncio.run(run())
 
+    def test_search_scan_skips_detail_metadata_but_preserves_products_and_pagination(self):
+        async def run():
+            from playwright.async_api import async_playwright
+            async with async_playwright() as p:
+                browser=await p.chromium.launch(headless=True)
+                try:
+                    page=await browser.new_page()
+                    await page.set_content("""<meta itemprop='price' content='19999'>
+                      <article><a href='https://market.yandex.ru/card/example/12345678'>Чайник Polaris PWK 1725CGLD</a>
+                      <span>4 403 ₽ Завтра</span></article>
+                      <button>В корзину</button><button><span>Показать ещё</span></button>
+                      <a href='https://market.yandex.ru/search?page=2'>2</a>
+                    """)
+                    full=await page.evaluate(_DOM_SNAPSHOT,False)
+                    scan=await page.evaluate(_DOM_SNAPSHOT,"full_search")
+                    self.assertEqual(19999,full["primary_price"])
+                    self.assertEqual(0,scan["primary_price"])
+                    self.assertEqual(full["products"],scan["products"])
+                    self.assertEqual(full["controls"],scan["controls"])
+                    self.assertEqual(2,len(scan["controls"]))
+                finally:
+                    await browser.close()
+        asyncio.run(run())
+
     def test_incremental_listing_rechecks_mutated_and_new_tiles(self):
         async def run():
             from playwright.async_api import async_playwright
