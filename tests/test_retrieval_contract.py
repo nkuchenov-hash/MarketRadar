@@ -101,3 +101,13 @@ def test_relation_conflict_uses_primary_object_not_shared_feature():
         assert m.retail_identity_evidence(q,title)=="conflict"
     assert m.retail_identity_evidence("Адаптер для проектора","Адаптер для проектора")=="match"
     assert m.retail_identity_evidence("Комплект креплений для панели TX-802","Комплект крепления для панелей TX-802")=="match"
+
+
+def test_relation_target_cannot_be_substituted_for_included_object():
+    for q,title in [
+        ("Ремень для камеры","Камера с ремень для переноски"),
+        ("Футляр для очков","Очки с футляром"),
+        ("Кабель для принтера","Принтер с кабель для подключения"),
+    ]:
+        assert m.retail_identity_evidence(q,title)!="match"
+    assert m.retail_identity_evidence("Футляр для очков","Футляр для очков")=="match"

@@ -430,9 +430,12 @@ def sold_object_relation_conflict(query,title):
     q,t=normalize(query),normalize(title)
     relation=r"\b(?:для|for|compatible with|совместим\w* с)\b"
     qualifiers=r"\b(?:для|for|compatible with|совместим\w* с|с|со|with|в комплекте с)\b"
-    tr=re.search(relation,t)
-    if not tr:return False
     qr=re.search(qualifiers,q)
+    # When the buyer explicitly asks for an object FOR a target,
+    # an included attachment is not that object sold separately.
+    # Otherwise "with" may be a requested feature, not a conflict.
+    tr=re.search(qualifiers if qr and re.match(relation,q[qr.start():]) else relation,t)
+    if not tr:return False
     primary=retail_terms(q[:qr.start()] if qr else q,query=True)
     before=retail_terms(t[:tr.start()])
     after=retail_terms(t[tr.end():])
