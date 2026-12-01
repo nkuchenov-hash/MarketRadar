@@ -667,8 +667,9 @@ async def run_parallel_retail(job,shop_id,endpoint,deep_runner=None):
     from .retail_fast import run_specialist, run_public_catalog, days
     state=job["markets"][shop_id]
     initial=dict(state)
+    shared_cards={}
     engines={name:{**job,"markets":{shop_id:{**initial,"checked":0,"audit":{}}},"offers":[],"errors":[],
-                   "_shared_offers":job["offers"]} for name in ("fast","deep")}
+                   "_shared_offers":job["offers"],"_fast_catalog_cards":shared_cards} for name in ("fast","deep")}
     policy=job.get("policy",{})
     max_days=policy.get("max_days",3)
     discount=policy.get("discount_percent",20)
@@ -1226,7 +1227,7 @@ def meaningful_detail_heading(value):
     return len(title)>=8 and bool(re.search(r"[a-zа-яё]{3,}",title,re.I))
 
 
-def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True,url_provider=None):
+def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True,url_provider=None,probe=None):
     """Stream best on-time and cheaper late observations from the SAME crawl.
     Bound automatic scanning only after a confirmed external price and
     repeated observations without a new competitive candidate.
@@ -1297,6 +1298,7 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True,url_p
         state["listing_timely_matches"]=sum(1 for c in rows if (d:=days(c.get("delivery_hint"))) is not None and 0<=d<=max_days)
         state["listing_late_matches"]=len(late)
         state["listing_unknown_delivery_matches"]=sum(days(c.get("delivery_hint")) is None for c in rows)
+        if probe is not None:probe(rows,effective)
         if not bounded:return False
         if job.get("policy",{}).get("search_mode")=="auto" and cards:
             now=time.monotonic()
@@ -1357,6 +1359,57 @@ async def run_deep_market(job:dict,shop_id:str):
     discovery_event=discovery.get(shop_id)
     other_discovery=[event for shop,event in discovery.items() if shop!=shop_id]
     provisional={}
+    early_task=None
+    early_urls=set()
+    early_stats={"requests":0,"verified":0,"source":None}
+    early_cache=job.setdefault("_detail_cache",{}).setdefault(shop_id,{})
+    async def early_detail(card,effective):
+        from .retail_fast import offer,days,amount
+        try:
+            page=await asyncio.wait_for(engine.snapshot(card["url"]),timeout=6)
+        except asyncio.CancelledError:raise
+        except Exception:return
+        if not isinstance(page,dict):return
+        if page.get("state") in ("ok","blocked"):early_cache[card["url"]]=page
+        if page.get("state")!="ok":return
+        heading=str(page.get("heading") or "")
+        context=str(page.get("detail_text") or page.get("text") or "")[:1800]
+        if not strong_retail_listing_identity(effective,{"title":heading,"context":context}):return
+        # Independently verified amount and date must belong to this product.
+        # YM metadata is not a verified checkout price; retain it in the cache
+        # for the normal reconciliation instead of making a stronger claim.
+        if shop_id!="wb" or page.get("detail_price_source")!="wb_visible_buybox":return
+        if not amount(page.get("primary_price")):return
+        d=days(page.get("detail_delivery"))
+        max_days=job.get("policy",{}).get("max_days",3)
+        if d is None or d>max_days:return
+        if card.get("price_condition") and amount(card.get("price"))!=amount(page["primary_price"]):return
+        ai_checked=False
+        if semantic_identity.enabled(shop_id) and not selection_search(job):
+            decisions=await semantic_identity.assess(effective,[{"title":heading,"context":context}])
+            if decisions!=["match"]:return
+            ai_checked=True
+        x=offer(shop_id,card,verified=True,detail=page)
+        x.update(delivery_verified=True,identity_verified_ai=ai_checked)
+        old=provisional.get(x["url"])
+        if old is None:
+            provisional[x["url"]]=x
+            job["offers"].append(x)
+        else:old.update(x)
+        early_stats["verified"]+=1
+    def schedule_early(rows,effective,source="browser"):
+        nonlocal early_task
+        from .retail_fast import days,amount
+        if not auto_retail or job.get("policy",{}).get("search_mode")!="auto" or engine is None or early_task is not None:return
+        max_days=job["policy"].get("max_days",3)
+        candidates=[c for c in rows if c.get("url") and amount(c.get("price"))
+                    and (days(c.get("delivery_hint")) is None or 0<=days(c.get("delivery_hint"))<=max_days)
+                    and strong_retail_listing_identity(effective,c) and c["url"] not in early_cache]
+        if not candidates:return
+        card=min(candidates,key=lambda c:(days(c.get("delivery_hint")) is None,amount(c["price"])))
+        early_urls.add(card["url"])
+        early_stats.update(requests=1,source=source)
+        early_task=asyncio.create_task(early_detail(card,effective))
     try:
         opening=time.monotonic()
         engine,owned=await acquire_retail_browser(job,market)
@@ -1367,15 +1420,20 @@ async def run_deep_market(job:dict,shop_id:str):
             url=MARKETS[market]["search"].format(q=quote(retail_transport_query(retail_query_phrase(corrected))))
             state["started_with_observed_correction"]=True
         engine.listing_observer=retail_listing_observer(job,shop_id,state,provisional,bounded=auto_retail,
-                    url_provider=lambda:getattr(engine,"listing_effective_url","")) if stream_retail else None
+                    url_provider=lambda:getattr(engine,"listing_effective_url",""),probe=schedule_early) if stream_retail else None
+        if auto_retail:
+            schedule_early(list(job.get("_fast_catalog_cards",{}).values()),job["query"],"public_catalog")
         scan_started=time.monotonic()
         listing = await engine.snapshot(url)
         scan_seconds=round(time.monotonic()-scan_started,3)
+        if early_task is not None:
+            await asyncio.gather(early_task,return_exceptions=True)
         if discovery_event is not None:discovery_event.set()
         audit = listing.get("audit", {})
         audit["listing_seconds"]=scan_seconds
         audit["browser_open_seconds"]=open_seconds
         audit["browser_reused"]=not owned and bool(job.get("_model_comparison"))
+        audit["early_detail"]=dict(early_stats)
         state["audit"] = audit
         if state.get("auto_discovery_slice"):
             audit["discovery_slice_seconds"]=state["auto_discovery_seconds"]
@@ -1388,6 +1446,15 @@ async def run_deep_market(job:dict,shop_id:str):
         # Such a result remains partial regardless of how many details succeed.
         listing_state = listing.get("state", "error")
         all_cards = listing.get("links", [])
+        # The independent public catalog may have found products absent
+        # from a partial browser snapshot. Reuse actual cards, not another search.
+        if auto_retail and job.get("_fast_catalog_cards"):
+            observed={c["url"]:c for c in all_cards if c.get("url")}
+            for u,card in job["_fast_catalog_cards"].items():
+                if u not in observed:observed[u]=card
+            all_cards=list(observed.values())
+            state["candidates"]=len(all_cards)
+            state["coverage_complete"]=False
         if stream_retail:
             effective=effective_catalog_query(job,shop_id,all_cards,listing.get("url",""))
             if effective!=job["query"]:
@@ -1972,6 +2039,9 @@ async def run_deep_market(job:dict,shop_id:str):
         state["failure_type"] = type(exc).__name__
         job["errors"].append(f"{market}: {type(exc).__name__}")
     finally:
+        if early_task is not None and not early_task.done():
+            early_task.cancel()
+            await asyncio.gather(early_task,return_exceptions=True)
         if discovery_event is not None:discovery_event.set()
         if engine is not None:
             engine.listing_observer=None

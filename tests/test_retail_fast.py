@@ -1669,3 +1669,32 @@ def test_general_numeric_constraints_cannot_be_changed_or_invented():
     assert m.general_specs("Кружка 350 ml")==m.general_specs("Кружка 350 мл")
     assert m.retail_identity_evidence("Кружка 350 мл","Кружка 350 г")=="unknown"
     assert m.retail_identity_evidence("Кружка 350 мл","Кружка 250 мл")=="conflict"
+
+
+def test_auto_wb_checks_first_promising_detail_during_discovery_and_reuses_it(monkeypatch):
+    from server import mobile_cloud as m, semantic_identity
+    calls=[]
+    title="Чайник WiFi с Алисой"
+    card=row(123456789,3000,"завтра",title)
+    class Browser:
+        async def start(self):pass
+        async def close(self):pass
+        async def snapshot(self,url):
+            if "search" in url:
+                calls.append("listing_start")
+                self.listing_observer([card],True)
+                for _ in range(5):await asyncio.sleep(0)
+                assert "detail" in calls
+                calls.append("listing_end")
+                return {"state":"ok","links":[card],"audit":{}}
+            calls.append("detail")
+            return {"state":"ok","heading":title,"primary_price":3000,"detail_price_source":"wb_visible_buybox","detail_delivery":"завтра"}
+    monkeypatch.setattr(m,"CloudBrowser",Browser)
+    monkeypatch.setattr(semantic_identity,"enabled",lambda s:False)
+    job={"query":"Чайник WiFi Алиса","comparison_kind":"selection","state":"running","offers":[],"errors":[],
+         "markets":{"wb":{"checked":0}},"policy":{"search_mode":"auto","max_days":3}}
+    asyncio.run(m.run_deep_market(job,"wb"))
+    assert calls==["listing_start","detail","listing_end"]
+    assert job["offers"][0]["verified_detail"]
+    assert job["markets"]["wb"]["audit"]["early_detail"]["verified"]==1
+    assert job["markets"]["wb"]["audit"]["detail_reused"]==1

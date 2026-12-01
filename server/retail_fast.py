@@ -319,6 +319,8 @@ async def run_public_catalog(job,state,shop,exact_product):
             prior=ledger.get(card["url"])
             if prior is None or (card.get("price",0) and (not prior.get("price") or card["price"]<prior["price"])):
                 ledger[card["url"]]=card
+        shared=job.get("_fast_catalog_cards")
+        if shared is not None:shared.update(ledger)
         actual_url=next((str(c.get("storefront_search_url")) for c in cards if isinstance(c,dict) and c.get("storefront_search_url")),"")
         effective=effective_catalog_query(job,shop,list(ledger.values()),actual_url)
         rows=candidates(list(ledger.values()),effective,market,exact_product,
