@@ -235,7 +235,7 @@ def _delivery_from_snippet(anchor: _Node) -> str:
     return ""
 
 
-def fetch_public_search_html(url: str, *, max_pages=None, request_timeout=18, retries=2) -> dict:
+def fetch_public_search_html(url: str, *, max_pages=None, request_timeout=18, retries=2, on_page=None) -> dict:
     """Read publicly accessible SSR pages in price order, preserving every card.
 
     Chromium remains the primary browsing engine. This is a secondary
@@ -245,7 +245,7 @@ def fetch_public_search_html(url: str, *, max_pages=None, request_timeout=18, re
     import os
     import urllib.request
     from urllib.parse import urlparse, parse_qsl, urlencode, urlunparse
-    from concurrent.futures import ThreadPoolExecutor
+    from concurrent.futures import ThreadPoolExecutor, as_completed
     from .core import host_allowed
 
     if not host_allowed(url):
@@ -293,6 +293,7 @@ def fetch_public_search_html(url: str, *, max_pages=None, request_timeout=18, re
         return {}
 
     first=fetch_one(1)
+    if first and on_page:on_page(first["links"])
     # A denial on page 1 does not prove that later public pages are blocked.
     # Keep probing configured pages, but report the missing first page.
     products={x["url"]:x for x in first["links"]} if first else {}
@@ -305,13 +306,16 @@ def fetch_public_search_html(url: str, *, max_pages=None, request_timeout=18, re
         # new card. Different storefront pages may overlap in results.
         for begin in range(2,max_pages+1,3):
             pages=list(range(begin,min(max_pages,begin+2)+1))
-            batch=list(workers.map(fetch_one,pages))
+            pending={workers.submit(fetch_one,num):num for num in pages}
             newly_added=0
-            for num,info in zip(pages,batch):
+            for future in as_completed(pending):
+                num=pending[future]
+                info=future.result()
                 if not info:
                     failed.append(num)
                     continue
                 visited.append(num)
+                if on_page:on_page(info["links"])
                 if info.get("retried"):
                     recovered.append(num)
                 raw_seen+=info["observed_product_anchors"]
@@ -347,8 +351,8 @@ def fetch_public_search_html(url: str, *, max_pages=None, request_timeout=18, re
             "pages_requested":max_pages,
             "raw_seen":raw_seen,"unique_products":len(products),
             "priced_products":len(priced),
-            "pages_visited":visited,"pages_failed":failed,
-            "pages_recovered_after_retry":recovered,
+            "pages_visited":sorted(visited),"pages_failed":sorted(failed),
+            "pages_recovered_after_retry":sorted(recovered),
             "dom_snapshots":0,
             "sort_requested":dict(parse_qsl(urlparse(url).query)).get("how") == "aprice",
             "coverage_complete":False,

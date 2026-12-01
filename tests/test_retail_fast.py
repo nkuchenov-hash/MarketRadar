@@ -1285,3 +1285,68 @@ def test_ozon_known_delivery_survives_unknown_fee_and_reports_rejections(monkeyp
         assert state["audit"]["offers_received"]==3
         assert state["audit"]["offer_rejections"]=={"unknown_delivery":1,"identity":1}
     asyncio.run(check())
+
+def test_public_catalog_publishes_first_page_before_later_pages(monkeypatch):
+    import threading
+    from server import mobile_cloud as m
+    async def check():
+        release=threading.Event()
+        first={"url":"https://www.ozon.ru/product/item-123456789/","title":Q,"price":12000,"delivery_hint":"завтра","source":"public_ssr"}
+        cheap={**first,"url":"https://www.ozon.ru/product/item-123456790/","price":11500}
+        def fetch(url,**kw):
+            assert "ozon.ru" in url
+            kw["on_page"]([first])
+            assert release.wait(5)
+            kw["on_page"]([cheap])
+            return {"links":[first,cheap],"audit":{}}
+        monkeypatch.setattr(r,"fetch_public_search_html",fetch)
+        job={"query":Q,"state":"running","offers":[],"policy":{"max_days":3}}
+        state={}
+        task=asyncio.create_task(r.run_public_catalog(job,state,"ozon",m.retail_exact_product))
+        try:
+            for _ in range(50):
+                if job["offers"]:break
+                await asyncio.sleep(.02)
+            assert job["offers"][0]["price"]==12000
+            assert not job["offers"][0]["verified_detail"]
+            assert not task.done()
+            release.set()
+            await asyncio.wait_for(task,2)
+            assert min(o["price"] for o in job["offers"])==11500
+            assert state["audit"]["first_offer_seconds"]<state["audit"]["seconds"]
+        finally:
+            release.set()
+            await asyncio.gather(task,return_exceptions=True)
+    asyncio.run(check())
+
+
+def test_independent_ozon_catalog_publishes_while_worker_pending(monkeypatch):
+    from server import mobile_cloud as m
+    async def check():
+        release=asyncio.Event()
+        url="https://www.ozon.ru/product/item-123456789/"
+        async def html(job,state,shop,match):
+            job["offers"].append({"market_id":shop,"url":url,"price":12000,"delivery_days":2,"verified_detail":False})
+            state.update(state="partial",audit={"source":"public_catalog"})
+        async def worker(job):
+            await release.wait()
+            job["offers"].append({"market_id":"ozon","url":url.rstrip("/"),"price":11700,"delivery_days":1,"verified_detail":True})
+            job["markets"]["ozon"].update(state="partial",audit={"source":"ozon_mcp"})
+        monkeypatch.setattr(r,"run_public_catalog",html)
+        job={"query":Q,"state":"running","offers":[],"markets":{"ozon":{}},"policy":{"max_days":3},"errors":[]}
+        task=asyncio.create_task(m.run_parallel_retail(job,"ozon",None,deep_runner=worker))
+        try:
+            for _ in range(50):
+                if job["offers"]:break
+                await asyncio.sleep(.02)
+            assert job["offers"][0]["price"]==12000
+            assert not task.done()
+            release.set()
+            await asyncio.wait_for(task,2)
+            assert len(job["offers"])==1
+            assert job["offers"][0]["price"]==11700
+            assert job["offers"][0]["verified_detail"]
+        finally:
+            release.set()
+            await asyncio.gather(task,return_exceptions=True)
+    asyncio.run(check())

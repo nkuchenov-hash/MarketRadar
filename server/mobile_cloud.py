@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 from urllib.parse import quote
 from pydantic import BaseModel, ConfigDict
-from .core import MARKETS, model_match, normalize
+from .core import MARKETS, model_match, normalize, canonical
 from .cloud_browser import CloudBrowser
 from . import semantic_identity
 
@@ -555,7 +555,7 @@ async def run_single_retail_browser(job,shop_id):
         state.setdefault("audit",{})["browser_passes"]=1
         state["phase"]="done"
 
-async def run_parallel_retail(job,shop_id,endpoint):
+async def run_parallel_retail(job,shop_id,endpoint,deep_runner=None):
     """Run the independent catalog worker and the normal browser concurrently.
     Each worker owns a private ledger: neither can erase the other's results.
     Publish intermediate results while the slower engine is still running.
@@ -601,6 +601,7 @@ async def run_parallel_retail(job,shop_id,endpoint):
                      coverage_complete=False,
                      audit={"source":"parallel_retail","browser_passes":1,"fast":snapshots["fast"].get("audit",{}),"deep":snapshots["deep"].get("audit",{}),
                             "engine_states":{k:x.get("state") for k,x in snapshots.items()},
+                            "engine_phases":{k:x.get("phase") for k,x in snapshots.items()},
                             "engine_failures":{k:x.get("failure_type") for k,x in snapshots.items() if x.get("failure_type")},
                             "coverageComplete":False},
                      message=f"Найдено предложений: {len(eligible)}" if finished else "Быстрый и расширенный поиск")
@@ -613,7 +614,8 @@ async def run_parallel_retail(job,shop_id,endpoint):
                 else:
                     await run_public_catalog(branch,st,shop_id,retail_exact_product)
             else:
-                await run_deep_market(branch,shop_id)
+                if deep_runner is None:await run_deep_market(branch,shop_id)
+                else:await deep_runner(branch)
         except asyncio.CancelledError:raise
         except Exception as exc:
             st.update(state="error",phase="done",failure_type=type(exc).__name__)
@@ -670,6 +672,7 @@ def merge_market_offers(job,shop_id):
             o["delivery_days"]=days(o.get("delivery"))
         key=o.get("url")
         if not key:continue
+        key=canonical(key)
         prior=unique.get(key)
         # Prefer an independently verified observation, then a known date;
         # do not replace a complete fast observation with an unknown date.
@@ -1846,38 +1849,42 @@ async def run_job(job: dict):
             requested=job.get("policy",{}).get("comparison_mode","auto")
             job["comparison_kind"]=comparison_kind(job["query"]) if requested=="auto" else requested
             timings["intent_seconds"]=round(time.monotonic()-intent_started,3)
-            async def execute_market(shop):
+            async def execute_market(shop,target=job):
                 market_timing=timings.setdefault("markets",{}).setdefault(shop,{})
                 market_timing["start_seconds"]=elapsed()
                 try:
-                    await run_market(job,shop)
-                    state=job["markets"][shop]
+                    await run_market(target,shop)
+                    state=target["markets"][shop]
                     # The Ozon worker is independent; retry a transport error
                     # once, with a short bound, never on an empty valid result.
-                    if shop=="ozon" and state.get("state")=="error" and not any(o.get("market_id")==shop for o in job["offers"]):
+                    if shop=="ozon" and state.get("state")=="error" and not any(o.get("market_id")==shop for o in target["offers"]):
                         market_timing["retry_seconds"]=elapsed()
                         first_failure={k:state.get(k) for k in ("failure_type","sidecar_http_status","sidecar_response_seconds","offer_rejections","audit")}
                         state.update(state="searching",message="Повторное подключение",retry_attempt=1)
-                        try:await run_market(job,shop)
+                        try:await run_market(target,shop)
                         except asyncio.TimeoutError:state.update(state="error",message="Повторный запрос не завершился",coverage_complete=False)
                         state.setdefault("audit",{})["first_attempt"]=first_failure
                 except asyncio.CancelledError:raise
                 except Exception as exc:
-                    job["markets"][shop].update(state="error",message="Не удалось проверить площадку",coverage_complete=False)
-                    job["errors"].append(shop+":"+type(exc).__name__)
+                    target["markets"][shop].update(state="error",message="Не удалось проверить площадку",coverage_complete=False)
+                    target["errors"].append(shop+":"+type(exc).__name__)
                 finally:
                     market_timing["finish_seconds"]=elapsed()
             async def safe_market(shop):
                 if shop!="ozon" or not os.getenv("MARKETRADAR_OZON_MCP_URL","").strip():
                     await execute_market(shop)
                     return
-                state=job["markets"][shop]
-                if OZON_LIMIT.locked():
-                    state.update(state="pending",phase="queue",message="Ozon: ожидание свободного сервиса")
-                async with OZON_LIMIT:
-                    if job["state"]!="running":return
-                    state.update(state="searching",phase="listing",message="Поиск Ozon")
-                    await execute_market(shop)
+                async def worker(branch):
+                    state=branch["markets"][shop]
+                    if OZON_LIMIT.locked():
+                        state.update(state="pending",phase="queue",message="Ozon: ожидание свободного сервиса")
+                    async with OZON_LIMIT:
+                        if job["state"]!="running":return
+                        state.update(state="searching",phase="listing",message="Поиск Ozon")
+                        await execute_market(shop,branch)
+                # Independent HTML transport can return an initial offer while
+                # the specialist is busy. No second Chromium is started.
+                await run_parallel_retail(job,shop,None,deep_runner=worker)
             await coordinate_market_searches(job,safe_market)
         if job["state"] == "running":
             job["state"] = "finished"

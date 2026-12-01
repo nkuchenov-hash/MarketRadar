@@ -298,18 +298,29 @@ async def run_fast(job,state,shop,exact_product):
         sync()
 
 async def run_public_catalog(job,state,shop,exact_product):
-    """Quick independent public listing source; never starts Chromium."""
+    """Stream first-party HTML results as each page becomes available."""
     from .mobile_cloud import retail_transport_query,retail_card_match,retail_exact_product
-    market={"wb":"Wildberries","ym":"Яндекс Маркет"}[shop]
+    market={"wb":"Wildberries","ym":"Яндекс Маркет","ozon":"Ozon"}[shop]
     url=sorted_search_url(MARKETS[market]["search"].format(q=quote(retail_transport_query(job["query"]))))
     t=time.monotonic()
     policy=job.get("policy",{})
+    max_days=policy.get("max_days",3)
     state.update(phase="listing",coverage_complete=False,audit={"source":"public_catalog","coverageComplete":False})
-    try:
-        data=await asyncio.wait_for(asyncio.to_thread(fetch_public_search_html,url,max_pages=3,request_timeout=5,retries=0),timeout=12)
-        rows=candidates(data.get("links",[]),job["query"],market,exact_product,
+    ledger={}
+    rows=[]
+    offers=[]
+    loop=asyncio.get_running_loop()
+    active=True
+    def publish(cards):
+        nonlocal rows,offers
+        if not active or job.get("state","running")!="running":return
+        for card in cards:
+            if not isinstance(card,dict) or not card.get("url"):continue
+            prior=ledger.get(card["url"])
+            if prior is None or (card.get("price",0) and (not prior.get("price") or card["price"]<prior["price"])):
+                ledger[card["url"]]=card
+        rows=candidates(list(ledger.values()),job["query"],market,exact_product,
                         card_matches=retail_card_match if exact_product is retail_exact_product else None)
-        max_days=policy.get("max_days",3)
         eligible=publishable(rows,max_days,policy.get("allow_late",False),policy.get("discount_percent",20))
         later=[x for x in rows if (d:=days(x.get("delivery_hint"))) is not None and d>max_days]
         if job.get("comparison_kind")=="selection":
@@ -318,14 +329,27 @@ async def run_public_catalog(job,state,shop,exact_product):
         offers=[offer(shop,x) for x in eligible]
         for x in offers:
             if not exact_product(job["query"],x["title"]):x["identity_evidence"]="explicit_card_features"
-        job["offers"].extend(offers)
-        state.update(state="partial" if rows else "blocked",candidates=len(data.get("links",[])),matching_cards=len(rows),checked=0,best_found=min((o["price"] for o in offers),default=0),best_verified=0)
-        state["audit"].update(public_html=data.get("audit",{}),seconds=round(time.monotonic()-t,3))
-        if offers:state["audit"]["first_offer_seconds"]=round(time.monotonic()-t,3)
+        job["offers"][:]=[o for o in job["offers"] if o.get("market_id")!=shop]+offers
+        state.update(candidates=len(ledger),matching_cards=len(rows),checked=0,
+                     best_found=min((o["price"] for o in offers),default=0),best_verified=0)
+        if offers:
+            state["audit"].setdefault("first_offer_seconds",round(time.monotonic()-t,3))
+    def on_page(cards):
+        try:loop.call_soon_threadsafe(publish,cards)
+        except RuntimeError:pass
+    try:
+        # This is the quick independent transport, not the overall search.
+        data=await asyncio.wait_for(asyncio.to_thread(fetch_public_search_html,url,
+                          max_pages=3,request_timeout=5,retries=0,on_page=on_page),timeout=12)
+        publish(data.get("links",[]))
+        state.update(state="partial" if ledger else "blocked")
+        state["audit"]["public_html"]=data.get("audit",{})
     except asyncio.CancelledError:raise
     except Exception as exc:
-        state.update(state="error",failure_type=type(exc).__name__)
+        state.update(state="partial" if offers else "error",failure_type=type(exc).__name__)
     finally:
+        active=False
+        state["audit"]["seconds"]=round(time.monotonic()-t,3)
         state["phase"]="done"
 
 
