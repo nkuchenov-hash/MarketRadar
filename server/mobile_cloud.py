@@ -1860,7 +1860,7 @@ async def run_deep_market(job:dict,shop_id:str):
             # For WB don't stop after a single failed group of late or
             # unknown-delivery candidates. At least two groups of timely
             # candidates were attempted first (if present).
-            if unavailable_detail_streak >= (4 if auto_retail else 8) and not detail_pages_unavailable:
+            if unavailable_detail_streak >= 8 and not detail_pages_unavailable:
                 detail_pages_unavailable = True
                 state["detail_access_limited"] = True
                 job.setdefault("_detail_access_limited",{})[shop_id]=True

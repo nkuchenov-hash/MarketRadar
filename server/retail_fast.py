@@ -473,7 +473,11 @@ async def run_ozon_progressive(job,state,exact_product,legacy):
         observed.add(key)
         if not is_product_link("Ozon",url) or not p:
             reject("invalid_product_or_price");return
-        if not exact_product(job["query"],title):
+        matched=exact_product(job["query"],title)
+        if not matched and capabilities.get("identityContext") is True and job.get("comparison_kind")=="selection":
+            from .mobile_cloud import retail_card_match
+            matched=retail_card_match(job["query"],{"title":title,"context":str(o.get("identityContext") or "")[:1800]})
+        if not matched:
             reject("identity");return
         if type(n) is not int or n<0:
             reject("unknown_delivery");return
@@ -490,7 +494,7 @@ async def run_ozon_progressive(job,state,exact_product,legacy):
            "image_url":str(o.get("image") or "")[:900],"delivery":str(d.get("date") or "")[:100],
            "delivery_days":n,"delivery_fee":fee,"total_price":p+fee if fee is not None else None,
            "price_regular":regular,"delivery_city":o.get("city"),"verified_detail":True,
-           "identity_verified_ai":False,"identity_evidence":"title_rules_and_product_page",
+           "identity_verified_ai":False,"identity_evidence":"title_rules_and_product_page" if exact_product(job["query"],title) else "explicit_card_features",
            "condition":"Цена с Ozon Картой" if conditional else "",
            "note":"Цена проверена в карточке Ozon"+("; стоимость доставки не указана" if fee is None else "")}
         key=(url,p,n,fee)
