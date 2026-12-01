@@ -66,3 +66,24 @@ def test_cross_script_retrieval_is_observed_not_a_brand_dictionary():
     assert m.effective_catalog_query(job,"ozon",cards)==query
     assert job["_retrieval_variants"]["query"]==expected
     assert not job["_query_spelling"].get("query")
+
+
+def test_general_case_inflection_keeps_requested_constraints():
+    cases=[
+        ("Комплект креплений для панели TX-802","Комплект крепления для панелей TX-802"),
+        ("Мыло с лавандой","Мыло с лавандой"),
+        ("Столик с полкой","Столик с полками"),
+    ]
+    for q,title in cases:
+        assert m.retail_identity_evidence(q,title)=="match"
+    assert m.retail_identity_evidence("Комплект 4 шт","Комплект 2 шт")=="conflict"
+    assert m.retail_identity_evidence("Изделие 2 м","Изделие 2 см")=="conflict"
+    assert not m.grammatical_equivalent("ABX-456","ABX-457")
+    assert not m.grammatical_equivalent("сапфир","сапог")
+
+def test_explicit_positive_relationship_not_a_product_specific_rule():
+    q="Система с модулем"
+    # No missing primary product may be supplied by description alone.
+    assert m.retail_card_match(q,{"title":"Система","context":"Совместима с модулем"})
+    assert not m.retail_card_match(q,{"title":"Система","context":"Не совместим с модулем"})
+    assert not m.retail_card_match(q,{"title":"Другая вещь","context":"Совместима с модулем"})

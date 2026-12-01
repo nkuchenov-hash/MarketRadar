@@ -219,6 +219,31 @@ def retail_terms(value, *, query=False):
     terms={_RETAIL_ALIASES.get(w,w) for w in value.split()}
     return terms-_RETAIL_FILLER if query else terms
 
+# General grammatical endings only: no product classes, brands, or aliases.
+# Preserve Latin identifiers, digits, editions, and explicit physical units.
+_CASE_ENDINGS=frozenset(("", "а","я","у","ю","е","и","ы","о","ь",
+    "ом","ем","ам","ям","ах","ях","ов","ев","ой","ей","ою","ею","ами","ями",
+    "ия","ии","ию","ие","ья","ьи","ью","ьями","ьям","ьях",
+    "ая","яя","ое","ее","ый","ий","ые","ие","ого","его","ому","ему","ую","юю",
+    "ым","им","ых","их","ыми","ими"))
+
+def grammatical_equivalent(a,b):
+    if a==b:return True
+    if a in _RETAIL_EDITION or b in _RETAIL_EDITION:return False
+    if not re.fullmatch(r"[а-яё]{4,}",a) or not re.fullmatch(r"[а-яё]{4,}",b):return False
+    if a in _GENERAL_UNIT_MAP or b in _GENERAL_UNIT_MAP:return False
+    prefix=0
+    for x,y in zip(a,b):
+        if x!=y:break
+        prefix+=1
+    return prefix>=4 and a[prefix:] in _CASE_ENDINGS and b[prefix:] in _CASE_ENDINGS
+
+def lexical_missing(required,observed):
+    # Case-inflection is useful only when no other requested anchor is lost.
+    # Do not use edit distance or phonetic approximation for confirmation.
+    return {term for term in required if term not in observed and
+            not any(grammatical_equivalent(term,word) for word in observed)}
+
 def one_letter_edit(a,b):
     # A possible spelling correction, never a new quantity/model number.
     a,b=a.casefold(),b.casefold()
@@ -453,7 +478,10 @@ def retail_identity_evidence(query, title):
         return "conflict"
     if any(not values.issubset(actual.get(kind,set())) for kind,values in requested.items()) or not capacity.issubset(observed):
         return "unknown"
-    return "match" if q.issubset(t) else "unknown"
+    missing=lexical_missing(q,t)
+    # A literal independent anchor must corroborate grammatical evidence
+    # in a multi-term name; never use phonetic matches as confirmation.
+    return "match" if not missing and (q<=t or len(q)==1 or q&t) else "unknown"
 
 def retail_exact_product(query: str, title: str) -> bool:
     return retail_identity_evidence(query,title)=="match"
@@ -470,7 +498,7 @@ def retail_discovery_candidate(query,title):
     if not title.strip():return True
     if retail_category_conflict(query,title) or retail_identity_evidence(query,title)=="conflict":return False
     q,t=retail_terms(query,query=True),retail_terms(title)
-    return bool(q&t)
+    return bool(q&t) or len(lexical_missing(q,t))<len(q)
 
 def comparison_kind(query):
     """Use global price pruning only for a recognizable concrete model.
@@ -530,11 +558,26 @@ def retail_card_match(query,card):
     if retail_category_conflict(query,title) or semantic_identity._explicit_conflict(query,context):return False
     q=retail_terms(query,query=True)
     combined=normalize(title+" "+context)
-    # Negative statements about any requested term are a conflict.
-    for term in q:
-        if len(term)<3 or term.isdecimal():continue
-        if re.search(r"\b(?:без|нет|не поддерживает|не работает с|не совместим с)\s+"+re.escape(term)+r"\b",combined):return False
-    return retail_exact_product(query,title)
+    # Apply negative relation evidence to requested tokens, independent
+    # of the name of the supported item or feature.
+    negatives=re.findall(r"\b(?:без|нет|не поддерживает|не работает с|не совместим с)\s+([^\W_]+)",combined)
+    if any(grammatical_equivalent(term,n) for term in q for n in negatives):return False
+    structural=retail_identity_evidence(query,title)
+    if structural=="match":return True
+    if structural=="conflict":return False
+    # Missing explicitly requested relationship terms can be corroborated
+    # by a positive statement in the same card. A free-text description
+    # must never substitute a missing primary object or model identifier.
+    relation=re.search(r"\b(?:с|со|with|совместим\w* с|работает с)\s+(.+)$",normalize(query))
+    if not relation or comparison_kind(query)!="selection":return False
+    related=retail_terms(relation.group(1),query=True)
+    missing=lexical_missing(q,retail_terms(title))
+    if not missing or not missing.issubset(related) or any(any(c.isdigit() for c in w) for w in missing):return False
+    primary=q-related
+    if not primary or lexical_missing(primary,retail_terms(title)):return False
+    if physical_specs(query) or general_specs(query) or capacities(query) or explicit_pack_counts(query):return False
+    positive=re.findall(r"\b(?:работает с|совместим\w* с|поддерживает|поддержка|compatible with|supports)\s+([^\W_]+(?:\s+[^\W_]+){0,3})",normalize(context))
+    return any(not lexical_missing(missing,retail_terms(value)) for value in positive)
 
 
 def strong_retail_listing_identity(query, card):
