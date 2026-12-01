@@ -211,7 +211,7 @@ function chooseOffers(all,p,more,deliveryFirst=false){
  visible.sort((a,b)=>Number(days(a)>p.maxDays)-Number(days(b)>p.maxDays)||(deliveryFirst?days(a)-days(b)||a.price-b.price:a.price-b.price||days(a)-days(b)));
  return {visible,best:visible.filter(o=>days(o)<=p.maxDays||late.includes(o)).sort((a,b)=>a.price-b.price)[0],outside};
 }
-function renderCards(filtered){return filtered.map(o=>'<article class="offer">'+(img(o,'product-image')||'<div class="product-image blank">Фото</div>')+'<div class="offer-main"><div class="offer-meta">'+esc(markets.find(x=>x[0]===o.market_id)?.[1]||o.market)+'</div><h3>'+esc(o.title)+'</h3><div class="offer-meta">'+esc(deliveryText(o))+' · '+(o.verified_detail?'Цена подтверждена':'Цена из выдачи')+'</div></div><div class="offer-price"><strong>'+rub(o.price)+'</strong><small>'+esc(o.condition||'')+'</small><a href="'+esc(link(o.url))+'" target="_blank" rel="noopener noreferrer">В магазин ↗</a></div></article>').join('')||'<div class="empty">'+(job.state==='running'?'Поиск выполняется…':'Подходящих предложений нет.')+'</div>';}
+function renderCards(filtered){return filtered.map(o=>'<article class="offer">'+(img(o,'product-image')||'<div class="product-image blank">Фото</div>')+'<div class="offer-main"><div class="offer-meta">'+esc(markets.find(x=>x[0]===o.market_id)?.[1]||o.market)+'</div><h3>'+esc(o.title)+'</h3><div class="offer-meta">'+esc(deliveryText(o))+' · '+(o.verified_detail?'Цена подтверждена':'Цена из выдачи')+'</div></div><div class="offer-price"><strong>'+rub(o.price)+'</strong><small>'+esc([unitPriceText(o),o.condition].filter(Boolean).join(' · '))+'</small><a href="'+esc(link(o.url))+'" target="_blank" rel="noopener noreferrer">В магазин ↗</a></div></article>').join('')||'<div class="empty">'+(job.state==='running'?'Поиск выполняется…':'Подходящих предложений нет.')+'</div>';}
 function cleanBrand(value){
  const v=String(value||'').trim();
  // Marketplace badges and verification statuses are not manufacturer names.
@@ -333,7 +333,7 @@ function selectionRow(g,late=false,faster=false){
  const main=faster?rows[0]?.o:late?g.later:g.best;
  if(!main||!rows.length)return '';
  const title=g.code?(g.unknown?'':g.brand+' ')+g.code.label:main.title;
- return '<article class="compare-row"><div class="compare-identity">'+(img(main,'compare-photo')||'<div class="compare-photo product-image blank">Фото</div>')+'</div><div class="compare-content"><div class="compare-title"><strong>'+esc(title)+'</strong></div><div class="compare-prices">'+rows.map(({name,id,o})=>'<div class="compare-price-row"><div class="compare-store"><i class="'+esc(id)+'"></i><strong>'+esc(name)+'</strong></div><div class="compare-cost"><strong>'+rub(o.price)+'</strong></div><div class="compare-delivery">'+esc(deliveryText(o))+'</div><a class="compare-link" href="'+esc(link(o.url))+'" target="_blank" rel="noopener noreferrer" aria-label="'+esc('Открыть товар в '+name)+'">В магазин ↗</a><div class="compare-listing-title">'+esc(o.title)+'</div><div class="compare-price-note">'+esc((o.verified_detail?'Цена подтверждена':'Цена из выдачи')+(o.condition?' · '+o.condition:''))+'</div></div>').join('')+'</div></div></article>';
+ return '<article class="compare-row"><div class="compare-identity">'+(img(main,'compare-photo')||'<div class="compare-photo product-image blank">Фото</div>')+'</div><div class="compare-content"><div class="compare-title"><strong>'+esc(title)+'</strong></div><div class="compare-prices">'+rows.map(({name,id,o})=>'<div class="compare-price-row"><div class="compare-store"><i class="'+esc(id)+'"></i><strong>'+esc(name)+'</strong></div><div class="compare-cost"><strong>'+rub(o.price)+'</strong>'+(unitPriceText(o)?'<small class="muted">'+esc(unitPriceText(o))+'</small>':'')+'</div><div class="compare-delivery">'+esc(deliveryText(o))+'</div><a class="compare-link" href="'+esc(link(o.url))+'" target="_blank" rel="noopener noreferrer" aria-label="'+esc('Открыть товар в '+name)+'">В магазин ↗</a><div class="compare-listing-title">'+esc(o.title)+'</div><div class="compare-price-note">'+esc((o.verified_detail?'Цена подтверждена':'Цена из выдачи')+(o.condition?' · '+o.condition:''))+'</div></div>').join('')+'</div></div></article>';
 }
 function fasterSelectionSection(models){
  const cards=models.map(m=>selectionRow(m,false,true)).filter(Boolean);
@@ -361,20 +361,43 @@ function renderSelection(all,status){
  $('retryResults').hidden=running||!missingShops().length;
  renderShops();
 }
+function unitPriceText(o,j=job){
+ const item=(j?.purchase_comparison?.matched||[]).find(x=>shop(x)===shop(o)&&x.url===o.url&&x.price===o.price);
+ if(!item)return '';
+ const parts=[];
+ for(const [key,label] of [['unit_price','шт.'],['price_per_kg','кг'],['price_per_l','л']]){
+  if(Number.isFinite(item[key])&&item[key]>0)parts.push(new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2}).format(item[key])+' ₽/'+label);
+ }
+ return parts.join(' · ');
+}
+function observedRows(j,p){
+ const confirmed=new Set(offersOf(j).map(o=>shop(o)+'|'+link(o.url)));
+ const found=new Map();
+ for(const o of j.observed_candidates||[]){
+  const u=link(o.url),id=shop(o)+'|'+u;
+  if(!u||!markets.some(([id])=>id===shop(o))||confirmed.has(id)||o.identity_status!=='unresolved'||!Number.isFinite(o.price)||o.price<=0||!String(o.title||'').trim())continue;
+  const old=found.get(id);
+  if(!old||(!old.price_in_detail&&o.price_in_detail))found.set(id,o);
+ }
+ return [...found.values()].sort((a,b)=>Number(days(a)>p.maxDays)-Number(days(b)>p.maxDays)||a.price-b.price);
+}
+function observedMarkup(j,p){
+ return observedRows(j,p).map(o=>'<article class="offer">'+(img(o,'product-image')||'<div class="product-image blank">Фото</div>')+'<div class="offer-main"><div class="offer-meta">'+esc(markets.find(x=>x[0]===shop(o))?.[1]||'Магазин')+'</div><h3>'+esc(o.title)+'</h3><div class="offer-meta">'+esc(deliveryText(o))+' · Соответствие не подтверждено</div></div><div class="offer-price"><strong>'+rub(o.price)+'</strong><small>'+esc((o.price_in_detail?'Цена из карточки':'Цена из выдачи')+(o.condition?' · '+o.condition:''))+'</small><a href="'+esc(link(o.url))+'" target="_blank" rel="noopener noreferrer">Проверить ↗</a></div></article>').join('');
+}
 function unresolvedRows(j,p){
  const confirmed=new Set(offersOf(j).map(o=>shop(o)+'|'+link(o.url)));
  const found=new Map();
- for(const o of j.unresolved_candidates||[]){
+ for(const o of [...observedRows(j,p),...(j.unresolved_candidates||[])]){
   const url=link(o.url),id=shop(o)+'|'+url;
   if(!url||confirmed.has(id)||o.identity_status!=='unresolved'||!Number.isFinite(o.price)||o.price<=0||!String(o.title||'').trim())continue;
   const old=found.get(id);
-  if(!old||(!old.verified_detail&&o.verified_detail))found.set(id,o);
+  if(!old||(!(old.verified_detail||old.price_in_detail)&&(o.verified_detail||o.price_in_detail)))found.set(id,o);
  }
  return [...found.values()].sort((a,b)=>Number(days(a)>p.maxDays)-Number(days(b)>p.maxDays)||Number(b.verified_detail)-Number(a.verified_detail)||a.price-b.price);
 }
 function unresolvedMarkup(j,p){
  const rows=unresolvedRows(j,p);
- return rows.map(o=>'<article class="offer"><div class="offer-main"><div class="offer-meta">'+esc(markets.find(x=>x[0]===shop(o))?.[1]||'Магазин')+'</div><h3>'+esc(o.title)+'</h3><div class="offer-meta">'+esc(deliveryText(o))+' · Соответствие запросу не подтверждено</div></div><div class="offer-price"><strong>'+rub(o.price)+'</strong><small>'+(o.verified_detail?'Цена из карточки':'Цена из выдачи')+'</small><a href="'+esc(link(o.url))+'" target="_blank" rel="noopener noreferrer">Проверить в магазине ↗</a></div></article>').join('');
+ return rows.map(o=>'<article class="offer">'+(img(o,'product-image')||'<div class="product-image blank">Фото</div>')+'<div class="offer-main"><div class="offer-meta">'+esc(markets.find(x=>x[0]===shop(o))?.[1]||'Магазин')+'</div><h3>'+esc(o.title)+'</h3><div class="offer-meta">'+esc(deliveryText(o))+' · Соответствие запросу не подтверждено</div></div><div class="offer-price"><strong>'+rub(o.price)+'</strong><small>'+((o.verified_detail||o.price_in_detail)?'Цена из карточки':'Цена из выдачи')+'</small><a href="'+esc(link(o.url))+'" target="_blank" rel="noopener noreferrer">Проверить в магазине ↗</a></div></article>').join('');
 }
 function renderUnresolved(){
  const rows=unresolvedRows(job,activePolicy);

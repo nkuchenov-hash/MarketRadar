@@ -518,7 +518,7 @@ def purchase_comparison(job,offers,unresolved):
         return {**o,**pack_comparison(o),**content_comparison(o),"comparison_role":role}
     matched=[enrich(o,"matched") for o in offers]
     compatible=[enrich(o,"seller_declared_compatible") for o in unresolved
-                if any(declared_compatible(q,o,a) for a in matched)]
+                if o.get("compatible_models") and any(declared_compatible(q,o,a) for a in matched)]
     def priority(o):
         day=o.get("delivery_days")
         return (type(day) is not int or not 0<=day<=max_days,
@@ -845,7 +845,7 @@ def start_job(query: str, shops: list[str], *, max_days: int = 3, allow_late: bo
         "markets": {s: {"state": "pending", "candidates": 0, "checked": 0,
                         "coverage_complete": False, "message": "", "audit": {}}
                     for s in shops},
-        "offers": [], "_unresolved_catalog": {}, "errors": [], "timings": {},
+        "offers": [], "_unresolved_catalog": {}, "_observed_catalog": {}, "errors": [], "timings": {},
     }
     JOBS[job_id] = job
     TASKS[job_id] = asyncio.create_task(run_job(job))
@@ -1512,7 +1512,7 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True,url_p
     Bound automatic scanning only after a confirmed external price and
     repeated observations without a new competitive candidate.
     """
-    from .retail_fast import candidates,offer,days,publishable,retain_unresolved
+    from .retail_fast import candidates,offer,days,publishable,retain_unresolved,observe_catalog_card
     market=SHOP_IDS[shop_id]
     max_days=job.get("policy",{}).get("max_days",3)
     seen=set()
@@ -1536,6 +1536,7 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True,url_p
             sig=tuple(c.get(k) for k in ("title","context","price","delivery_hint","source","brand","model","manufacturer_model","category","identity_metadata_source","price_condition"))
             prior=identity_cache.get(u)
             if prior is None or prior[0]!=sig:
+                observe_catalog_card(job,shop_id,c)
                 accepted=bool(candidates([c],effective,market,retail_exact_product,card_matches=retail_card_match)
                               and strong_retail_listing_identity(effective,c))
                 prior=(sig,accepted)
@@ -2578,12 +2579,19 @@ def job_status(job_id: str) -> dict | None:
     unresolved=[o for k,o in job.get("_unresolved_catalog",{}).items() if k not in accepted_urls]
     unresolved.sort(key=lambda o:(o["delivery_days"] is None or o["delivery_days"]>max_days,
                                  not o["verified_detail"],o["price"]))
+    observations=[]
+    for shop in job.get("shops",SHOP_IDS):
+        cards=[v for k,v in job.get("_observed_catalog",{}).items() if k[0]==shop and k not in accepted_urls]
+        cards.sort(key=lambda o:(o["delivery_days"] is None or o["delivery_days"]>max_days,
+                                 not o["price_in_detail"],-o["_rank"],o["price"]))
+        observations.extend({k:v for k,v in o.items() if not k.startswith("_")} for o in cards[:24])
     return {
         "id":job_id, "state":job["state"], "policy":job.get("policy",{}),
         "original_query":job.get("original_query",job.get("query","")), "search_query":corrected or job.get("query",""), "intent_source":job.get("_query_spelling",{}).get("source") if corrected else job.get("intent_source"),
         "comparison_kind":job.get("comparison_kind",comparison_kind(job.get("query",""))),
         "markets":job["markets"], "offers":offers,
         "unresolved_candidates":unresolved[:50], "unresolved_count":len(unresolved),
+        "observed_candidates":observations,
         "purchase_comparison":purchase_comparison(job,job["offers"],unresolved),
         "retrieval_variant":job.get("_retrieval_variants",{}).get("query"),
         "errors":job["errors"][:8], "finished":job["finished"], "timings":job.get("timings",{})
