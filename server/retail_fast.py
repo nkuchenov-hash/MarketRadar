@@ -49,6 +49,8 @@ def retain_unresolved(job,shop,card,*,verified_detail=False):
     title=str(card.get("title") or card.get("name") or "").strip()
     p=amount(card.get("price"))
     if not market or not is_product_link(market,url) or not title or not p:return
+    if not verified_detail and card.get("source") not in ("dom","network","public_ssr"):
+        return
     delivery=card.get("delivery")
     if not isinstance(delivery,dict):delivery={}
     n=card.get("delivery_days",delivery.get("days"))

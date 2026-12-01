@@ -361,8 +361,30 @@ function renderSelection(all,status){
  $('retryResults').hidden=running||!missingShops().length;
  renderShops();
 }
+function unresolvedRows(j,p){
+ const confirmed=new Set(offersOf(j).map(o=>shop(o)+'|'+link(o.url)));
+ const found=new Map();
+ for(const o of j.unresolved_candidates||[]){
+  const url=link(o.url),id=shop(o)+'|'+url;
+  if(!url||confirmed.has(id)||o.identity_status!=='unresolved'||!Number.isFinite(o.price)||o.price<=0||!String(o.title||'').trim())continue;
+  const old=found.get(id);
+  if(!old||(!old.verified_detail&&o.verified_detail))found.set(id,o);
+ }
+ return [...found.values()].sort((a,b)=>Number(days(a)>p.maxDays)-Number(days(b)>p.maxDays)||Number(b.verified_detail)-Number(a.verified_detail)||a.price-b.price);
+}
+function unresolvedMarkup(j,p){
+ const rows=unresolvedRows(j,p);
+ return rows.map(o=>'<article class="offer"><div class="offer-main"><div class="offer-meta">'+esc(markets.find(x=>x[0]===shop(o))?.[1]||'Магазин')+'</div><h3>'+esc(o.title)+'</h3><div class="offer-meta">'+esc(deliveryText(o))+' · Соответствие запросу не подтверждено</div></div><div class="offer-price"><strong>'+rub(o.price)+'</strong><small>'+(o.verified_detail?'Цена из карточки':'Цена из выдачи')+'</small><a href="'+esc(link(o.url))+'" target="_blank" rel="noopener noreferrer">Проверить в магазине ↗</a></div></article>').join('');
+}
+function renderUnresolved(){
+ const rows=unresolvedRows(job,activePolicy);
+ $('unresolvedSection').hidden=!rows.length;
+ $('unresolvedCount').textContent=String(rows.length);
+ updateHTML($('unresolvedOffers'),unresolvedMarkup(job,activePolicy));
+}
 function render(){
  if(!job)return;
+ renderUnresolved();
  if(previewJob!==jobId||!previewReady)updatePreview();
  renderProgress();renderImprovement();
  $('interpretedQuery').hidden=!job.search_query||job.search_query===job.query;

@@ -114,12 +114,16 @@ def _direct_identity(query: str, title: str, context: str) -> bool:
 
 
 def _decide(query: str, card: dict, scores: tuple[float, ...]) -> str:
-    from .mobile_cloud import exact_product
+    from .mobile_cloud import retail_identity_evidence
     title, context = str(card.get("title","")), str(card.get("context",""))
-    if not exact_product(query,title):
+    structural=retail_identity_evidence(query,title)
+    if structural=="conflict" or _explicit_conflict(query,context):
         return "reject"
-    if _explicit_conflict(query,context):
-        return "reject"
+    # Missing literal words are not proof of a different sold object.
+    # Until a semantic model is independently qualified, its scores
+    # cannot promote an otherwise unresolved identity into a winner.
+    if structural=="unknown":
+        return "unclear"
     ts, ta, td, cs, ca, cd = scores
     # NLI may be wrong even on a full literal model name. Preserve direct
     # identity evidence, unless the description explicitly contradicts it.

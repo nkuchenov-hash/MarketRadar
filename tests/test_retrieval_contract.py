@@ -27,7 +27,7 @@ def test_unresolved_evidence_preserves_detail_and_rejects_invalid_urls():
     url="https://www.ozon.ru/product/123456789/"
     r.retain_unresolved(job,"ozon",{"name":"Unclassified A1","url":url,"price":1200,
                         "delivery":{"days":2,"date":"через 2 дня"}},verified_detail=True)
-    r.retain_unresolved(job,"ozon",{"title":"Partial A1","url":url,"price":500,"delivery_hint":"завтра"})
+    r.retain_unresolved(job,"ozon",{"title":"Partial A1","url":url,"price":500,"delivery_hint":"завтра","source":"dom"})
     r.retain_unresolved(job,"ozon",{"title":"Invalid link","url":"https://example.com/product/1","price":100})
     assert len(job["_unresolved_catalog"])==1
     item=job["_unresolved_catalog"][("ozon",url)]
@@ -35,3 +35,14 @@ def test_unresolved_evidence_preserves_detail_and_rejects_invalid_urls():
     assert item["delivery_days"]==2
     assert item["verified_detail"] is True
     assert item["identity_status"]=="unresolved"
+
+
+def test_semantic_missing_words_are_unclear_not_rejected():
+    from server.semantic_identity import _decide
+    assert _decide("Сменный элемент ABC","Расходный блок ABC",(.9,.01,.01,.9,.01,.01))=="unclear"
+    assert _decide("ABC 2 шт","ABC 4 шт",(.9,.01,.01,.9,.01,.01))=="reject"
+
+def test_unresolved_requires_grounded_price_source():
+    job={}
+    r.retain_unresolved(job,"ozon",{"name":"Unclassified","url":"https://www.ozon.ru/product/123456789/","price":1200})
+    assert not job.get("_unresolved_catalog")
