@@ -1588,3 +1588,27 @@ def test_browser_close_releases_driver_after_context_failure():
         assert e.context is None and e.browser is None and e.playwright is None
         assert e.close_failures==["close:RuntimeError"]
     asyncio.run(scenario())
+
+
+def test_auto_empty_accessible_ozon_gets_only_one_observed_model_lookup(monkeypatch):
+    from server import mobile_cloud as m
+    a="Чайник Polaris PWK 1725CGLD Wi-Fi с Алисой"
+    b="Чайник Polaris PWK 1841CGLD Wi-Fi с Алисой"
+    async def scenario():
+        job={"query":"Чайник Wi-Fi с Алисой","comparison_kind":"selection","state":"running",
+             "shops":["ozon","ym","wb"],"offers":[],"errors":[],
+             "markets":{s:{} for s in ("ozon","ym","wb")},"policy":{"max_days":3,"search_mode":"auto"}}
+        calls=[]
+        async def initial(shop):
+            job["markets"][shop].update(state="partial",audit={"deep":{"scanned":185}} if shop=="ozon" else {})
+            if shop=="ym":
+                job["offers"].extend([{"market_id":"ym","title":a,"price":4403,"delivery_days":1},
+                                      {"market_id":"ym","title":b,"price":4776,"delivery_days":1}])
+        async def compare(job,targets):
+            calls.extend(targets)
+            # Even an empty retry must not start a second model lookup.
+        monkeypatch.setattr(m,"compare_discovered_model",compare)
+        await asyncio.wait_for(m.coordinate_market_searches(job,initial),2)
+        assert calls==[("ozon","Polaris PWK 1725CGLD","PWK 1725CGLD")]
+        assert len(job["offers"])==2
+    asyncio.run(scenario())

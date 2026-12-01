@@ -587,7 +587,7 @@ async def run_market(job: dict, shop_id: str):
         await run_ozon_progressive(variant, state, lambda _q,title:retail_exact_product(original,title), run_ozon_mcp)
         alternate=capacity_variant(transport)
         # A product-independent rewrite, never a table of named products.
-        if state.get("state")=="partial" and not any(o.get("market_id")=="ozon" for o in job["offers"]) and job["state"]=="running" and alternate==transport:
+        if not job.get("_model_comparison") and state.get("state")=="partial" and not any(o.get("market_id")=="ozon" for o in job["offers"]) and job["state"]=="running" and alternate==transport:
             variants=await alternate_search_phrases(original)
             if variants:alternate=variants[0]
         if (state.get("state")=="partial" and not any(o.get("market_id")=="ozon" for o in job["offers"])
@@ -1932,6 +1932,7 @@ async def coordinate_market_searches(job, initial_search, corrected_search=None)
     followups={}
     attempted=set()
     correction_attempted=set()
+    auto_ozon_lookup=False
     async def retry_spelling(shop,corrected):
         before=dict(job["markets"][shop])
         started=time.monotonic()
@@ -1996,10 +1997,20 @@ async def coordinate_market_searches(job, initial_search, corrected_search=None)
                 queued={}
                 targets=selection_model_targets(comparison_job)
                 if job.get("policy",{}).get("search_mode")=="auto":
-                    # The complete list is useful in explicit deep mode; auto
-                    # must not launch another full browser crawl per SKU.
-                    job.setdefault("timings",{})["model_lookups_deferred"]=len(targets)
-                    targets=[]
+                    # One targeted lookup of an independently discovered SKU
+                    # can recover the otherwise empty but accessible Ozon
+                    # worker. Do not start new Chromium scans for WB/Market.
+                    ozon_state=job["markets"].get("ozon",{})
+                    scanned=ozon_state.get("audit",{}).get("deep",{}).get("scanned",0)
+                    chosen=[]
+                    if (not auto_ozon_lookup and scanned and "ozon" in initial
+                            and initial["ozon"].done()
+                            and not ("ozon" in followups and not followups["ozon"].done())
+                            and not any(o.get("market_id")=="ozon" for o in job["offers"])):
+                        chosen=[target for target in targets if target[0]=="ozon"][:1]
+                        if chosen:auto_ozon_lookup=True
+                    job.setdefault("timings",{})["model_lookups_deferred"]=max(0,len(targets)-len(chosen))
+                    targets=chosen
                 for target in targets:
                     shop,query,code=target
                     if not initial[shop].done() or (shop in followups and not followups[shop].done()) or (shop,code) in attempted:
