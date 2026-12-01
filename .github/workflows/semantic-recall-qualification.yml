@@ -1,0 +1,35 @@
+name: Universal semantic recall qualification
+on:
+  pull_request:
+    paths:
+      - tests/probe_semantic_recall.py
+      - .github/workflows/semantic-recall-qualification.yml
+      - server/semantic_identity.py
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  actual-encoder:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt onnxruntime==1.31.1 tokenizers==0.22.1 'numpy<3'
+      - name: Fetch already deployed pinned encoder
+        run: |
+          mkdir -p "$RUNNER_TEMP/identity"
+          base=https://huggingface.co/onnx-community/multilingual-MiniLMv2-L6-mnli-xnli-ONNX/resolve/ca5daf3
+          curl -fL --retry 2 --max-time 180 "$base/onnx/model_quantized.onnx" -o "$RUNNER_TEMP/identity/model.onnx"
+          curl -fL --retry 2 --max-time 60 "$base/tokenizer.json" -o "$RUNNER_TEMP/identity/tokenizer.json"
+          test "$(stat -c %s "$RUNNER_TEMP/identity/model.onnx")" -gt 90000000
+      - name: Actual inference on diverse independent titles
+        run: CLOUD_SEMANTIC_MODEL_DIR="$RUNNER_TEMP/identity" PYTHONPATH=. python tests/probe_semantic_recall.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: semantic-recall-evidence
+          path: semantic-recall-report.json
+          if-no-files-found: warn
