@@ -1890,9 +1890,8 @@ async def coordinate_market_searches(job, initial_search, corrected_search=None)
     initial={shop:asyncio.create_task(initial_search(shop)) for shop in job["shops"]}
     followups={}
     attempted=set()
-    correction_attempted=False
-    async def retry_ozon(corrected):
-        shop="ozon"
+    correction_attempted=set()
+    async def retry_spelling(shop,corrected):
         before=dict(job["markets"][shop])
         started=time.monotonic()
         branch={**job,"query":corrected,"offers":[],"errors":[],"timings":{},
@@ -1918,7 +1917,10 @@ async def coordinate_market_searches(job, initial_search, corrected_search=None)
         finally:
             if not task.done():task.cancel()
             await asyncio.gather(task,return_exceptions=True)
-            job.setdefault("timings",{})["spelling_retry_seconds"]=round(time.monotonic()-started,3)
+            elapsed=round(time.monotonic()-started,3)
+            timings=job.setdefault("timings",{})
+            timings.setdefault("spelling_retries",{})[shop]=elapsed
+            if shop=="ozon":timings["spelling_retry_seconds"]=elapsed
     async def compare(targets):
         try:
             corrected=job.get("_query_spelling",{}).get("query",job["query"])
@@ -1933,11 +1935,18 @@ async def coordinate_market_searches(job, initial_search, corrected_search=None)
         while job["state"]=="running":
             corrected=job.get("_query_spelling",{}).get("query")
             comparison_job={**job,"query":corrected or job["query"]}
-            if (corrected_search and corrected and not correction_attempted and "ozon" in initial
-                    and initial["ozon"].done() and not ("ozon" in followups and not followups["ozon"].done())
-                    and not any(o.get("market_id")=="ozon" for o in job["offers"])):
-                correction_attempted=True
-                followups["ozon"]=asyncio.create_task(retry_ozon(corrected))
+            if corrected_search and corrected and corrected!=job["query"]:
+                for shop,task in initial.items():
+                    state=job["markets"][shop]
+                    # Retry a completed empty result once, never a blocked
+                    # transport or a marketplace that already has offers.
+                    if (shop in correction_attempted or not task.done()
+                            or (shop in followups and not followups[shop].done())
+                            or state.get("state") not in ("partial","complete")
+                            or any(o.get("market_id")==shop for o in job["offers"])):
+                        continue
+                    correction_attempted.add(shop)
+                    followups[shop]=asyncio.create_task(retry_spelling(shop,corrected))
             if selection_search(job):
                 # Only use a completed shop's ledger: its detail inspection
                 # may still retract or revise an earlier observation.

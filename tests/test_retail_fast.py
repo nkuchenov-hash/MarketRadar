@@ -1442,3 +1442,53 @@ def test_small_host_does_not_auto_overcommit_browser_slots(monkeypatch):
     monkeypatch.setenv("CLOUD_RETAIL_BROWSER_PARALLEL","2")
     monkeypatch.setattr(c,"host_memory_bytes",lambda:4*1024**3)
     assert c.browser_parallelism()==2
+
+
+def test_storefront_correction_retries_all_empty_accessible_markets_once():
+    from server import mobile_cloud as m
+    async def check():
+        query="Кассеты gilette proglide"
+        corrected="Кассеты gillette proglide"
+        shops=["ozon","wb","ym"]
+        job={"query":query,"original_query":query,"state":"running","shops":shops,
+             "comparison_kind":"model","offers":[],"markets":{s:{} for s in shops},
+             "errors":[],"policy":{"max_days":3}}
+        retried=[]
+        async def initial(shop):
+            job["markets"][shop].update(state="blocked" if shop=="ym" else "partial")
+            if shop=="ym":
+                job["_query_spelling"].update(query=corrected,source="storefront_correction",shop="ym")
+        async def retry(shop,branch):
+            retried.append(shop)
+            assert branch["query"]==corrected
+            branch["markets"][shop].update(state="partial")
+        await asyncio.wait_for(m.coordinate_market_searches(job,initial,corrected_search=retry),2)
+        assert sorted(retried)==["ozon","wb"]
+        assert job["query"]==query
+        assert set(job["timings"]["spelling_retries"])=={"ozon","wb"}
+    asyncio.run(check())
+
+
+def test_busy_ozon_worker_has_bounded_wait_and_no_duplicate_search(monkeypatch):
+    import httpx
+    async def check():
+        calls=[]
+        def handler(req):
+            calls.append(req.url.path)
+            return httpx.Response(200,json={"busy":True})
+        original=httpx.AsyncClient
+        monkeypatch.setattr(httpx,"AsyncClient",lambda **kw:original(transport=httpx.MockTransport(handler),**kw))
+        monkeypatch.setenv("MARKETRADAR_OZON_MCP_URL","http://worker")
+        class Clock:
+            def __init__(self):self.now=0
+            def monotonic(self):
+                self.now+=21
+                return self.now
+        monkeypatch.setattr(r,"time",Clock())
+        async def legacy(*args):raise AssertionError("Busy worker must not receive new search")
+        state={}
+        await r.run_ozon_progressive({"query":Q,"state":"running"},state,lambda q,t:q==t,legacy)
+        assert state["failure_type"]=="sidecar_busy_timeout"
+        assert state["coverage_complete"] is False
+        assert calls==["/health"]
+    asyncio.run(check())
