@@ -1708,3 +1708,36 @@ def test_named_retrieval_phrase_never_changes_identity_or_numbers():
     assert not m.named_product_retrieval_phrase("Чайник Wifi Алиса")
     assert not m.retail_exact_product("Лезвия Gillette ProGlide","Станок Gillette ProGlide")
     assert not m.retail_exact_product("Крепление Logitech StreamCam","Веб-камера Logitech StreamCam")
+
+
+def test_ozon_live_spelling_update_changes_identity_gate_without_removing_product_type(monkeypatch):
+    from server import mobile_cloud as m
+    import httpx
+    monkeypatch.setenv("MARKETRADAR_OZON_MCP_URL","http://worker")
+    original="Лезвия gilette proglide"
+    corrected="Лезвия gillette proglide"
+    calls=[]
+    good={"name":"Лезвия Gillette ProGlide 8 шт","url":"https://www.ozon.ru/product/123456789/","price":1500,
+          "delivery":{"days":1,"fee":0,"date":"завтра"}}
+    wrong={**good,"name":"Станок Gillette ProGlide","url":"https://www.ozon.ru/product/123456790/"}
+    job={"query":original,"original_query":original,"_query_spelling":{},"comparison_kind":"selection",
+         "state":"running","markets":{"ozon":{}},"offers":[],"errors":[],"policy":{"search_mode":"auto"}}
+    def handler(req):
+        if req.url.path=="/health":return httpx.Response(200,json={"streaming":True,"comparisonKinds":["selection","model"],"identityContext":True})
+        import json
+        calls.append(json.loads(req.content)["query"])
+        if len(calls)==1:
+            job["_query_spelling"].update(query=corrected,source="observed_spelling")
+            return httpx.Response(200,json={"offers":[],"audit":{"scanned":180,"candidates":0,"comparisonKind":"selection"}})
+        return httpx.Response(200,json={"offers":[good,wrong],"audit":{"scanned":100,"candidates":2,"comparisonKind":"selection"}})
+    client=httpx.AsyncClient
+    monkeypatch.setattr(httpx,"AsyncClient",lambda **kw:client(transport=httpx.MockTransport(handler),**kw))
+    asyncio.run(m.run_market(job,"ozon"))
+    assert calls==[original,"gillette proglide"]
+    assert [o["url"] for o in job["offers"]]==[good["url"]]
+    audit=job["markets"]["ozon"]["audit"]
+    assert audit["identity_query"]==corrected
+    assert audit["offer_rejections"]=={"identity":1}
+    assert audit["rejection_examples"][0]["title"]==wrong["name"]
+    assert audit["rejection_examples"][0]["missing_terms"]==["лезвия"]
+    assert job["query"]==original

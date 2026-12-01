@@ -458,10 +458,18 @@ async def run_ozon_progressive(job,state,exact_product,legacy):
     ledger={}
     observed=set()
     rejected={}
+    rejection_examples=[]
     max_days=job.get("policy",{}).get("max_days",3)
-    def reject(reason):
+    def reject(reason,example=None):
         rejected[reason]=rejected.get(reason,0)+1
         state["offer_rejections"]=dict(rejected)
+        if example is not None and len(rejection_examples)<16:
+            rejection_examples.append({"reason":reason,**example})
+    def identity_query():
+        identity=job.get("_ozon_identity_query",job["query"])
+        if not job.get("_model_comparison"):
+            identity=job.get("_query_spelling",{}).get("query") or identity
+        return identity
     def accept(o):
         if job["state"]!="running" or not isinstance(o,dict):return
         title=str(o.get("name") or "")
@@ -475,12 +483,18 @@ async def run_ozon_progressive(job,state,exact_product,legacy):
         observed.add(key)
         if not is_product_link("Ozon",url) or not p:
             reject("invalid_product_or_price");return
-        matched=exact_product(job["query"],title)
+        identity=identity_query()
+        matched=exact_product(identity,title)
+        direct_match=matched
         if not matched and capabilities.get("identityContext") is True and job.get("comparison_kind")=="selection":
             from .mobile_cloud import retail_card_match
-            matched=retail_card_match(job["query"],{"title":title,"context":str(o.get("identityContext") or "")[:1800]})
+            matched=retail_card_match(identity,{"title":title,"context":str(o.get("identityContext") or "")[:1800]})
         if not matched:
-            reject("identity");return
+            from .mobile_cloud import retail_identity_evidence,retail_terms
+            reject("identity",{"query":identity,"title":title[:240],"url":url,
+                "evidence":retail_identity_evidence(identity,title),
+                "missing_terms":sorted(retail_terms(identity,query=True)-retail_terms(title)),
+                "price":p,"delivery_days":n});return
         if type(n) is not int or n<0:
             reject("unknown_delivery");return
         # A known arrival date is useful even when the shipping fee is
@@ -496,7 +510,7 @@ async def run_ozon_progressive(job,state,exact_product,legacy):
            "image_url":str(o.get("image") or "")[:900],"delivery":str(d.get("date") or "")[:100],
            "delivery_days":n,"delivery_fee":fee,"total_price":p+fee if fee is not None else None,
            "price_regular":regular,"delivery_city":o.get("city"),"verified_detail":True,
-           "identity_verified_ai":False,"identity_evidence":"title_rules_and_product_page" if exact_product(job["query"],title) else "explicit_card_features",
+           "identity_verified_ai":False,"identity_evidence":"title_rules_and_product_page" if direct_match else "explicit_card_features",
            "condition":"Цена с Ozon Картой" if conditional else "",
            "note":"Цена проверена в карточке Ozon"+("; стоимость доставки не указана" if fee is None else "")}
         key=(url,p,n,fee)
@@ -555,4 +569,4 @@ async def run_ozon_progressive(job,state,exact_product,legacy):
         job["errors"].append("Ozon stream: "+type(exc).__name__)
     finally:
         state["sidecar_response_seconds"]=round(time.monotonic()-start,3)
-        state.setdefault("audit",{}).update(offers_received=len(observed),offers_accepted=len(ledger),offer_rejections=dict(rejected))
+        state.setdefault("audit",{}).update(offers_received=len(observed),offers_accepted=len(ledger),offer_rejections=dict(rejected),identity_query=identity_query(),rejection_examples=rejection_examples)
