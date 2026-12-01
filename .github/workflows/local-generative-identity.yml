@@ -1,0 +1,49 @@
+name: Local generative product identity qualification
+on:
+  push:
+    branches: [retrieval-next]
+    paths:
+      - tests/probe_generative_identity.py
+      - .github/workflows/local-generative-identity.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Fetch candidate model and record hashes
+        run: |
+          mkdir -p "$RUNNER_TEMP/identity"
+          curl -fsSL --retry 2 --max-time 300 'https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/e16cafb2dd14c4371d49ba6447e0e9cb558b4bc9/Qwen3.5-2B-Q4_K_M.gguf' -o "$RUNNER_TEMP/identity/model.gguf"
+          sha256sum "$RUNNER_TEMP/identity/model.gguf"
+          docker pull ghcr.io/ggml-org/llama.cpp:server
+          docker image inspect ghcr.io/ggml-org/llama.cpp:server --format '{{json .RepoDigests}}'
+      - name: Start isolated CPU inference server
+        run: |
+          docker run -d --name identity-probe --cpus=4 -p 127.0.0.1:8080:8080 -v "$RUNNER_TEMP/identity:/models:ro" ghcr.io/ggml-org/llama.cpp:server -m /models/model.gguf -c 2048 -t 4 --parallel 1 --host 0.0.0.0 --port 8080
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8080/health; then exit 0; fi
+            sleep 2
+          done
+          docker logs identity-probe
+          exit 1
+      - name: Actual model decisions and elapsed time
+        run: python tests/probe_generative_identity.py
+      - name: Runtime evidence
+        if: always()
+        run: |
+          docker stats --no-stream identity-probe || true
+          docker logs --tail 70 identity-probe || true
+          docker rm -f identity-probe || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: semantic-llm-evidence
+          path: semantic-llm-report.json
+          if-no-files-found: warn
