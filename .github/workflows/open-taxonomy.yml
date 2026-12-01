@@ -1,0 +1,37 @@
+name: Open taxonomy qualification
+on:
+  pull_request:
+    paths:
+      - 'server/product_taxonomy.py'
+      - 'tests/test_product_taxonomy.py'
+      - 'tests/probe_product_taxonomy.py'
+      - '.github/workflows/open-taxonomy.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  taxonomy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -p test_product_taxonomy.py
+      - name: Fetch and verify immutable taxonomy release
+        run: |
+          set -eu
+          base=https://github.com/Shopify/product-taxonomy/releases/download/v2026-11
+          curl --fail --location --retry 2 "$base/categories.ru.json.gz" -o ru.json.gz
+          curl --fail --location --retry 2 "$base/categories.en.json.gz" -o en.json.gz
+          echo 'c7bc03d26fd36f9f63a509f31d59be63173cf8d4534cf0c704687a2021a9f08a  ru.json.gz' | sha256sum -c
+          echo 'bd4de170a7337dc25439c14ab274ec424f68a49ff6114f79dad3f792d23ea959  en.json.gz' | sha256sum -c
+          curl --fail --location https://raw.githubusercontent.com/Shopify/product-taxonomy/v2026-11/LICENSE -o TAXONOMY-LICENSE.txt
+      - run: PYTHONPATH=. python tests/probe_product_taxonomy.py ru.json.gz en.json.gz
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: taxonomy-report
+          path: |
+            taxonomy-report.json
+            TAXONOMY-LICENSE.txt
