@@ -1475,7 +1475,7 @@ async def run_deep_market(job:dict,shop_id:str):
                         if reference:
                             batch=[c for c in batch if not c.get("price") or c["price"]<=reference[0]*1.05]
                     if not batch:continue
-                    if auto_retail:
+                    if auto_retail and selection_search(job):
                         # Deterministic complete evidence does not need repeated NLI.
                         # Missing features and ambiguous titles still go through AI.
                         # A missing requested feature cannot be supplied by
@@ -1700,7 +1700,7 @@ async def run_deep_market(job:dict,shop_id:str):
                     if detail_identity_seen:
                         detail_card = {"title":detail_title,
                                        "context":str(page.get("detail_text") or page.get("text",""))[:1800]}
-                        if auto_retail and strong_retail_listing_identity(job["query"],detail_card):
+                        if auto_retail and selection_search(job) and strong_retail_listing_identity(job["query"],detail_card):
                             verdict="structural"
                         else:
                             detail_verdicts = await semantic_identity.assess(
