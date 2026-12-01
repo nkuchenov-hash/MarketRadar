@@ -10,8 +10,10 @@ const server=http.createServer(async(req,res)=>{
   if(req.method!=="POST"||req.url!=="/search")return reply(404,{error:"not found"});
   if(busy)return reply(429,{error:"busy"});
   busy=true;
-  // Restart only this sidecar if an upstream browser call never returns.
-  const timer=setTimeout(()=>process.exit(1),120000);
+  // Watchdog for stalled upstream operations, not total search duration.
+  let timer;
+  const heartbeat=()=>{clearTimeout(timer);timer=setTimeout(()=>process.exit(1),120000);};
+  heartbeat();
   try {
     let data="",bytes=0;
     for await(const chunk of req){bytes+=chunk.length;if(bytes>8192)return reply(413,{error:"request too large"});data+=chunk.toString("utf8");}
@@ -24,7 +26,7 @@ const server=http.createServer(async(req,res)=>{
       res.writeHead(200,{"Content-Type":"application/x-ndjson; charset=UTF-8","Cache-Control":"no-store","X-Accel-Buffering":"no"});
       res.flushHeaders();
     }
-    const emit=event=>{if(stream&&!res.destroyed&&!res.writableEnded)res.write(JSON.stringify(event)+"\n");};
+    const emit=event=>{heartbeat();if(stream&&!res.destroyed&&!res.writableEnded)res.write(JSON.stringify(event)+"\n");};
     const result=await findOffers({query:cfg.query.trim(),alternateQuery:cfg.alternateQuery,
       city:cfg.city??"Санкт-Петербург",maxDays:3,lateRatio:.2,pages:5,comparisonKind:cfg.comparison_kind==="selection"?"selection":"model"},api,emit);
     warmed=true;

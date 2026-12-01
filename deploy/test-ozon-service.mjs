@@ -79,3 +79,21 @@ const selection=await findOffers({query:kettle,city:"Санкт-Петербур
 assert.deepEqual(selection.offers.map(o=>o.price),[2200,7000]);
 assert.deepEqual(selection.offers.map(o=>o.brand),["Redmond","Polaris"]);
 console.log("Category selection preserves brands across price bands");
+
+const earlyEvents=[];
+const earlyApi={
+ getLocation:async()=>({city:"Санкт-Петербург"}),
+ search:async opts=>{
+  if(opts.sort==="popular")return {items:[listing("early",14000)]};
+  assert(earlyEvents.some(x=>x.event==="offer"&&x.offer.sku==="early"),"first verified offer must precede the full scan");
+  return {items:[listing("early",14000),listing("cheap",11000)]};
+ },
+ details:async({product})=>({sku:product,name:q,price:product==="early"?14000:11000,available:true,
+ url:"https://www.ozon.ru/product/"+product+"/",
+ delivery:{options:[{title:"ПВЗ",dateText:"Завтра",priceBadge:"Входит в заказ"}]}})
+};
+const earlyResult=await findOffers({query:q,city:"Санкт-Петербург"},earlyApi,e=>earlyEvents.push(e));
+assert.equal(earlyResult.audit.checked,2);
+assert.equal(earlyResult.offers[0].price,11000);
+assert.equal(earlyEvents.filter(x=>x.event==="offer"&&x.offer.sku==="early").length,1);
+console.log("Initial offer precedes full search and each SKU is inspected once");

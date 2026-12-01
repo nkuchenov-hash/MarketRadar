@@ -64,6 +64,7 @@ export async function findOffers({query,alternateQuery,city,maxDays=3,lateRatio=
   if(city && canon(location?.city)!==canon(city)) throw new Error('Requested delivery city not confirmed');
   async function scan(label,opts) {
     try {
+      emit({event:"progress",phase:"listing",label});
       const r=await api.search({query,sort:"price",pages,limit:180,compact:false,dedupeVariants:false,dedupeConfigs:false,...opts});
       const rows=r.items??[];scanned+=rows.length;
       const hit=rows.filter(x=>x.sku&&price(x.price)&&matches(query,x.name));
@@ -74,29 +75,19 @@ export async function findOffers({query,alternateQuery,city,maxDays=3,lateRatio=
       return hit;
     }catch(e){issues.push(label+": "+String(e.message).slice(0,180));return [];}
   }
-  const seed=await scan("reference",{sort:"popular",pages:1,limit:36});
-  const p=seed.map(x=>x.price).sort((a,b)=>a-b), n=p.length;
-  const lower=n>=3?Math.floor((p[Math.floor((n-1)/2)]+p[Math.floor(n/2)])/4):0;
-  await scan("main",!selection&&lower?{priceMin:lower}:{});
-  if(alternateQuery)await scan("alternate",{query:alternateQuery});
-  if(lower&&!selection)await scan("low-price-audit",{priceMax:lower});
-  let candidates=[...found.values()].sort((a,b)=>a.price-b.price);
-  if(selection){
-    // Round-robin observed brands; unknown brand records keep individual identity.
-    const buckets=new Map();
-    for(const x of candidates){const key=typeof x.brand==="string"&&x.brand.trim()?canon(x.brand):"unknown:"+canon(x.name);if(!buckets.has(key))buckets.set(key,[]);buckets.get(key).push(x);}
-    candidates=[];while(buckets.size){for(const [k,rows] of buckets){candidates.push(rows.shift());if(!rows.length)buckets.delete(k);}}
-  }
   const offers=[];let best=null;
+  const inspected=new Set();
   // Listing price is not guaranteed to equal detail price. The price frontier
   // is a bounded heuristic only; never report exhaustive coverage.
-  for(const x of candidates) {
-    if(checked>=60){skipped++;continue;}
-    if(!selection&&best!==null&&x.price>best*1.05){skipped++;continue;}
+  async function inspect(x) {
+    if(inspected.has(x.sku))return;
+    if(!selection&&best!==null&&x.price>best*1.05){skipped++;return;}
+    inspected.add(x.sku);
     checked++;
+    emit({event:"progress",phase:"detail",checked});
     try {
       const d=await api.details({product:x.sku,compact:false});
-      if(!d.available||!price(d.price)||!matches(query,d.name))continue;
+      if(!d.available||!price(d.price)||!matches(query,d.name))return;
       const options=d.delivery?.options?.length?d.delivery.options:[d.delivery?.best].filter(Boolean);
       const deliveries=options.map(o=>({label:o.title,date:o.dateText,kind:o.kind,days:deliveryDays(o.dateText,today),fee:shippingCost(o.priceBadge),badge:o.priceBadge})).filter(o=>o.date);
       deliveries.sort((a,b)=>(a.days===null)-(b.days===null)||((a.days??999)<=maxDays?0:1)-((b.days??999)<=maxDays?0:1)||(a.fee??Infinity)-(b.fee??Infinity)||(a.days??999)-(b.days??999));
@@ -109,6 +100,25 @@ export async function findOffers({query,alternateQuery,city,maxDays=3,lateRatio=
       offers.push(offer);emit({event:"offer",offer});
     }catch(e){issues.push(String(x.sku)+": "+String(e.message).slice(0,180));}
   }
+
+  const seed=await scan("reference",{sort:"popular",pages:1,limit:36});
+  // Publish a verified candidate before requesting the full price-sorted
+  // listing. This does not end discovery or reduce the later coverage.
+  const early=seed.slice().sort((a,b)=>a.price-b.price)[0];
+  if(early)await inspect(early);
+  const p=seed.map(x=>x.price).sort((a,b)=>a-b), n=p.length;
+  const lower=n>=3?Math.floor((p[Math.floor((n-1)/2)]+p[Math.floor(n/2)])/4):0;
+  await scan("main",!selection&&lower?{priceMin:lower}:{});
+  if(alternateQuery)await scan("alternate",{query:alternateQuery});
+  if(lower&&!selection)await scan("low-price-audit",{priceMax:lower});
+  let candidates=[...found.values()].sort((a,b)=>a.price-b.price);
+  if(selection){
+    // Round-robin observed brands; unknown brand records keep individual identity.
+    const buckets=new Map();
+    for(const x of candidates){const key=typeof x.brand==="string"&&x.brand.trim()?canon(x.brand):"unknown:"+canon(x.name);if(!buckets.has(key))buckets.set(key,[]);buckets.get(key).push(x);}
+    candidates=[];while(buckets.size){for(const [k,rows] of buckets){candidates.push(rows.shift());if(!rows.length)buckets.delete(k);}}
+  }
+  for(const x of candidates) await inspect(x);
   for(const o of offers) {
     const days=o.delivery?.days;
     o.eligibility=days==null||o.total==null?"unknown":days<=maxDays?"timely":best!==null&&o.total<=best*(1-lateRatio)?"late-discount":best===null?"no-timely-reference":"late";
