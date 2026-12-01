@@ -1,0 +1,64 @@
+name: Search reranker qualification
+on:
+  pull_request:
+    paths:
+      - tests/probe_search_reranker.py
+      - .github/workflows/search-reranker-qualification.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  real-ranking:
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: horizon-small
+            repo: Horizon-Labs/multilingual-reranker-small
+            file: onnx/model_quantized.onnx
+          - id: bge-en-ru
+            repo: metalmon80/bge-reranker-v2-m3-en-ru-onnx
+            file: model.int8.onnx
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt onnxruntime==1.31.1 tokenizers==0.22.1 'numpy<3'
+      - name: Resolve immutable checkpoint and verify downloaded bytes
+        env:
+          MODEL_REPO: ${{ matrix.repo }}
+          MODEL_FILE: ${{ matrix.file }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/reranker"
+          python - <<'PY'
+          import json,os,urllib.request,pathlib,hashlib
+          root=pathlib.Path(os.environ["RUNNER_TEMP"])/"reranker"
+          repo=os.environ["MODEL_REPO"]; filename=os.environ["MODEL_FILE"]
+          with urllib.request.urlopen(f"https://huggingface.co/api/models/{repo}?blobs=true",timeout=30) as r:
+              meta=json.load(r)
+          revision=meta["sha"]
+          print("Resolved revision:",revision,flush=True)
+          root.joinpath("revision.txt").write_text(revision)
+          files={f["rfilename"]:f for f in meta["siblings"]}
+          for remote,local in [(filename,"model.onnx"),("tokenizer.json","tokenizer.json")]:
+              assert remote in files,remote
+              data=files[remote]
+              urllib.request.urlretrieve(f"https://huggingface.co/{repo}/resolve/{revision}/{remote}",root/local)
+              path=root/local
+              if data.get("size") is not None:assert path.stat().st_size==data["size"]
+              if data.get("lfs"):
+                  with path.open("rb") as f:actual=hashlib.file_digest(f,"sha256").hexdigest()
+                  assert actual==data["lfs"]["sha256"],remote
+              print(remote,path.stat().st_size,flush=True)
+          PY
+      - name: Run CPU-only search relevance and hard-negative evaluation
+        run: RERANKER_DIR="$RUNNER_TEMP/reranker" PYTHONPATH=. python tests/probe_search_reranker.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: search-reranker-${{ matrix.id }}
+          path: search-reranker-report.json
+          if-no-files-found: warn
