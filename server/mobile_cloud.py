@@ -1207,6 +1207,23 @@ def selection_model_brand(seed, code, offers):
     return ""
 
 
+def observed_model_retrieval_phrase(seed,code,offers):
+    """Reuse an observed title fragment for search, not manufacturer inference."""
+    brand=selection_model_brand(seed,code,offers)
+    if brand:return brand+" "+code
+    # Code formatting may vary in the actual title. Only reuse the directly
+    # adjacent Latin word, never an invented brand or a distant description.
+    parts=re.findall(r"[A-Z]+|[0-9]+",code.upper())
+    if not parts:return code
+    pattern=r"(?<![A-Z0-9])"+r"[\s‐‑–—-]*".join(re.escape(part) for part in parts)+r"(?![A-Z0-9])"
+    title=str(seed.get("title",""))
+    matches=list(re.finditer(pattern,title,re.I|re.ASCII))
+    if len(matches)!=1:return code
+    before=title[:matches[0].start()]
+    word=re.search(r"(?<![A-Za-z0-9])([A-Za-z][A-Za-z-]{1,39})\s+$",before)
+    return word.group(1)+" "+code if word else code
+
+
 def exact_discovered_listing(original, code, title):
     if selection_model_code(title)!=code:return False
     t=normalize(title)
@@ -1401,8 +1418,7 @@ def selection_model_targets(job):
         code=selection_model_code(seed.get("title"))
         if not code or code in seen:continue
         seen.add(code)
-        brand=selection_model_brand(seed,code,job["offers"])
-        query=(brand+" "+code).strip()
+        query=observed_model_retrieval_phrase(seed,code,job["offers"])
         existing={o["market_id"] for o in job["offers"] if selection_model_code(o.get("title"))==code
                   and type(o.get("delivery_days")) is int and 0<=o["delivery_days"]<=max_days}
         targets.extend((shop,query,code) for shop in job["shops"]
