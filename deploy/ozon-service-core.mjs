@@ -39,10 +39,16 @@ export function matches(query,title,context="",discovery=false) {
   }
   return true;
 }
+export function retrievalPriority(query,title){
+  const q=[...new Set(words(query).filter(w=>!filler.has(w)))];
+  const t=new Set(words(title));
+  if(!q.length)return 0;
+  return q.filter(w=>t.has(w)).length/q.length;
+}
 // Use only actual product fields, not search metadata or unrelated cards.
 function detailContext(d){
   const values=[];
-  for(const key of ["description","characteristics","attributes","specifications","features"]){
+  for(const key of ["category","categoryName","productType","type","description","characteristics","attributes","specifications","features"]){
     const value=d?.[key];
     if(typeof value==="string")values.push(value);
     else if(value&&typeof value==="object")values.push(JSON.stringify(value));
@@ -93,23 +99,27 @@ export async function findOffers({query,alternateQuery,city,maxDays=3,lateRatio=
       emit({event:"progress",phase:"listing",label});
       const r=await api.search({query:retrievalQuery,sort:"price",pages,limit:180,compact:false,dedupeVariants:false,dedupeConfigs:false,...opts});
       const rows=r.items??[];scanned+=rows.length;
-      const hit=rows.filter(x=>x.sku&&price(x.price)&&matches(query,x.name,"",selection));
-      rejected.listing_identity+=rows.filter(x=>x.sku&&price(x.price)).length-hit.length;
-      for(const x of hit) {
-        const old=found.get(x.sku);if(!old||x.price<old.price)found.set(x.sku,x);
+      const hit=rows.filter(x=>x.sku&&price(x.price)&&typeof x.name==="string"&&x.name.trim());
+      for(const [rank,x] of hit.entries()) {
+        const old=found.get(x.sku);
+        const row={...x,storefrontRank:Math.min(old?.storefrontRank??Infinity,rank),
+                   retrievalScore:retrievalPriority(query,x.name)};
+        if(!old||x.price<old.price)found.set(x.sku,row);
+        else old.storefrontRank=row.storefrontRank;
       }
       emit({event:"scan",label,scanned:rows.length,matches:hit.length});
       return hit;
     }catch(e){issues.push(label+": "+String(e.message).slice(0,180));return [];}
   }
-  const offers=[];let best=null;
+  const offers=[],observations=[];let best=null;
   const inspected=new Set();
   // Listing price is not guaranteed to equal detail price. The price frontier
   // is a bounded heuristic only; never report exhaustive coverage.
   async function inspect(x) {
     if(inspected.has(x.sku))return;
     if(Date.now()-started>=budget){skipped++;return;}
-    if(!selection&&best!==null&&x.price>best*1.05){skipped++;return;}
+    // Only a downstream identity decision may establish a price frontier.
+    // Unknown semantic identity never sets one or excludes another card.
     inspected.add(x.sku);
     checked++;
     emit({event:"progress",phase:"detail",checked});
@@ -117,31 +127,38 @@ export async function findOffers({query,alternateQuery,city,maxDays=3,lateRatio=
       const d=await api.details({product:x.sku,compact:false});
       if(!d.available||!price(d.price)){rejected.detail_unavailable++;return;}
       const context=detailContext(d);
-      if(!matches(query,d.name,context)){rejected.detail_identity++;return;}
+      const lexicalMatch=matches(query,d.name,context);
       const options=d.delivery?.options?.length?d.delivery.options:[d.delivery?.best].filter(Boolean);
       const deliveries=options.map(o=>({label:o.title,date:o.dateText,kind:o.kind,days:deliveryDays(o.dateText,today),fee:shippingCost(o.priceBadge),badge:o.priceBadge})).filter(o=>o.date);
       deliveries.sort((a,b)=>(a.days===null)-(b.days===null)||((a.days??999)<=maxDays?0:1)-((b.days??999)<=maxDays?0:1)||(a.fee??Infinity)-(b.fee??Infinity)||(a.days??999)-(b.days??999));
       const selected=deliveries[0]??null;
       const total=selected?.fee!=null?d.price+selected.fee:null;
-      if(total!==null&&selected.days!==null&&selected.days<=maxDays)best=best===null?total:Math.min(best,total);
+      if(lexicalMatch&&total!==null&&selected.days!==null&&selected.days<=maxDays)best=best===null?total:Math.min(best,total);
       const offer={sku:String(d.sku),name:d.name,url:d.url,price:d.price,regular:d.priceRegular??null,listingPrice:x.price,
         brand:typeof d.brand==="string"?d.brand:typeof x.brand==="string"?x.brand:"",model:typeof d.model==="string"?d.model:typeof x.model==="string"?x.model:"",
         identityContext:context.slice(0,1800),image:d.images?.[0]??"",city:d.location?.city??location?.city??null,delivery:selected,deliveries,total};
-      offers.push(offer);emit({event:"offer",offer});
+      // Details and price are evidence, not proof of semantic equivalence.
+      // Keep ambiguous detail pages for the shared verifier instead of
+      // dropping them before it ever receives the actual item.
+      offer.identityStatus=lexicalMatch?"literal":"unresolved";
+      offer.storefrontRank=x.storefrontRank;
+      if(lexicalMatch){offers.push(offer);emit({event:"offer",offer});}
+      else{observations.push(offer);emit({event:"observation",offer});}
     }catch(e){issues.push(String(x.sku)+": "+String(e.message).slice(0,180));}
   }
 
   const seed=await scan("reference",{sort:"popular",pages:1,limit:36});
   // Publish a verified candidate before requesting the full price-sorted
   // listing. This does not end discovery or reduce the later coverage.
-  const early=seed.slice().sort((a,b)=>Number(matches(query,b.name))-Number(matches(query,a.name))||a.price-b.price)[0];
+  const priority=(a,b)=>retrievalPriority(query,b.name)-retrievalPriority(query,a.name)||a.price-b.price;
+  const early=seed.slice().sort(priority)[0];
   if(early)await inspect(early);
-  const p=seed.map(x=>x.price).sort((a,b)=>a-b), n=p.length;
+  const p=seed.filter(x=>matches(query,x.name)).map(x=>x.price).sort((a,b)=>a-b), n=p.length;
   const lower=n>=3?Math.floor((p[Math.floor((n-1)/2)]+p[Math.floor(n/2)])/4):0;
   await scan("main",!selection&&lower?{priceMin:lower}:{});
   if(alternateQuery)await scan("alternate",{query:alternateQuery});
   if(lower&&!selection)await scan("low-price-audit",{priceMax:lower});
-  let candidates=[...found.values()].sort((a,b)=>Number(matches(query,b.name))-Number(matches(query,a.name))||a.price-b.price);
+  let candidates=[...found.values()].sort(priority);
   if(selection){
     // Round-robin observed brands; unknown brand records keep individual identity.
     const buckets=new Map();
@@ -153,6 +170,6 @@ export async function findOffers({query,alternateQuery,city,maxDays=3,lateRatio=
     const days=o.delivery?.days;
     o.eligibility=days==null||o.total==null?"unknown":days<=maxDays?"timely":best!==null&&o.total<=best*(1-lateRatio)?"late-discount":best===null?"no-timely-reference":"late";
   }
-  return {offers:offers.sort((a,b)=>(a.total??a.price)-(b.total??b.price)),location,
-    audit:{source:"ozon_mcp",seconds:(Date.now()-start)/1000,scanned,candidates:candidates.length,checked,skipped,lower,issues,comparisonKind,coverageComplete:false,retrievalQuery,rejected,budgetReached:Date.now()-started>=budget}};
+  return {offers:offers.sort((a,b)=>(a.total??a.price)-(b.total??b.price)),observations,location,
+    audit:{source:"ozon_mcp",seconds:(Date.now()-start)/1000,scanned,candidates:candidates.length,checked,skipped,lower,issues,comparisonKind,coverageComplete:false,retrievalQuery,unresolved:observations.length,rejected,budgetReached:Date.now()-started>=budget}};
 }

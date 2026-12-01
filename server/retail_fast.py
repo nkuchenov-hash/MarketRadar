@@ -38,6 +38,38 @@ def days(label, today=None):
 def amount(v):
     return int(v) if isinstance(v,(int,float)) and not isinstance(v,bool) and 100<=v<=50_000_000 else 0
 
+def retain_unresolved(job,shop,card,*,verified_detail=False):
+    """Preserve accessible storefront evidence without claiming identity.
+    
+    All runtimes share the same rule; uncertain candidates never enter the
+    accepted-offer ledger or change confirmed price cutoffs.
+    """
+    market={"wb":"Wildberries","ym":"Яндекс Маркет","ozon":"Ozon"}.get(shop)
+    url=str(card.get("url") or "")
+    title=str(card.get("title") or card.get("name") or "").strip()
+    p=amount(card.get("price"))
+    if not market or not is_product_link(market,url) or not title or not p:return
+    delivery=card.get("delivery")
+    if not isinstance(delivery,dict):delivery={}
+    n=card.get("delivery_days",delivery.get("days"))
+    if type(n) is not int:n=days(card.get("delivery_hint"))
+    if n is not None and n<0:return
+    ledger=job.setdefault("_unresolved_catalog",{})
+    entry={"market_id":shop,"url":url,"title":title[:240],"price":p,
+           "delivery_days":n,"delivery":str(delivery.get("date") or card.get("delivery_hint") or "")[:100],
+           "image_url":str(card.get("image_url") or card.get("image") or "")[:900],
+           "verified_detail":bool(verified_detail),"identity_status":"unresolved",
+           "identity_verified_ai":False}
+    key=(shop,url)
+    old=ledger.get(key)
+    if old is not None and old.get("verified_detail") and not verified_detail:return
+    ledger[key]=entry
+    # Bounded by number of independent records, not an asserted coverage limit.
+    if len(ledger)>500:
+        victim=min(ledger,key=lambda k:(ledger[k]["verified_detail"],-ledger[k]["price"]))
+        del ledger[victim]
+
+
 def candidates(rows, query, market, matches, *, card_matches=None):
     found={}
     for x in rows:
@@ -325,6 +357,12 @@ async def run_public_catalog(job,state,shop,exact_product):
         effective=effective_catalog_query(job,shop,list(ledger.values()),actual_url)
         rows=candidates(list(ledger.values()),effective,market,exact_product,
                         card_matches=retail_card_match if exact_product is retail_exact_product else None)
+        if exact_product is retail_exact_product:
+            from .mobile_cloud import retail_identity_evidence
+            accepted_urls={x["url"] for x in rows}
+            for card in ledger.values():
+                if card["url"] not in accepted_urls and retail_identity_evidence(effective,card.get("title",""))=="unknown":
+                    retain_unresolved(job,shop,card)
         eligible=publishable(rows,max_days,policy.get("allow_late",False),policy.get("discount_percent",20))
         later=[x for x in rows if (d:=days(x.get("delivery_hint"))) is not None and d>max_days]
         if job.get("comparison_kind")=="selection":
@@ -491,6 +529,8 @@ async def run_ozon_progressive(job,state,exact_product,legacy):
             matched=retail_card_match(identity,{"title":title,"context":str(o.get("identityContext") or "")[:1800]})
         if not matched:
             from .mobile_cloud import retail_identity_evidence,retail_terms
+            if retail_identity_evidence(identity,title)=="unknown":
+                retain_unresolved(job,"ozon",o,verified_detail=True)
             reject("identity",{"query":identity,"title":title[:240],"url":url,
                 "evidence":retail_identity_evidence(identity,title),
                 "missing_terms":sorted(retail_terms(identity,query=True)-retail_terms(title)),
@@ -525,6 +565,7 @@ async def run_ozon_progressive(job,state,exact_product,legacy):
         state["message"]="Найдено предложений: "+str(len(ledger))
     def finish(result):
         for o in result.get("offers",[]):accept(o)
+        for o in result.get("observations",[]):accept(o)
         audit=result.get("audit",{})
         state.update(audit={**audit,"source":"ozon_mcp","transport":"ndjson","comparison_supported":supported and (requested_kind=="model" or audit.get("comparisonKind")==requested_kind)},
                      candidates=int(audit.get("candidates",0)),checked=int(audit.get("checked",0)),
@@ -552,7 +593,7 @@ async def run_ozon_progressive(job,state,exact_product,legacy):
                     kind=event.get("event")
                     if kind=="scan":
                         state["candidates"]=state.get("candidates",0)+int(event.get("matches",0))
-                    elif kind=="offer":
+                    elif kind in ("offer","observation"):
                         accept(event.get("offer"))
                     elif kind=="done":
                         finish(event["result"])

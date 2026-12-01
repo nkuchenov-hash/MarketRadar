@@ -563,7 +563,7 @@ def start_job(query: str, shops: list[str], *, max_days: int = 3, allow_late: bo
         "markets": {s: {"state": "pending", "candidates": 0, "checked": 0,
                         "coverage_complete": False, "message": "", "audit": {}}
                     for s in shops},
-        "offers": [], "errors": [], "timings": {},
+        "offers": [], "_unresolved_catalog": {}, "errors": [], "timings": {},
     }
     JOBS[job_id] = job
     TASKS[job_id] = asyncio.create_task(run_job(job))
@@ -1224,7 +1224,7 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True,url_p
     Bound automatic scanning only after a confirmed external price and
     repeated observations without a new competitive candidate.
     """
-    from .retail_fast import candidates,offer,days,publishable
+    from .retail_fast import candidates,offer,days,publishable,retain_unresolved
     market=SHOP_IDS[shop_id]
     max_days=job.get("policy",{}).get("max_days",3)
     seen=set()
@@ -1252,6 +1252,8 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True,url_p
                               and strong_retail_listing_identity(effective,c))
                 prior=(sig,accepted)
                 identity_cache[u]=prior
+                if not accepted and retail_identity_evidence(effective,c.get("title",""))=="unknown":
+                    retain_unresolved(job,shop_id,c)
             if prior[1]:rows.append(c)
         rows.sort(key=lambda c:c["price"])
         timely=publishable(rows,max_days,False)
@@ -2276,11 +2278,17 @@ def job_status(job_id: str) -> dict | None:
     if selection_search(job):
         offers=selection_visible_offers({**job,"query":job.get("_query_spelling",{}).get("query",job["query"])},offers)
     corrected=job.get("_query_spelling",{}).get("query")
+    accepted_urls={(o.get("market_id"),o.get("url")) for o in job["offers"]}
+    max_days=job.get("policy",{}).get("max_days",3)
+    unresolved=[o for k,o in job.get("_unresolved_catalog",{}).items() if k not in accepted_urls]
+    unresolved.sort(key=lambda o:(o["delivery_days"] is None or o["delivery_days"]>max_days,
+                                 not o["verified_detail"],o["price"]))
     return {
         "id":job_id, "state":job["state"], "policy":job.get("policy",{}),
         "original_query":job.get("original_query",job.get("query","")), "search_query":corrected or job.get("query",""), "intent_source":job.get("_query_spelling",{}).get("source") if corrected else job.get("intent_source"),
         "comparison_kind":job.get("comparison_kind",comparison_kind(job.get("query",""))),
         "markets":job["markets"], "offers":offers,
+        "unresolved_candidates":unresolved[:50], "unresolved_count":len(unresolved),
         "errors":job["errors"][:8], "finished":job["finished"], "timings":job.get("timings",{})
     }
 
