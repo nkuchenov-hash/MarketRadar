@@ -1166,7 +1166,7 @@ class CloudBrowser:
                 if not response or response.status in (403,429,498,503):
                     ssr_attempted = True
                     from .public_html import fetch_public_search_html
-                    fallback = await asyncio.to_thread(fetch_public_search_html,target)
+                    fallback = await self.public_catalog_fallback(target) if getattr(self,"public_catalog_fallback",None) else await asyncio.to_thread(fetch_public_search_html,target)
                     if fallback:
                         if network_tasks:
                             _, pending = await asyncio.wait(network_tasks, timeout=4)
@@ -1352,7 +1352,7 @@ class CloudBrowser:
             if (blocked or empty_search) and search and not ssr_attempted:
                 ssr_attempted = True
                 from .public_html import fetch_public_search_html
-                fallback = await asyncio.to_thread(fetch_public_search_html,target)
+                fallback = await self.public_catalog_fallback(target) if getattr(self,"public_catalog_fallback",None) else await asyncio.to_thread(fetch_public_search_html,target)
                 if fallback:
                     if network_tasks:
                         _, pending = await asyncio.wait(network_tasks, timeout=4)

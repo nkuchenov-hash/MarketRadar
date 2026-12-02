@@ -451,7 +451,7 @@ def offer(shop,x,verified=False,detail=None):
 async def run_fast(job,state,shop,exact_product):
     market={"wb":"Wildberries","ym":"Яндекс Маркет"}[shop]
     from .mobile_cloud import retail_transport_query,retail_card_match,retail_exact_product
-    url=sorted_search_url(MARKETS[market]["search"].format(q=quote(retail_transport_query(job.get("_transport_query") or job["query"]))))
+    url=sorted_search_url(MARKETS[market]["search"].format(q=quote(retail_transport_query(job.get("_transport_query") or retail_query_phrase(job["query"])))))
     t=time.monotonic(); engine=None; ledger={}; confirmed={}; provisional={}; issues=[]
     policy=job.get("policy",{})
     max_days=policy.get("max_days",3); allow_late=policy.get("allow_late",False); discount_percent=policy.get("discount_percent",20)
@@ -623,9 +623,18 @@ async def run_fast(job,state,shop,exact_product):
         state["message"]=f"Подтверждено карточек: {len(confirmed)}; из выдачи: {len(provisional)}. Полнота и регион не гарантированы."
         sync()
 
+async def reuse_public_catalog(job,url):
+    """Reuse the active job's identical public search, never another user's data."""
+    key=sorted_search_url(url)
+    task=job.get("_public_catalog_tasks",{}).get(key)
+    if task is not None:
+        return await asyncio.shield(task)
+    return await asyncio.to_thread(fetch_public_search_html,key)
+
+
 async def run_public_catalog(job,state,shop,exact_product):
     """Stream first-party HTML results as each page becomes available."""
-    from .mobile_cloud import retail_transport_query,retail_card_match,retail_exact_product,effective_catalog_query
+    from .mobile_cloud import retail_transport_query,retail_query_phrase,retail_card_match,retail_exact_product,effective_catalog_query
     market={"wb":"Wildberries","ym":"Яндекс Маркет","ozon":"Ozon"}[shop]
     url=sorted_search_url(MARKETS[market]["search"].format(q=quote(retail_transport_query(job.get("_transport_query") or job["query"]))))
     t=time.monotonic()
@@ -681,9 +690,19 @@ async def run_public_catalog(job,state,shop,exact_product):
         try:loop.call_soon_threadsafe(publish,cards)
         except RuntimeError:pass
     try:
-        # This is the quick independent transport, not the overall search.
-        data=await asyncio.wait_for(asyncio.to_thread(fetch_public_search_html,url,
-                          max_pages=3,request_timeout=5,retries=0,on_page=on_page),timeout=12)
+        # Stream the first page immediately; do not make a second identical
+        # six-page HTML request when the browser later needs its fallback.
+        shared=job.get("_public_catalog_tasks")
+        if shared is None:
+            data=await asyncio.to_thread(fetch_public_search_html,url,max_pages=3,request_timeout=5,retries=0,on_page=on_page)
+        else:
+            task=asyncio.create_task(asyncio.to_thread(fetch_public_search_html,url,on_page=on_page))
+            shared[url]=task
+            try:data=await asyncio.shield(task)
+            except asyncio.CancelledError:
+                task.cancel()
+                await asyncio.gather(task,return_exceptions=True)
+                raise
         publish(data.get("links",[]))
         state.update(state="partial" if ledger else "blocked")
         state["audit"]["public_html"]=data.get("audit",{})

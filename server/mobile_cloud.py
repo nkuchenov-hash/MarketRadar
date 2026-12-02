@@ -796,9 +796,11 @@ async def run_parallel_retail(job,shop_id,endpoint,deep_runner=None):
     state=job["markets"][shop_id]
     initial=dict(state)
     shared_cards={}
+    catalog_tasks={} if not endpoint else None
     rejected_urls=job.setdefault("_identity_rejected_urls",{}).setdefault(shop_id,set())
     engines={name:{**job,"markets":{shop_id:{**initial,"checked":0,"audit":{}}},"offers":[],"errors":[],
-                   "_shared_offers":job["offers"],"_fast_catalog_cards":shared_cards} for name in ("fast","deep")}
+                   "_shared_offers":job["offers"],"_fast_catalog_cards":shared_cards,
+                   "_public_catalog_tasks":catalog_tasks} for name in ("fast","deep")}
     policy=job.get("policy",{})
     max_days=policy.get("max_days",3)
     discount=policy.get("discount_percent",20)
@@ -1537,6 +1539,9 @@ async def run_deep_market(job:dict,shop_id:str):
             job={**job,"query":corrected}
             url=MARKETS[market]["search"].format(q=quote(retail_transport_query(retail_query_phrase(corrected))))
             state["started_with_observed_correction"]=True
+        if job.get("_public_catalog_tasks") is not None:
+            from .retail_fast import reuse_public_catalog
+            engine.public_catalog_fallback=lambda u:reuse_public_catalog(job,u)
         engine.listing_observer=retail_listing_observer(job,shop_id,state,provisional,bounded=auto_retail,
                     url_provider=lambda:getattr(engine,"listing_effective_url",""),probe=schedule_early) if stream_retail else None
         if auto_retail:
