@@ -36,7 +36,7 @@ def days(label, today=None):
     except ValueError:return None
 
 def amount(v):
-    return int(v) if isinstance(v,(int,float)) and not isinstance(v,bool) and 100<=v<=50_000_000 else 0
+    return int(v) if isinstance(v,(int,float)) and not isinstance(v,bool) and 1<=v<=50_000_000 else 0
 
 def purchase_metadata(card):
     fields=("brand","manufacturer_model","category")

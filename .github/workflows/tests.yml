@@ -21,7 +21,7 @@ jobs:
           python-version: '3.12'
       - run: pip install -r requirements.txt
       - run: python -m playwright install --with-deps chromium
-      - run: python -m unittest server.test_cloud_browser.CloudSearchTests.test_yandex_detail_price_requires_own_visible_purchase_block
+      - run: python -m unittest server.test_cloud_browser.CloudSearchTests.test_yandex_detail_price_requires_own_visible_purchase_block server.test_cloud_browser.CloudSearchTests.test_low_price_and_small_installment_are_distinct
   python-tests:
     runs-on: ubuntu-latest
     steps:

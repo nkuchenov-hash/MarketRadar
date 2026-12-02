@@ -532,6 +532,28 @@ class CloudSearchTests(unittest.TestCase):
                     await browser.close()
         asyncio.run(run())
 
+    def test_low_price_and_small_installment_are_distinct(self):
+        async def run():
+            from playwright.async_api import async_playwright
+            async with async_playwright() as pw:
+                browser=await pw.chromium.launch(headless=True)
+                try:
+                    page=await browser.new_page()
+                    await page.set_content("""<article>
+                    <a href="https://www.wildberries.ru/catalog/123456789/detail.aspx">Расходный элемент Novex</a>
+                    <p>Цена товара 79 ₽</p><p>4 × 20 ₽ в Сплит</p>
+                    </article><article>
+                    <a href="https://www.wildberries.ru/catalog/123456790/detail.aspx">Расходный элемент Northwind</a>
+                    <p>39,90 ₽</p></article><article>
+                    <a href="https://www.wildberries.ru/catalog/123456791/detail.aspx">Расходный элемент Acme</a>
+                    <p>В рассрочку 9 ₽</p></article>""")
+                    result=await page.evaluate(_DOM_SNAPSHOT)
+                    rows={x["url"].split("/")[-2]:x["price"] for x in result["products"]}
+                    self.assertEqual(rows,{"123456789":79,"123456790":39,"123456791":0})
+                finally:
+                    await browser.close()
+        asyncio.run(run())
+
     def test_yandex_detail_price_requires_own_visible_purchase_block(self):
         async def run():
             from playwright.async_api import async_playwright
