@@ -1495,7 +1495,8 @@ async def run_deep_market(job:dict,shop_id:str):
         if page.get("state")!="ok":return
         heading=str(page.get("heading") or "")
         context=str(page.get("detail_text") or page.get("text") or "")[:1800]
-        if not strong_retail_listing_identity(effective,{"title":heading,"context":context}):return
+        detail_card={**page,"title":heading,"context":context}
+        if not strong_retail_listing_identity(effective,detail_card):return
         # Independently verified amount and date must belong to this product.
         # YM metadata is not a verified checkout price; retain it in the cache
         # for the normal reconciliation instead of making a stronger claim.
@@ -1507,9 +1508,8 @@ async def run_deep_market(job:dict,shop_id:str):
         if card.get("price_condition") and amount(card.get("price"))!=amount(page["primary_price"]):return
         ai_checked=False
         if semantic_identity.enabled(shop_id) and not selection_search(job):
-            decisions=await semantic_identity.assess(effective,[{"title":heading,"context":context}])
-            if decisions!=["match"]:return
-            ai_checked=True
+            try:ai_checked=(await semantic_identity.assess(effective,[detail_card]))==["match"]
+            except Exception:early_stats["semantic_unavailable"]=True
         x=offer(shop_id,card,verified=True,detail=page)
         x.update(delivery_verified=True,identity_verified_ai=ai_checked)
         old=provisional.get(x["url"])
@@ -1626,9 +1626,9 @@ async def run_deep_market(job:dict,shop_id:str):
         # Preserve the entire ledger, even cards whose search snippets are
         # truncated or whose price is missing. Only likely accessories can be
         # skipped without requesting another product page.
-        candidates = [card for card in all_cards
-                      if card.get("url") and (retail_discovery_candidate if shop_id in ("wb","ym") else plausible_listing)(job["query"],
-                                                               card.get("title",""))]
+        from .retail_fast import eligible_for_inspection
+        candidates = [card for card in all_cards if card.get("url") and
+                      (eligible_for_inspection(job["query"],card) if stream_retail else plausible_listing(job["query"],card.get("title","")))]
         def delivery_days(card):
             if shop_id in ("wb","ym"):
                 # Reuse the strict calendar parser; ranges and past dates are
@@ -1788,13 +1788,17 @@ async def run_deep_market(job:dict,shop_id:str):
                 candidates = [card for card in candidates
                               if decisions.get(card["url"]) != "reject" or (shop_id in ("wb","ym") and not semantic_identity._explicit_conflict(job["query"],str(card.get("context",""))))]
             except Exception as exc:
-                # Do not silently revert to title matching when AI was required.
                 state["identity_ai_state"] = "unavailable"
                 state["identity_ai_error"] = type(exc).__name__
                 state["coverage_complete"] = False
-                state["state"] = "partial"
-                state["message"] = "Локальная ИИ-проверка не запустилась"
-                return
+                if not stream_retail:
+                    state["state"]="partial"
+                    state["message"]="Локальная ИИ-проверка не запустилась"
+                    return
+                # Qualified structural/typed evidence remains independent
+                # of the unqualified optional classifier. Unknowns stay unknown.
+                semantic=False
+                decisions.clear()
         state["audit"]["identity_seconds"]=round(time.monotonic()-identity_started,3)
         detail_started=time.monotonic()
         state["state"] = "checking"
@@ -2003,9 +2007,13 @@ async def run_deep_market(job:dict,shop_id:str):
                         if auto_retail and selection_search(job) and strong_retail_listing_identity(job["query"],detail_card):
                             verdict="structural"
                         else:
-                            detail_verdicts = await semantic_identity.assess(
-                                job["query"], [detail_card])
-                            verdict = detail_verdicts[0] if detail_verdicts else "unclear"
+                            try:
+                                detail_verdicts=await semantic_identity.assess(job["query"],[detail_card])
+                                verdict=detail_verdicts[0] if detail_verdicts else "unclear"
+                            except Exception as exc:
+                                if not stream_retail:raise
+                                state.update(identity_ai_state="unavailable",identity_ai_error=type(exc).__name__,coverage_complete=False)
+                                verdict="unclear"
                     structural_listing=(shop_id in ("wb","ym") and verdict!="match" and strong_retail_listing_identity(job["query"],detail_card if detail_identity_seen else candidate))
                     if verdict != "match" and not structural_listing:
                         # Explicitly contradictory detail evidence must retract

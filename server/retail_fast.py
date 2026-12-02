@@ -69,6 +69,19 @@ def item_condition_conflict(query,title):
     return bool(item_condition_labels(title)-item_condition_labels(query))
 
 
+def eligible_for_inspection(query,card):
+    """Native relevance is permission to inspect, never proof of a match."""
+    from .mobile_cloud import (retail_discovery_candidate,retail_identity_evidence,
+        retail_card_match,metadata_retrieval_score,semantic_identity)
+    title=str(card.get("title",""))
+    if typed_identity_conflict(query,card) or retail_identity_evidence(query,title)=="conflict":return False
+    if semantic_identity._explicit_conflict(query,str(card.get("context",""))):return False
+    if retail_card_match(query,card) or retail_discovery_candidate(query,title):return True
+    rank=card.get("native_rank")
+    return ((type(rank) is int and rank>=0 and card.get("source") in ("dom","network","public_ssr"))
+            or metadata_retrieval_score(query,card)>0)
+
+
 def typed_identity_conflict(query,card):
     """Reject explicit manufacturer-code contradictions, not absent metadata."""
     from .mobile_cloud import retail_token_sequence,selection_model_code,retail_identity_evidence,retail_terms
