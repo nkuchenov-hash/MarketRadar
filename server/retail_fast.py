@@ -97,11 +97,16 @@ def explicit_feature_identity(query,card):
     if not explicit_pack_counts(query).issubset(explicit_pack_counts(title)):return False
     # Work with clause boundaries from raw text rather than a flattened
     # context that can attach a statement about one product to another.
+    inclusion=relation.group(0).split()[0] in ("с","со","with")
     for clause in re.split(r"[\n\r;.!?]+",context):
         s=normalize(clause)
         if re.search(r"\b(?:не|нет|без|not|no|without)\b",s):continue
         if re.search(r"\b(?:опционально|отдельно|дополнительно|optional|sold separately)\b",s):continue
-        positive=re.fullmatch(r"(?:работает с|совместим\w* с|поддерживает|поддержка|compatible with|supports)\s+(.+)",s)
+        # "With a module" is not "compatible with a module". A bare
+        # inclusion request needs explicit presence, not compatibility.
+        pattern=(r"(?:встроен\w*|оснащен\w*|оборудован\w*|в комплекте|включает|includes|built in|equipped with)\s+(.+)" if inclusion else
+                 r"(?:работает с|совместим\w* с|поддерживает|поддержка|compatible with|supports)\s+(.+)")
+        positive=re.fullmatch(pattern,s)
         if not positive:continue
         evidence=retail_terms(positive.group(1))
         if evidence and not lexical_missing(missing,evidence) and not lexical_missing(evidence,related):
