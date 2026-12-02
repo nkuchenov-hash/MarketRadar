@@ -16,6 +16,7 @@ def test_explicit_compatible_card_with_literal_title_is_not_original():
     assert len(cmp["matched"])==1
     assert cmp["compatible"][0]["unit_price"]==250
     assert not m.declared_compatible(q,{**b,"category":"Приборы"},a)
+    assert not m.declared_compatible(q,{**b,"context":"Не совместим с Northwind ZX-602"},a)
 
 def test_ozon_reassesses_already_received_offer_on_observed_correction(monkeypatch):
     async def scenario():
@@ -46,3 +47,27 @@ def test_ozon_reassesses_already_received_offer_on_observed_correction(monkeypat
 def test_ambiguous_price_condition_not_inferred_as_store_card():
     assert r.observation_condition("wb",{"price":100,"regular":200})=="Условия цены уточняются"
     assert r.observation_condition("wb",{"price":100,"regular":200,"price_condition":"Цена с кошельком"})=="Цена с кошельком"
+
+def test_typed_detail_substitute_retracts_original_listing(monkeypatch):
+    from server import semantic_identity
+    q="Фильтр Northwind ZX-602"
+    url="https://www.wildberries.ru/catalog/123456789/detail.aspx"
+    item={"url":url,"title":q,"price":300,"delivery_hint":"завтра","source":"dom"}
+    class Engine:
+        async def start(self):pass
+        async def close(self):pass
+        async def snapshot(self,u):
+            if "search" in u:
+                self.listing_observer([item],False)
+                return {"state":"ok","links":[item],"audit":{}}
+            return {"state":"ok","heading":q,"primary_price":300,"detail_delivery":"завтра",
+                    "detail_price_source":"wb_visible_buybox","identity_metadata_source":"product_record",
+                    "brand":"Other","manufacturer_model":"O-3","category":"Фильтры",
+                    "compatible_models":["Northwind ZX-602"]}
+    monkeypatch.setattr(m,"CloudBrowser",Engine)
+    monkeypatch.setattr(semantic_identity,"enabled",lambda s:False)
+    job={"state":"running","query":q,"offers":[],"markets":{"wb":{"checked":0}},"errors":[],
+         "comparison_kind":"model","policy":{"search_mode":"deep","max_days":3}}
+    asyncio.run(m.run_deep_market(job,"wb"))
+    assert not job["offers"]
+    assert job["_unresolved_catalog"][("wb",url)]["compatible_models"]==["Northwind ZX-602"]

@@ -888,9 +888,12 @@ def pack_price_cutoff_allowed(query,card):
 
 def declared_compatible(query,card,anchor):
     """A seller-declared compatible substitute is not an original match."""
-    from .mobile_cloud import retail_terms,semantic_identity
+    from .mobile_cloud import retail_terms,semantic_identity,grammatical_equivalent
     if any(x.get("identity_metadata_source")!="product_record" for x in (card,anchor)):return False
     if semantic_identity._explicit_conflict(query,str(card.get("context",""))):return False
+    context=normalize(str(card.get("context",""))+" "+str(card.get("title","")))
+    negatives=re.findall(r"\b(?:без|нет|не поддерживает|не работает с|не совместим\w* с|not compatible with)\s+([^\W_]+)",context)
+    if any(grammatical_equivalent(term,n) for term in retail_terms(query,query=True) for n in negatives):return False
     brand=normalize(str(anchor.get("brand") or ""))
     model=normalize(str(anchor.get("manufacturer_model") or ""))
     other=normalize(str(card.get("brand") or ""))
@@ -964,7 +967,7 @@ def typed_model_candidate(query, card, key):
     if typed_model_key(query,card)!=key:return False
     title=str(card.get("title",""))
     if not title or retail_identity_evidence(query,title)=="conflict":return False
-    if semantic_identity._explicit_conflict(query,str(card.get("context",""))):return False
+    if semantic_identity._explicit_conflict(query,str(card.get("context",""))) or explicit_substitute(query,card):return False
     # Positive heading evidence: the exact requested model is actually
     # stated OR the named sold category is stated without another model.
     # A model found only in a compatibility target is not positive evidence.

@@ -2001,8 +2001,10 @@ async def run_deep_market(job:dict,shop_id:str):
                     meaningful_detail_heading(page.get("heading")) or
                     (meaningful_detail_heading(detail_title) and not generic_title and
                      (shop_id!="wb" or page.get("primary_price"))))
+                from .retail_fast import explicit_substitute
                 if stream_retail and detail_identity_seen and (
                     retail_identity_evidence(job["query"],detail_title)=="conflict" or
+                    explicit_substitute(job["query"],detail_card) or
                     semantic_identity._explicit_conflict(job["query"],detail_card.get("context",""))):
                     url=canonical(candidate["url"])
                     job.setdefault("_identity_rejected_urls",{}).setdefault(shop_id,set()).add(url)
