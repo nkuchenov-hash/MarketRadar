@@ -1026,9 +1026,7 @@ async def retail_discovered_listing_search(branch, shop, code, original):
     matching_cache={}
     last_publication=None
     reused_matches=0
-    def card_match(q,c):
-        if not matches(q,c.get("title","")):return False
-        return not semantic_identity._explicit_conflict(original,str(c.get("context","")))
+    def card_match(q,c):return discovered_card_match({**branch,"query":original},code,c)
     def rows_now():
         nonlocal reused_matches
         rows=[]
@@ -1103,7 +1101,7 @@ async def retail_discovered_listing_search(branch, shop, code, original):
                 rejected.add(u)
                 branch["offers"][:]=[o for o in branch["offers"] if o.get("url")!=u]
                 continue
-            if matches(branch["query"],title) and trusted_detail_price(shop,page) and days(page.get("detail_delivery")) is not None:
+            if card_match(branch["query"],{**page,"title":title,"context":page.get("detail_text") or page.get("text","")}) and trusted_detail_price(shop,page) and days(page.get("detail_delivery")) is not None:
                 confirmed[u]=offer(shop,c,True,page)
                 observe([],False)
         observe([],False)
@@ -1120,43 +1118,7 @@ async def retail_discovered_listing_search(branch, shop, code, original):
         state["coverage_complete"]=False
 
 
-def reconcile_discovered_listings(job):
-    """Reuse the original shop ledger before launching another model query.
-    A known compatible model is identified elsewhere by positive evidence;
-    the local card must still identify the same model/category without conflict.
-    """
-    from .retail_fast import candidates,offer,days
-    ledgers=job.get("_listing_ledgers",{})
-    seen=job.setdefault("_ledger_reconciled",set())
-    max_days=job.get("policy",{}).get("max_days",3)
-    for shop,query,code in selection_model_targets(job):
-        cards=ledgers.get(shop)
-        if not cards or (shop,code) in seen:continue
-        seen.add((shop,code))
-        def matches(q,title):return exact_discovered_listing(job["query"],code,title)
-        rows=candidates(cards,query,SHOP_IDS[shop],matches,
-            card_matches=lambda q,c:matches(q,c.get("title","")) and
-            not semantic_identity._explicit_conflict(job["query"],str(c.get("context",""))))
-        timely=[c for c in rows if (d:=days(c.get("delivery_hint"))) is not None and 0<=d<=max_days]
-        late=[c for c in rows if (d:=days(c.get("delivery_hint"))) is not None and d>max_days]
-        picks=timely[:1]+late[:1]
-        if timely:
-            fastest=min(timely,key=lambda c:(days(c.get("delivery_hint")),c["price"]))
-            if days(fastest.get("delivery_hint"))<days(timely[0].get("delivery_hint")):picks.append(fastest)
-        # A contradicted/checked product must not be reintroduced by the raw
-        # listing cache. The positive card evidence remains listing-only.
-        detail=job.get("_detail_cache",{}).get(shop,{})
-        existing={o.get("url") for o in job["offers"] if o.get("market_id")==shop}
-        reused=0
-        for c in picks:
-            if c["url"] in existing or c["url"] in detail:continue
-            job["offers"].append({**offer(shop,c),"matched_selection_model":code})
-            reused+=1
-        if reused:
-            merge_market_offers(job,shop)
-            audit=job["markets"][shop].setdefault("audit",{})
-            audit["reused_model_listings"]=audit.get("reused_model_listings",0)+reused
-
+from .retail_fast import reconcile_discovered_listings, discovered_card_match
 
 def selection_model_targets(job):
     """Compare each independently identified model on every missing selected shop."""
@@ -1192,7 +1154,7 @@ async def compare_discovered_model(job, targets=None):
                 "markets":{shop:{**state,"checked":0,"audit":{}}}}
         def publish(offers):
             matched=[{**o,"matched_selection_model":code} for o in offers
-                     if o.get("market_id")==shop and exact_discovered_listing(job["query"],code,str(o.get("title","")))]
+                     if o.get("market_id")==shop and discovered_card_match(job,code,o)]
             job["offers"].extend(matched)
             merge_market_offers(job,shop)
         branch["_publish_model_offers"]=publish
@@ -1211,8 +1173,7 @@ async def compare_discovered_model(job, targets=None):
         finally:
             result=branch["markets"][shop]
             matched=[{**o,"matched_selection_model":code} for o in branch["offers"]
-                     if o.get("market_id")==shop and selection_model_code(o.get("title"))==code
-                     and exact_discovered_listing(job["query"],code,str(o.get("title","")))
+                     if o.get("market_id")==shop and discovered_card_match(job,code,o)
                      and not _RETAIL_ACCESSORY.search(normalize(str(o.get("title",""))))
                      and not re.search(r"\b(?:аппликаци[яию]|наклейк[аиу]|запчасть)\b",normalize(str(o.get("title",""))))]
             job["offers"].extend(matched)

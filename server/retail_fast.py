@@ -1036,3 +1036,99 @@ def reconcile_typed_model(job):
     return count
 
 
+
+
+def discovered_card_match(job,code,card):
+    """Reuse a model's established features only on the same typed sold item.
+
+    A seller code, similar title, or another manufacturer's identical model
+    number cannot establish equivalence. Missing buyer-specified measurements
+    and quantities must still be explicit on the local card.
+    """
+    from .mobile_cloud import (retail_card_match,exact_discovered_listing,retail_identity_evidence,
+        retail_token_sequence,retail_terms,lexical_missing,grammatical_equivalent,
+        selection_model_code,_RETAIL_EDITION,semantic_identity)
+    query=job["query"]
+    title=str(card.get("title",""))
+    if card.get("identity_metadata_source")=="conflicting_records" or explicit_substitute(query,card):return False
+    if exact_discovered_listing(query,code,title) and retail_card_match(query,card):return True
+    if card.get("identity_metadata_source")!="product_record":return False
+    if selection_model_code(title)!=code or retail_identity_evidence(query,title)=="conflict":return False
+    if semantic_identity._explicit_conflict(query,str(card.get("context",""))):return False
+    combined=normalize(title+" "+str(card.get("context","")))
+    negatives=re.findall(r"\b(?:без|нет|не поддерживает|не работает с|не совместим\w* с|not compatible with)\s+([^\W_]+)",combined)
+    if any(grammatical_equivalent(term,n) for term in retail_terms(query,query=True) for n in negatives):return False
+    if re.search(r"\b(?:для|for|compatible with|совместим\w* с)\b",normalize(title)):return False
+    def key(c):
+        if c.get("identity_metadata_source")!="product_record":return None
+        values=tuple(tuple(retail_token_sequence(str(c.get(k) or ""))) for k in ("brand","manufacturer_model","category"))
+        if not all(values) or values[1]!=tuple(retail_token_sequence(code)):return None
+        return values
+    identity=key(card)
+    if not identity:return False
+    category=set(identity[2])
+    if lexical_missing(category,retail_terms(title)):return False
+    # Variant measurements are never inherited from a different listing.
+    required={**physical_specs(query),**general_specs(query)}
+    actual={**physical_specs(title),**general_specs(title)}
+    if any(not v.issubset(actual.get(k,set())) for k,v in required.items()):return False
+    if not capacities(query).issubset(capacities(title)):return False
+    if not explicit_pack_counts(query).issubset(explicit_pack_counts(title)):return False
+    for anchor in job.get("offers",[])+job.get("_shared_offers",[]):
+        if anchor.get("url")==card.get("url") or not anchor.get("url") or key(anchor)!=identity:continue
+        if not retail_card_match(query,anchor):continue
+        other=str(anchor.get("title",""))
+        if lexical_missing(category,retail_terms(other)):continue
+        if (retail_terms(title)&_RETAIL_EDITION)!=(retail_terms(other)&_RETAIL_EDITION):continue
+        if {**physical_specs(title),**general_specs(title)}!={**physical_specs(other),**general_specs(other)}:continue
+        if capacities(title)!=capacities(other) or package_key(card)!=package_key(anchor):continue
+        return True
+    return False
+
+
+def reconcile_discovered_listings(job):
+    """Reuse the original shop ledger before launching another model query.
+    A known compatible model is identified elsewhere by positive evidence;
+    the local card must still identify the same model/category without conflict.
+    """
+    from .mobile_cloud import selection_model_targets,exact_discovered_listing,SHOP_IDS,merge_market_offers
+    ledgers=job.get("_listing_ledgers",{})
+    seen=job.setdefault("_ledger_reconciled",set())
+    max_days=job.get("policy",{}).get("max_days",3)
+    for shop,query,code in selection_model_targets(job):
+        cards=ledgers.get(shop)
+        if not cards or (shop,code) in seen:continue
+        seen.add((shop,code))
+        def matches(q,title):return exact_discovered_listing(job["query"],code,title)
+        rows=candidates(cards,query,SHOP_IDS[shop],matches,
+            card_matches=lambda q,c:discovered_card_match(job,code,c))
+        timely=[c for c in rows if (d:=days(c.get("delivery_hint"))) is not None and 0<=d<=max_days]
+        late=[c for c in rows if (d:=days(c.get("delivery_hint"))) is not None and d>max_days]
+        picks=timely[:1]+late[:1]
+        if timely:
+            fastest=min(timely,key=lambda c:(days(c.get("delivery_hint")),c["price"]))
+            if days(fastest.get("delivery_hint"))<days(timely[0].get("delivery_hint")):picks.append(fastest)
+        # A contradicted/checked product must not be reintroduced by the raw
+        # listing cache. The positive card evidence remains listing-only.
+        detail=job.get("_detail_cache",{}).get(shop,{})
+        existing={o.get("url") for o in job["offers"] if o.get("market_id")==shop}
+        reused=0
+        for c in picks:
+            url=c["url"]
+            if url in existing or canonical(url) in job.get("_identity_rejected_urls",{}).get(shop,set()):continue
+            page=detail.get(url)
+            if isinstance(page,dict) and page.get("state")=="ok":
+                heading=page.get("heading") or page.get("title") or ""
+                checked_card={**page,"title":heading,"context":page.get("detail_text") or page.get("text","")}
+                if not discovered_card_match(job,code,checked_card):continue
+                verified=trusted_detail_price(shop,page) and days(page.get("detail_delivery")) is not None
+                row=offer(shop,c,verified,page)
+            else:row=offer(shop,c)
+            job["offers"].append({**row,"matched_selection_model":code,"identity_evidence":"corroborated_model_listing"})
+            reused+=1
+        if reused:
+            merge_market_offers(job,shop)
+            audit=job["markets"][shop].setdefault("audit",{})
+            audit["reused_model_listings"]=audit.get("reused_model_listings",0)+reused
+
+
