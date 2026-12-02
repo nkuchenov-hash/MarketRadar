@@ -1,0 +1,55 @@
+name: Deployed Ozon worker diagnostic
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/deployed-ozon-diagnostic.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: deployed-ozon-worker-diagnostic
+  cancel-in-progress: false
+jobs:
+  diagnostic:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Exercise existing public guest search without deploying candidate code
+        env:
+          PYTHONIOENCODING: utf-8
+        run: |
+          python - <<'PY'
+          import json, time, urllib.request, http.cookiejar
+          from pathlib import Path
+          base="https://45-147-178-109.sslip.io"
+          client=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+          headers={"X-MarketRadar-Guest":"1","Content-Type":"application/json"}
+          def call(path, body=None):
+              req=urllib.request.Request(base+path,headers=headers,data=json.dumps(body,ensure_ascii=False).encode() if body is not None else None)
+              with client.open(req,timeout=25) as response:
+                  return json.load(response)
+          print("DEPLOYED SERVICE ONLY. No candidate deployment.",call("/health"),flush=True)
+          started=time.monotonic()
+          job=call("/api/mobile/browser/start",{"query":"Яндекс Станция Мини 3 Про","shops":["ozon"],"max_days":3,"allow_late":False,"search_mode":"auto"})
+          first=None
+          while True:
+              status=call("/api/mobile/browser/jobs/"+job["id"])
+              elapsed=round(time.monotonic()-started,3)
+              rows=[o for o in status.get("offers",[]) if o.get("market_id")=="ozon" and type(o.get("delivery_days")) is int and 0<=o["delivery_days"]<=3]
+              if first is None and rows:first=elapsed
+              state=status.get("markets",{}).get("ozon",{})
+              print(json.dumps({"seconds":elapsed,"phase":state.get("phase"),"state":state.get("state"),"candidates":state.get("candidates"),"checked":state.get("checked"),"timely":len(rows)},ensure_ascii=False),flush=True)
+              if status.get("state")!="running":break
+              time.sleep(5)
+          report={"query":status.get("original_query"),"source":"deployed_service_only","seconds":elapsed,"first_timely_seconds":first,"state":status.get("state"),"market":state,"offers":rows}
+          Path("deployed-ozon-evidence.json").write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding="utf-8")
+          print(json.dumps(report,ensure_ascii=False),flush=True)
+          if not rows:raise SystemExit("No timely offer from deployed Ozon")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: deployed-ozon-evidence
+          path: deployed-ozon-evidence.json
+          if-no-files-found: warn
