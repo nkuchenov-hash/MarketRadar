@@ -52,6 +52,38 @@ def purchase_metadata(card):
     return data
 
 
+def explicit_substitute(query,card):
+    """A different typed manufacturer explicitly declares the requested target.
+
+    This is not yet a compatible-product verdict: the sold category must
+    also agree with an original product. Never use such a row as its price.
+    """
+    from .mobile_cloud import retail_terms
+    if card.get("identity_metadata_source")!="product_record":return False
+    brand=retail_terms(str(card.get("brand") or ""))
+    q=retail_terms(query,query=True)
+    targets=card.get("compatible_models")
+    if not brand or brand.issubset(q) or not isinstance(targets,list):return False
+    return any(len(t:=retail_terms(value,query=True))>=2 and t.issubset(q) and not brand.issubset(t)
+               for value in targets if isinstance(value,str))
+
+
+def retain_comparison_candidate(job,shop,card,query,*,verified_detail=False):
+    from .mobile_cloud import retail_identity_evidence
+    title=str(card.get("title") or card.get("name") or "")
+    if retail_identity_evidence(query,title)=="unknown" or explicit_substitute(query,card):
+        retain_unresolved(job,shop,card,verified_detail=verified_detail)
+
+
+def observation_condition(shop,card):
+    explicit=str(card.get("price_condition") or card.get("condition") or "")[:100]
+    if explicit:return explicit
+    regular=card.get("regular")
+    if type(regular) in (float,int) and regular>amount(card.get("price")):
+        return "Цена с Ozon Картой" if shop=="ozon" else "Условия цены уточняются"
+    return ""
+
+
 def observe_catalog_card(job,shop,card,*,detail=False):
     """Retain independently observed storefront cards for human inspection.
     This ledger is deliberately disjoint from accepted offers and price
@@ -75,8 +107,7 @@ def observe_catalog_card(job,shop,card,*,detail=False):
     old=ledger.get(key)
     if old and old["price_in_detail"] and not detail:return
     if old and not detail and not old.get("delivery_days") is None and n is None:return
-    regular=card.get("regular")
-    condition="Цена с картой магазина" if detail and type(regular) in (float,int) and regular>p else str(card.get("price_condition") or "")[:100]
+    condition=observation_condition(shop,card)
     # Query overlap orders observations only; it cannot reject a result.
     query=str(job.get("original_query") or job.get("query") or "")
     words=lambda value:set(re.findall(r"[^\W_]{2,}",value.casefold()))
@@ -116,7 +147,8 @@ def retain_unresolved(job,shop,card,*,verified_detail=False):
     entry={"market_id":shop,"url":url,"title":title[:240],"price":p,
            "delivery_days":n,"delivery":str(delivery.get("date") or card.get("delivery_hint") or "")[:100],
            "image_url":str(card.get("image_url") or card.get("image") or "")[:900],
-           "condition":("Цена с картой магазина" if verified_detail and type(card.get("regular")) in (int,float) and card["regular"]>p else str(card.get("price_condition") or "")[:100]),
+           "condition":observation_condition(shop,card),
+           "context":str(card.get("context") or card.get("identityContext") or "")[:1800],
            **purchase_metadata(card),
            "verified_detail":bool(verified_detail),"identity_status":"unresolved",
            "identity_verified_ai":False}
@@ -126,7 +158,7 @@ def retain_unresolved(job,shop,card,*,verified_detail=False):
     ledger[key]=entry
     # Bounded by number of independent records, not an asserted coverage limit.
     if len(ledger)>500:
-        victim=min(ledger,key=lambda k:(ledger[k]["verified_detail"],-ledger[k]["price"]))
+        victim=min(ledger,key=lambda k:(bool(ledger[k].get("compatible_models")),ledger[k]["verified_detail"],-ledger[k]["price"]))
         del ledger[victim]
 
 
@@ -431,8 +463,8 @@ async def run_public_catalog(job,state,shop,exact_product):
             from .mobile_cloud import retail_identity_evidence
             accepted_urls={x["url"] for x in rows}
             for card in ledger.values():
-                if card["url"] not in accepted_urls and retail_identity_evidence(effective,card.get("title",""))=="unknown":
-                    retain_unresolved(job,shop,card)
+                if card["url"] not in accepted_urls:
+                    retain_comparison_candidate(job,shop,card,effective)
         eligible=publishable(rows,max_days,policy.get("allow_late",False),policy.get("discount_percent",20))
         later=[x for x in rows if (d:=days(x.get("delivery_hint"))) is not None and d>max_days]
         if job.get("comparison_kind")=="selection":
@@ -565,6 +597,8 @@ async def run_ozon_progressive(job,state,exact_product,legacy):
                  audit={"source":"ozon_mcp","transport":"ndjson","comparison_supported":supported})
     ledger={}
     observed=set()
+    assessed=set()
+    raw_records={}
     rejected={}
     rejection_examples=[]
     observed_headings={}
@@ -588,8 +622,14 @@ async def run_ozon_progressive(job,state,exact_product,legacy):
         n=d.get("days")
         fee=d.get("fee")
         key=(url,p,str(n),str(fee))
-        if key in observed:return
+        identity=identity_query()
+        signature=(key,identity,title,str(o.get("identityContext") or ""),str(o.get("brand") or ""),
+                   str(o.get("manufacturer_model") or ""),str(o.get("category") or ""),
+                   str(o.get("compatible_models") or ""),str(o.get("identity_metadata_source") or ""))
+        if signature in assessed:return
+        assessed.add(signature)
         observed.add(key)
+        raw_records[key]=o
         if not is_product_link("Ozon",url) or not p:
             reject("invalid_product_or_price");return
         observe_catalog_card(job,"ozon",o,detail=True)
@@ -597,17 +637,17 @@ async def run_ozon_progressive(job,state,exact_product,legacy):
         observed_headings[url]={"url":url,"title":title}
         remember_script_retrieval(job,"ozon",list(observed_headings.values()))
         identity=identity_query()
-        matched=exact_product(identity,title)
+        card={**o,"title":title,"context":str(o.get("identityContext") or "")[:1800],
+              "brand":clean_worker_brand(o.get("brand"))}
+        from .mobile_cloud import retail_card_match,retail_identity_evidence,retail_terms,semantic_identity
+        contradicted=(retail_identity_evidence(identity,title)=="conflict" or
+                      semantic_identity._explicit_conflict(identity,card["context"]) or explicit_substitute(identity,card))
+        matched=not contradicted and exact_product(identity,title)
         direct_match=matched
-        if not matched and capabilities.get("identityContext") is True and job.get("comparison_kind")=="selection":
-            from .mobile_cloud import retail_card_match
-            matched=retail_card_match(identity,{"title":title,"context":str(o.get("identityContext") or "")[:1800],
-                "brand":clean_worker_brand(o.get("brand")),"manufacturer_model":o.get("manufacturer_model"),
-                "category":o.get("category"),"identity_metadata_source":o.get("identity_metadata_source")})
+        if not matched and not contradicted and capabilities.get("identityContext") is True:
+            matched=retail_card_match(identity,card)
         if not matched:
-            from .mobile_cloud import retail_identity_evidence,retail_terms
-            if retail_identity_evidence(identity,title)=="unknown":
-                retain_unresolved(job,"ozon",o,verified_detail=True)
+            retain_comparison_candidate(job,"ozon",card,identity,verified_detail=True)
             reject("identity",{"query":identity,"title":title[:240],"url":url,
                 "evidence":retail_identity_evidence(identity,title),
                 "missing_terms":sorted(retail_terms(identity,query=True)-retail_terms(title)),
@@ -641,6 +681,18 @@ async def run_ozon_progressive(job,state,exact_product,legacy):
                 (v["price"] for v in ledger.values() if v["delivery_days"]<=max_days),default=0)
         state["message"]="Найдено предложений: "+str(len(ledger))
     def finish(result):
+        # A correction from another shop may arrive after an earlier offer
+        # event. Reassess the existing records once, without another search.
+        before=list(raw_records.values())
+        if before and any(signature[1]!=identity_query() for signature in assessed):
+            own={id(o) for o in ledger.values()}
+            job["offers"][:]=[o for o in job["offers"] if id(o) not in own]
+            ledger.clear()
+            assessed.clear()
+            rejected.clear()
+            rejection_examples.clear()
+            state.update(best_found=0,best_verified=0)
+            for o in before:accept(o)
         for o in result.get("offers",[]):accept(o)
         for o in result.get("observations",[]):accept(o)
         audit=result.get("audit",{})
@@ -836,8 +888,9 @@ def pack_price_cutoff_allowed(query,card):
 
 def declared_compatible(query,card,anchor):
     """A seller-declared compatible substitute is not an original match."""
-    from .mobile_cloud import retail_terms
+    from .mobile_cloud import retail_terms,semantic_identity
     if any(x.get("identity_metadata_source")!="product_record" for x in (card,anchor)):return False
+    if semantic_identity._explicit_conflict(query,str(card.get("context",""))):return False
     brand=normalize(str(anchor.get("brand") or ""))
     model=normalize(str(anchor.get("manufacturer_model") or ""))
     other=normalize(str(card.get("brand") or ""))
@@ -952,6 +1005,7 @@ def reconcile_typed_model(job):
     changed=set()
     count=0
     for (shop,url),card in job.get("_unresolved_catalog",{}).items():
+        if canonical(url) in job.get("_identity_rejected_urls",{}).get(shop,set()):continue
         if (shop,canonical(url)) in existing or not typed_model_candidate(query,card,key):continue
         if not amount(card.get("price")) or type(card.get("delivery_days")) is not int or card["delivery_days"]<0:continue
         detail=job.get("_detail_cache",{}).get(shop,{}).get(url)

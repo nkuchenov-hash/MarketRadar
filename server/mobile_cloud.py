@@ -559,7 +559,8 @@ def metadata_retrieval_score(query,card):
 def retail_card_match(query,card):
     title=str(card.get("title",""))
     context=str(card.get("context",""))
-    if retail_category_conflict(query,title) or semantic_identity._explicit_conflict(query,context):return False
+    from .retail_fast import explicit_substitute
+    if explicit_substitute(query,card) or retail_category_conflict(query,title) or semantic_identity._explicit_conflict(query,context):return False
     q=retail_terms(query,query=True)
     combined=normalize(title+" "+context)
     # Apply negative relation evidence to requested tokens, independent
@@ -1393,7 +1394,7 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True,url_p
     Bound automatic scanning only after a confirmed external price and
     repeated observations without a new competitive candidate.
     """
-    from .retail_fast import candidates,offer,days,publishable,retain_unresolved,observe_catalog_card
+    from .retail_fast import candidates,offer,days,publishable,retain_comparison_candidate,observe_catalog_card
     market=SHOP_IDS[shop_id]
     max_days=job.get("policy",{}).get("max_days",3)
     seen=set()
@@ -1421,8 +1422,7 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True,url_p
                               and strong_retail_listing_identity(effective,c))
                 prior=(sig,accepted)
                 identity_cache[u]=prior
-                if not accepted and retail_identity_evidence(effective,c.get("title",""))=="unknown":
-                    retain_unresolved(job,shop_id,c)
+                if not accepted:retain_comparison_candidate(job,shop_id,c,effective)
             if prior[1]:rows.append(c)
         rows.sort(key=lambda c:c["price"])
         timely=publishable(rows,max_days,False)
@@ -1974,6 +1974,11 @@ async def run_deep_market(job:dict,shop_id:str):
                 detail_card = {**page,"title":detail_title,
                                "context":str(page.get("detail_text") or page.get("text",""))[:1800]} if detail_accessible else {}
                 detail_match = detail_accessible and (retail_card_match(job["query"],detail_card) if stream_retail else identity_match(job["query"],detail_title))
+                if stream_retail and detail_accessible and not detail_match:
+                    from .retail_fast import trusted_detail_price,retain_comparison_candidate
+                    if trusted_detail_price(shop_id,page):
+                        retain_comparison_candidate(job,shop_id,{**detail_card,"url":candidate["url"],"price":page["primary_price"],
+                            "delivery_hint":page.get("detail_delivery"),"image_url":page.get("primary_image")},job["query"],verified_detail=True)
                 if shop_id=="wb" and len(detail_evidence)<30 and not detail_pages_unavailable:
                     data=page if isinstance(page,dict) else {}
                     detail_evidence.append({"url":candidate["url"],"listing_price":candidate.get("price"),
