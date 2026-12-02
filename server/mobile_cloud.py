@@ -572,21 +572,8 @@ def retail_card_match(query,card):
     if structural=="match":return True
     if structural=="conflict":return False
     if structured_brand_match(query,card) or typed_script_identity(query,card) or typed_category_identity(query,card):return True
-    # Missing explicitly requested relationship terms can be corroborated
-    # by a positive statement in the same card. A free-text description
-    # must never substitute a missing primary object or model identifier.
-    relation=re.search(r"\b(?:совместим\w* с|работает с|compatible with|supports)\s+(.+)$",normalize(query))
-    if not relation or comparison_kind(query)!="selection":return False
-    related=retail_terms(relation.group(1),query=True)
-    primary=retail_terms(normalize(query)[:relation.start()],query=True)
-    # The explicit relation itself is not a primary product name.
-    q=primary|related
-    missing=lexical_missing(q,retail_terms(title))
-    if not missing or not missing.issubset(related) or any(any(c.isdigit() for c in w) for w in missing):return False
-    if not primary or lexical_missing(primary,retail_terms(title)):return False
-    if physical_specs(query) or general_specs(query) or capacities(query) or explicit_pack_counts(query):return False
-    positive=re.findall(r"\b(?:работает с|совместим\w* с|поддерживает|поддержка|compatible with|supports)\s+([^\W_]+(?:\s+[^\W_]+){0,3})",normalize(context))
-    return any(not lexical_missing(missing,retail_terms(value)) for value in positive)
+    from .retail_fast import explicit_feature_identity
+    return explicit_feature_identity(query,card)
 
 
 def strong_retail_listing_identity(query, card):

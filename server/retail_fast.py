@@ -69,6 +69,46 @@ def item_condition_conflict(query,title):
     return bool(item_condition_labels(title)-item_condition_labels(query))
 
 
+def explicit_feature_identity(query,card):
+    """Use a positive relation on the same product, not incidental mention.
+
+    The primary sold object and all independent model/measurement constraints
+    must remain in the heading. Only missing relation targets can be supplied.
+    """
+    from .mobile_cloud import (retail_terms,lexical_missing,grammatical_equivalent,
+        retail_identity_evidence,comparison_kind,sold_object_relation_conflict)
+    title=str(card.get("title",""))
+    context=str(card.get("context",""))
+    if retail_identity_evidence(query,title)!="unknown" or comparison_kind(query)!="selection":return False
+    if typed_identity_conflict(query,card) or sold_object_relation_conflict(query,title):return False
+    # Keep explicit "for" targets distinct from features.
+    relation=re.search(r"\b(?:совместим\w* с|работает с|compatible with|supports|с|со|with)\s+(.+)$",normalize(query))
+    if not relation:return False
+    primary=retail_terms(normalize(query)[:relation.start()],query=True)
+    related=retail_terms(relation.group(1),query=True)
+    terms=retail_terms(title)
+    if not primary or lexical_missing(primary,terms):return False
+    missing=lexical_missing(related,terms)
+    if not missing or any(any(c.isdigit() for c in w) for w in missing):return False
+    specs={**physical_specs(query),**general_specs(query)}
+    actual={**physical_specs(title),**general_specs(title)}
+    if any(not v.issubset(actual.get(k,set())) for k,v in specs.items()):return False
+    if not capacities(query).issubset(capacities(title)):return False
+    if not explicit_pack_counts(query).issubset(explicit_pack_counts(title)):return False
+    # Work with clause boundaries from raw text rather than a flattened
+    # context that can attach a statement about one product to another.
+    for clause in re.split(r"[\n\r;.!?]+",context):
+        s=normalize(clause)
+        if re.search(r"\b(?:не|нет|без|not|no|without)\b",s):continue
+        if re.search(r"\b(?:опционально|отдельно|дополнительно|optional|sold separately)\b",s):continue
+        positive=re.fullmatch(r"(?:работает с|совместим\w* с|поддерживает|поддержка|compatible with|supports)\s+(.+)",s)
+        if not positive:continue
+        evidence=retail_terms(positive.group(1))
+        if evidence and not lexical_missing(missing,evidence) and not lexical_missing(evidence,related):
+            return True
+    return False
+
+
 def eligible_for_inspection(query,card):
     """Native relevance is permission to inspect, never proof of a match."""
     from .mobile_cloud import (retail_discovery_candidate,retail_identity_evidence,
