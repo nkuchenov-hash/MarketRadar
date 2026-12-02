@@ -559,8 +559,8 @@ def metadata_retrieval_score(query,card):
 def retail_card_match(query,card):
     title=str(card.get("title",""))
     context=str(card.get("context",""))
-    from .retail_fast import explicit_substitute
-    if card.get("identity_metadata_source")=="conflicting_records" or explicit_substitute(query,card) or retail_category_conflict(query,title) or semantic_identity._explicit_conflict(query,context):return False
+    from .retail_fast import typed_identity_conflict,typed_script_identity
+    if typed_identity_conflict(query,card) or retail_category_conflict(query,title) or semantic_identity._explicit_conflict(query,context):return False
     q=retail_terms(query,query=True)
     combined=normalize(title+" "+context)
     # Apply negative relation evidence to requested tokens, independent
@@ -570,7 +570,7 @@ def retail_card_match(query,card):
     structural=retail_identity_evidence(query,title)
     if structural=="match":return True
     if structural=="conflict":return False
-    if structured_brand_match(query,card):return True
+    if structured_brand_match(query,card) or typed_script_identity(query,card):return True
     # Missing explicitly requested relationship terms can be corroborated
     # by a positive statement in the same card. A free-text description
     # must never substitute a missing primary object or model identifier.
@@ -1967,10 +1967,10 @@ async def run_deep_market(job:dict,shop_id:str):
                     meaningful_detail_heading(page.get("heading")) or
                     (meaningful_detail_heading(detail_title) and not generic_title and
                      (shop_id!="wb" or page.get("primary_price"))))
-                from .retail_fast import explicit_substitute
+                from .retail_fast import typed_identity_conflict
                 if stream_retail and detail_identity_seen and (
                     retail_identity_evidence(job["query"],detail_title)=="conflict" or
-                    explicit_substitute(job["query"],detail_card) or
+                    typed_identity_conflict(job["query"],detail_card) or
                     semantic_identity._explicit_conflict(job["query"],detail_card.get("context",""))):
                     url=canonical(candidate["url"])
                     job.setdefault("_identity_rejected_urls",{}).setdefault(shop_id,set()).add(url)

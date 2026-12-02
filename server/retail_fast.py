@@ -52,6 +52,74 @@ def purchase_metadata(card):
     return data
 
 
+def typed_identity_conflict(query,card):
+    """Reject explicit manufacturer-code contradictions, not absent metadata."""
+    from .mobile_cloud import retail_token_sequence,selection_model_code,retail_identity_evidence,retail_terms
+    source=card.get("identity_metadata_source")
+    if source=="conflicting_records":return True
+    if source!="product_record":return False
+    if explicit_substitute(query,card):return True
+    requested=selection_model_code(query)
+    observed=selection_model_code(str(card.get("manufacturer_model") or ""))
+    if requested and observed and retail_token_sequence(requested)!=retail_token_sequence(observed):
+        return True
+    return False
+
+
+def orthographic_key(value):
+    """Deterministic cross-script transliteration; no pronunciation guesses."""
+    # Latin and Cyrillic written forms only. Never remove vowels or collapse
+    # arbitrary sound-alike names. The key is usable only with typed evidence.
+    table={"а":"a","б":"b","в":"v","г":"g","д":"d","е":"e","ё":"yo","ж":"zh",
+           "з":"z","и":"i","й":"y","к":"k","л":"l","м":"m","н":"n","о":"o",
+           "п":"p","р":"r","с":"s","т":"t","у":"u","ф":"f","х":"kh","ц":"ts",
+           "ч":"ch","ш":"sh","щ":"shch","ы":"y","э":"e","ю":"yu","я":"ya"}
+    value=str(value or "").casefold()
+    if not re.fullmatch(r"[a-zа-яё]+",value):return ""
+    if re.search(r"[ъь]",value):return ""
+    if re.fullmatch(r"[a-z]+",value):return value.replace("x","ks")
+    if not re.fullmatch(r"[а-яё]+",value):return ""
+    return "".join(table.get(c,c) for c in value)
+
+
+def typed_script_identity(query,card):
+    """Resolve a transliterated typed manufacturer with independent model evidence.
+
+    Transliteration of a brand is not a synonym for the product category.
+    The original model and every other requested constraint must still match.
+    """
+    from .mobile_cloud import retail_token_sequence,retail_terms,lexical_missing,retail_identity_evidence,retail_card_match,selection_model_code,sold_object_relation_conflict
+    if card.get("identity_metadata_source")!="product_record":return False
+    if typed_identity_conflict(query,card):return False
+    title=str(card.get("title",""))
+    if retail_identity_evidence(query,title)!="unknown":return False
+    brand=str(card.get("brand") or "").strip()
+    model=str(card.get("manufacturer_model") or "").strip()
+    category=str(card.get("category") or "").strip()
+    bt=retail_token_sequence(brand)
+    if not (1<=len(bt)<=4) or not model or not category:return False
+    # Numeric model is an independent anchor; a brand alone is insufficient.
+    if not any(w.isdecimal() for w in retail_token_sequence(model)):return False
+    if retail_identity_evidence(model,title)!="match":return False
+    if lexical_missing(retail_terms(category),retail_terms(title)):return False
+    if sold_object_relation_conflict(model,title):return False
+    parts=list(re.finditer(r"[^\W_]+",query))
+    alternatives=[]
+    for i in range(len(parts)-len(bt)+1):
+        segment=parts[i:i+len(bt)]
+        words=[p.group().casefold() for p in segment]
+        if words==bt:continue
+        if not any(bool(re.search(r"[а-яё]",a))!=bool(re.search(r"[а-яё]",b)) for a,b in zip(words,bt)):continue
+        if not all(orthographic_key(a) and orthographic_key(a)==orthographic_key(b) for a,b in zip(words,bt)):continue
+        candidate=query[:segment[0].start()]+brand+query[segment[-1].end():]
+        if retail_identity_evidence(candidate,title+" "+brand)=="match" and retail_terms(model,query=True).issubset(retail_terms(candidate,query=True)):
+            alternatives.append(candidate)
+    if len(set(alternatives))!=1:return False
+    # The normalized title must pass ordinary identity checks with the
+    # observed brand spelling, not a bypass around explicit conflicts.
+    return retail_card_match(alternatives[0],card)
+
+
 def explicit_substitute(query,card):
     """A different typed manufacturer explicitly declares the requested target.
 
@@ -71,7 +139,7 @@ def explicit_substitute(query,card):
 def retain_comparison_candidate(job,shop,card,query,*,verified_detail=False):
     from .mobile_cloud import retail_identity_evidence
     title=str(card.get("title") or card.get("name") or "")
-    if card.get("identity_metadata_source")=="conflicting_records" or retail_identity_evidence(query,title)=="unknown" or explicit_substitute(query,card):
+    if typed_identity_conflict(query,card) or retail_identity_evidence(query,title)=="unknown":
         retain_unresolved(job,shop,card,verified_detail=verified_detail)
 
 
@@ -640,7 +708,7 @@ async def run_ozon_progressive(job,state,exact_product,legacy):
               "brand":clean_worker_brand(o.get("brand"))}
         from .mobile_cloud import retail_card_match,retail_identity_evidence,retail_terms,semantic_identity
         contradicted=(retail_identity_evidence(identity,title)=="conflict" or
-                      semantic_identity._explicit_conflict(identity,card["context"]) or explicit_substitute(identity,card))
+                      semantic_identity._explicit_conflict(identity,card["context"]) or typed_identity_conflict(identity,card))
         matched=not contradicted and exact_product(identity,title)
         direct_match=matched
         if not matched and not contradicted and capabilities.get("identityContext") is True:
@@ -1050,7 +1118,7 @@ def discovered_card_match(job,code,card):
         selection_model_code,_RETAIL_EDITION,semantic_identity)
     query=job["query"]
     title=str(card.get("title",""))
-    if card.get("identity_metadata_source")=="conflicting_records" or explicit_substitute(query,card):return False
+    if typed_identity_conflict(query,card):return False
     if exact_discovered_listing(query,code,title) and retail_card_match(query,card):return True
     if card.get("identity_metadata_source")!="product_record":return False
     if selection_model_code(title)!=code or retail_identity_evidence(query,title)=="conflict":return False
