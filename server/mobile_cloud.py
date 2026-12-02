@@ -1667,9 +1667,8 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True,url_p
     reference_started=None
     identity_cache={}
     last_query=job["query"]
-    discovery_started=None
     def observe(cards,sorted_confirmed):
-        nonlocal quiet,reference_started,last_query,discovery_started
+        nonlocal quiet,reference_started,last_query
         if job["state"]!="running":return True
         effective=effective_catalog_query(job,shop_id,cards,url_provider() if url_provider else "")
         if effective!=last_query:
@@ -1730,22 +1729,10 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True,url_p
         state["listing_unknown_delivery_matches"]=sum(days(c.get("delivery_hint")) is None for c in rows)
         if probe is not None:probe(rows,effective)
         if not bounded:return False
-        if job.get("policy",{}).get("search_mode")=="auto" and cards:
-            now=time.monotonic()
-            if discovery_started is None:discovery_started=now
-            spent=now-discovery_started
-            # Reserve detail-verification time even when the catalog keeps
-            # growing. This is a discovery slice, not evidence of exhaustion.
-            # No fixed number of products is treated as complete coverage.
-            q=retail_terms(effective,query=True)
-            promising=any(retail_discovery_candidate(effective,c.get("title",""))
-                          and len(q&retail_terms(c.get("title","")))>=min(2,len(q))
-                          and (days(c.get("delivery_hint")) is None or days(c.get("delivery_hint"))<=max_days)
-                          for c in cards)
-            if (spent>=6 and (timely or promising)) or spent>=12:
-                state["auto_discovery_slice"]=True
-                state["auto_discovery_seconds"]=round(spent,3)
-                return True
+        # A growing catalog or an unknown delivery estimate is not a
+        # stopping condition. First results are already published above;
+        # discovery continues to storefront exhaustion or evidence-based
+        # price convergence, never a fixed elapsed-time slice.
         if selection_search(job) or any(not pack_price_cutoff_allowed(effective,c) for c in cards):return False
         reference=shared_verified_frontier(job,shop_id,max_days)
         if not reference and job.get("policy",{}).get("search_mode")=="auto" and timely and sorted_confirmed:
@@ -1868,10 +1855,7 @@ async def run_deep_market(job:dict,shop_id:str):
         audit["browser_reused"]=not owned and bool(job.get("_model_comparison"))
         audit["early_detail"]=dict(early_stats)
         state["audit"] = audit
-        if state.get("auto_discovery_slice"):
-            audit["discovery_slice_seconds"]=state["auto_discovery_seconds"]
-            audit["discovery_slice_partial"]=True
-        state["coverage_complete"] = bool(listing.get("coverage_complete", False)) and not state.get("auto_discovery_slice",False)
+        state["coverage_complete"] = bool(listing.get("coverage_complete", False))
         state["candidates"] = len(listing.get("links", []))
         state["message"] = listing.get("diagnostic","")[:180]
         # Chromium may have captured genuine DOM/JSON products before a later
@@ -1990,8 +1974,13 @@ async def run_deep_market(job:dict,shop_id:str):
                 q=retail_terms(job["query"],query=True)
                 title_terms=retail_terms(c.get("title",""))
                 rank=0 if evidence else 1 if len(q&title_terms)>=min(2,len(q)) or metadata_retrieval_score(job["query"],c)>=2 else 2
+            native=c.get("native_rank")
+            native= native if type(native) is int and native>=0 else 10**9
+            # Native relevance determines which unresolved product to inspect
+            # first; it never confirms identity or establishes a price cutoff.
             return (0 if days is not None and days<=job.get("policy",{}).get("max_days",3) else 1 if days is None else 2,
-                    rank,not bool(c.get("price",0)),c.get("price",0) or 10**12,
+                    0 if evidence else 1,rank,native if not evidence else 0,
+                    not bool(c.get("price",0)),c.get("price",0) or 10**12,
                     -inspection_category_score(taxonomy,taxonomy_context,c) if taxonomy is not None else 0,c["url"])
         # First verify cheap timely offers on WB, rather than spending the
         # entire detail-access budget on suspicious late-delivery cards.

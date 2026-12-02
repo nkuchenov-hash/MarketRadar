@@ -52,6 +52,7 @@ class HumanStorefrontTests(unittest.TestCase):
                     self.assertEqual(11693,result["links"][0]["price"])
                     self.assertEqual({11693,12447},{x["price"] for x in result["links"]})
                     self.assertEqual(2,result["audit"]["native_search_observed"])
+                    self.assertEqual({12447:0,11693:1},{x["price"]:x["native_rank"] for x in result["links"]})
                     self.assertTrue(nav["search_ui_submitted"],nav)
                     self.assertTrue(nav["brand_filter_selected"],nav)
                     self.assertTrue(nav["sort_ui_selected"],nav)

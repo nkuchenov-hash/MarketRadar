@@ -1614,7 +1614,7 @@ def test_auto_accessible_ozon_compares_distinct_observed_models_without_repeatin
     asyncio.run(scenario())
 
 
-def test_auto_selection_discovery_yields_to_detail_even_when_listing_keeps_growing(monkeypatch):
+def test_auto_selection_discovery_does_not_stop_growing_listing_on_time(monkeypatch):
     from server import mobile_cloud as m
     query="Чайник Wifi Алиса"
     now=[0.0]
@@ -1628,14 +1628,14 @@ def test_auto_selection_discovery_yields_to_detail_even_when_listing_keeps_growi
         now[0]=float(i)
         cards.append(row(123456780+i,3000-i*10,"завтра","Чайник WiFi с Алисой"))
         stopped=observer(cards,True)
-        assert stopped==(i==6)
-    assert state["auto_discovery_slice"]
+        assert not stopped
+    assert not state.get("auto_discovery_slice")
     assert state["listing_timely_matches"]==7
     assert min(o["price"] for o in job["offers"])==2940
     assert state["coverage_complete"] is False
 
 
-def test_auto_discovery_with_only_unknown_delivery_still_yields(monkeypatch):
+def test_auto_discovery_with_only_unknown_delivery_continues(monkeypatch):
     from server import mobile_cloud as m
     now=[0.0]
     monkeypatch.setattr(m.time,"monotonic",lambda:now[0])
@@ -1646,7 +1646,9 @@ def test_auto_discovery_with_only_unknown_delivery_still_yields(monkeypatch):
     cards=[row(123456789,3000,"","Чайник WiFi с Алисой")]
     assert not observe(cards,False)
     now[0]=6.1
-    assert observe(cards,False)
+    assert not observe(cards,False)
+    now[0]=120.0
+    assert not observe(cards,False)
     assert state["listing_unknown_delivery_matches"]==1
     assert not job["offers"]
 

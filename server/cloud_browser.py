@@ -1093,9 +1093,18 @@ class CloudBrowser:
                 raw=await native_page.evaluate(_DOM_SNAPSHOT,True)
                 if any(w in str(raw.get("body","")).lower() for w in BLOCK_WORDS):
                     return
+                sort_params=dict(parse_qsl(urlparse(native_page.url).query))
+                native_order=not any(sort_params.get(k) in ("aprice","priceup","price") for k in ("how","sort","sorting"))
                 for item in raw.get("products",[]):
                     preserve(item)
-                    if item.get("url"):native_result_urls.add(item["url"])
+                    key=canonical(str(item.get("url") or ""))
+                    if key not in ledger:continue
+                    if native_order and key not in native_result_urls:
+                        ledger[key]["native_rank"]=len(native_result_urls)
+                        native_result_urls.add(key)
+                if search and getattr(self,"listing_observer",None) and ledger:
+                    self.listing_effective_url=native_page.url
+                    self.listing_observer(list(ledger.values()),False)
             except Exception:
                 pass
 

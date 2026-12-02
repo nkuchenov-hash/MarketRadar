@@ -669,7 +669,16 @@ async def run_ozon_progressive(job,state,exact_product,legacy):
                     event=json.loads(line)
                     kind=event.get("event")
                     if kind=="scan":
-                        state["candidates"]=state.get("candidates",0)+int(event.get("matches",0))
+                        scanned=int(event.get("scanned",0))
+                        matches=int(event.get("matches",0))
+                        state["candidates"]=state.get("candidates",0)+max(0,matches)
+                        state["audit"]["scanned"]=state["audit"].get("scanned",0)+max(0,scanned)
+                        state["phase"]="listing"
+                    elif kind=="progress":
+                        phase=event.get("phase")
+                        if phase in ("listing","detail"):state["phase"]=phase
+                        if type(event.get("checked")) is int and event["checked"]>=0:
+                            state["checked"]=max(state.get("checked",0),event["checked"])
                     elif kind in ("offer","observation"):
                         accept(event.get("offer"))
                     elif kind=="done":
