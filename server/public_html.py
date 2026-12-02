@@ -15,7 +15,7 @@ from .core import market_of, is_product_link, canonical
 import re
 
 PRICE = re.compile(
-    r"(?<!\d)(\d{1,3}(?:[\s\u00a0\u202f]\d{3})+|\d{3,7})"
+    r"(?<![\d.,-])(\d{1,3}(?:[\s\u00a0\u202f]\d{3})+|\d{1,8})(?:[.,]\d{2})?"
     r"\s*(?:₽|руб(?:лей|\.)?)", re.IGNORECASE)
 DATE = re.compile(
     r"сегодня|завтра|послезавтра|через\s*\d{1,2}\s*дн(?:я|ей|ь)?"
@@ -130,15 +130,6 @@ def _is_product_title(text: str) -> bool:
     return bool(re.search(r"[A-Za-zА-Яа-яЁё]",text))
 
 
-_TRANSLITERATION = {
-    "yandeks":"Яндекс", "stantsiya":"Станция", "mini":"Мини",
-    "pro":"Про", "umnaya":"Умная", "kolonka":"колонка",
-    "yndx":"YNDX", "s":"с", "alisoy":"Алисой", "zigbee":"Zigbee",
-    "chernyy":"чёрный", "seryy":"серый", "siniy":"синий",
-    "zelenyy":"зелёный", "black":"black", "grey":"grey"
-}
-
-
 def _title_from_slug(url: str) -> str:
     path = [part for part in urlparse(url).path.split("/") if part]
     if not path:
@@ -151,8 +142,7 @@ def _title_from_slug(url: str) -> str:
         slug = unquote(path[1])
     else:
         return ""
-    return " ".join(_TRANSLITERATION.get(word,word)
-                    for word in re.split(r"-+", slug) if word)[:240]
+    return " ".join(word for word in re.split(r"-+", slug) if word)[:240]
 
 
 def _snippet(anchor: _Node) -> _Node | None:
@@ -244,6 +234,8 @@ def fetch_public_search_html(url: str, *, max_pages=None, request_timeout=18, re
     """
     import os
     import urllib.request
+    from urllib.error import HTTPError
+    from threading import Event
     from urllib.parse import urlparse, parse_qsl, urlencode, urlunparse
     from concurrent.futures import ThreadPoolExecutor, as_completed
     from .core import host_allowed
@@ -259,6 +251,7 @@ def fetch_public_search_html(url: str, *, max_pages=None, request_timeout=18, re
         "Accept-Language":"ru-RU,ru;q=0.9"
     }
 
+    rate_limited=Event()
     def fetch_one(page_num: int) -> dict:
         parts=urlparse(url)
         params=dict(parse_qsl(parts.query,keep_blank_values=True))
@@ -269,12 +262,16 @@ def fetch_public_search_html(url: str, *, max_pages=None, request_timeout=18, re
         target=urlunparse(parts._replace(query=urlencode(params)))
         request=urllib.request.Request(target,headers=headers)
         for attempt in range(max(1,min(2,retries))):
+            if rate_limited.is_set():return {}
             try:
                 with urllib.request.urlopen(request,timeout=request_timeout) as response:
                     # A cross-market redirect is not a transient storefront
                     # denial. Never retry it or read the redirected page.
                     if (not host_allowed(response.url)
                             or market_of(response.url) != market_of(url)):
+                        return {}
+                    if response.status == 429:
+                        rate_limited.set()
                         return {}
                     if response.status == 200:
                         if "text/html" in response.headers.get("Content-Type","").lower():
@@ -286,6 +283,10 @@ def fetch_public_search_html(url: str, *, max_pages=None, request_timeout=18, re
                                     result["retried"]=attempt>0
                                     result["effective_url"]=response.url
                                     return result
+            except HTTPError as exc:
+                if exc.code==429:
+                    rate_limited.set()
+                    return {}
             except (OSError,ValueError,UnicodeError):
                 pass
             if attempt==0 and retries>1:
@@ -309,6 +310,7 @@ def fetch_public_search_html(url: str, *, max_pages=None, request_timeout=18, re
         # Fetch bounded batches; stop when an entire batch contributes no
         # new card. Different storefront pages may overlap in results.
         for begin in range(2,max_pages+1,3):
+            if rate_limited.is_set():break
             pages=list(range(begin,min(max_pages,begin+2)+1))
             pending={workers.submit(fetch_one,num):num for num in pages}
             newly_added=0
@@ -337,13 +339,13 @@ def fetch_public_search_html(url: str, *, max_pages=None, request_timeout=18, re
             # Overlapping or empty batches do not prove pagination ended.
             # Probe every configured page; report incomplete coverage in audit.
 
-    if not products:
+    if not products and not rate_limited.is_set():
         return {}
     links=sorted(products.values(),key=lambda item: (
         item["price"]<=0,item["price"] or 10**12,item["url"]))
     priced=[x for x in links if x["price"]>0]
     return {
-        "state":"ok", "url":first.get("effective_url",url) if first else url, "title":"Публичная выдача",
+        "state":("partial" if products else "blocked") if rate_limited.is_set() else "ok", "url":first.get("effective_url",url) if first else url, "title":"Публичная выдача",
         "links":links,
         "price_fragments":[f"{x['price']} ₽" for x in priced[:100]],
         "text":"Публичная поисковая выдача магазина",
@@ -352,6 +354,8 @@ def fetch_public_search_html(url: str, *, max_pages=None, request_timeout=18, re
         "audit":{
             "source":"public_html","http_status":200 if first else None,
             "first_page_available":bool(first),
+            "rate_limited":rate_limited.is_set(),
+            "pages_unattempted":sorted(set(range(1,max_pages+1))-set(visited)-set(failed)),
             "pages_requested":max_pages,
             "raw_seen":raw_seen,"unique_products":len(products),
             "priced_products":len(priced),
@@ -384,11 +388,13 @@ def extract_public_html(html: str, origin: str) -> dict:
         card = anchor
         context = ""
         raw_prices = []
+        explicit_prices = set()
         for depth in range(12):
             if _links(node, origin, market) != {url}:
                 break
             text = _text(node)
             amounts = []
+            scoped = set()
             for match in PRICE.finditer(text):
                 # An installment payment must not become the product minimum.
                 before = text[max(0, match.start()-85):match.start()]
@@ -405,11 +411,14 @@ def extract_public_html(html: str, origin: str) -> dict:
                 if installment or multiplied or after_installment:
                     continue
                 amount = int(re.sub(r"\D", "", match.group(1)))
-                if 100 <= amount <= 50_000_000:
+                if 1 <= amount <= 50_000_000:
                     amounts.append(amount)
+                    if re.search(r"(?:цена(?: товара)?|стоимость(?: товара)?|итого|к оплате)\s*[:—-]?\s*$",before,re.I):
+                        scoped.add(amount)
             if amounts:
                 context = text[:1200]
                 raw_prices = amounts
+                explicit_prices = scoped
                 card = node
                 break
             if node.parent is None:
@@ -427,6 +436,7 @@ def extract_public_html(html: str, origin: str) -> dict:
         proposal = {
             "url":url, "title":title.strip()[:240],
             "price":price, "context":context[:1100],
+            "price_scope":"explicit_purchase" if price in explicit_prices else "",
             "delivery_hint":delivery, "price_condition":pay_condition,
             "image_url":_image(_snippet(anchor) or card,origin),
             "source":"public_ssr"

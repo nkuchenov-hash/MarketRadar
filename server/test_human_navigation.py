@@ -37,8 +37,8 @@ class HumanStorefrontTests(unittest.TestCase):
                     <input id="header-search" type="search"></form>
                     <label><input type="checkbox" id="brand">Яндекс</label>
                     <button id="sort" onclick="document.getElementById('cheap').hidden=false">По популярности</button>
-                    <div role="option" id="cheap" hidden onclick="document.getElementById('sort').innerText='Подешевле';this.hidden=true;history.replaceState(null,'',location.pathname+location.search+'&how=aprice')">Подешевле</div>
-                    <article><a href="https://market.yandex.ru/card/thing/12345678">Яндекс Станция Мини 3 Про</a><span>12 447 ₽</span></article>
+                    <div role="option" id="cheap" hidden onclick="document.getElementById('sort').innerText='Подешевле';this.hidden=true;document.getElementById('native-only').remove();history.replaceState(null,'',location.pathname+location.search+'&how=aprice')">Подешевле</div>
+                    <article id="native-only"><a href="https://market.yandex.ru/card/thing/12345678">Яндекс Станция Мини 3 Про</a><span>12 447 ₽</span></article>
                     <article><a href="https://market.yandex.ru/card/thing/12345679">Яндекс Станция Мини 3 Про</a><span>11 693 ₽</span></article>
                     </body></html>"""
                     async def mock_store(route):
@@ -50,6 +50,9 @@ class HumanStorefrontTests(unittest.TestCase):
                     nav=result["audit"]["navigation"]
                     self.assertEqual("ok",result["state"],result)
                     self.assertEqual(11693,result["links"][0]["price"])
+                    self.assertEqual({11693,12447},{x["price"] for x in result["links"]})
+                    self.assertEqual(2,result["audit"]["native_search_observed"])
+                    self.assertEqual({12447:0,11693:1},{x["price"]:x["native_rank"] for x in result["links"]})
                     self.assertTrue(nav["search_ui_submitted"],nav)
                     self.assertTrue(nav["brand_filter_selected"],nav)
                     self.assertTrue(nav["sort_ui_selected"],nav)

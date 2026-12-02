@@ -51,12 +51,16 @@ def model_match(query:str, title:str)->bool:
                'зарядное устройство','блок питания','сменный корпус','сумка для',
                'совместим с','совместимый с')
     if any(w in t for w in forbidden) and not any(w in q for w in forbidden):return False
-    if 'мини 3 про' in q or 'mini 3 pro' in q or 'yndx 00059' in q:
-        return bool(re.search(r'(?:мини|mini)\s*3\s*(?:про|pro)\b', t) or
-                    re.search(r'yndx\s*0*0059(?:blk|blu|gry|grn)?\b',t))
-    # For arbitrary products, AI handles the model match. Reject obvious numeric model conflict.
-    keys=[x for x in q.split() if (any(ch.isdigit() for ch in x) and len(x)>2)]
-    if keys and not any(x in t.split() for x in keys):return False
+    # Explicit model/edition tokens are required for every product.
+    def terms(value):
+        aliases={"mini":"мини","pro":"про","max":"макс","ultra":"ультра","plus":"плюс","lite":"лайт"}
+        return {aliases.get(w,w) for w in value.split()}
+    qwords,twords=terms(q),terms(t)
+    keys={w for w in qwords if any(ch.isdigit() for ch in w)}
+    editions={"про","макс","ультра","плюс","лайт","fe"}
+    if not keys.issubset(twords):return False
+    if not (qwords&editions).issubset(twords):return False
+    if (twords&editions)-(qwords&editions):return False
     return True
 
 def price_in_text(amount: int, text: str) -> bool:

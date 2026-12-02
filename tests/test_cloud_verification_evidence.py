@@ -3,7 +3,10 @@ import asyncio
 from server import mobile_cloud
 
 
-def test_listing_only_minimum_is_not_detail_verified(monkeypatch):
+import pytest
+
+@pytest.mark.parametrize("price_source,expected_verified",[("ym_visible_buybox",2000),("",0)])
+def test_listing_only_minimum_is_not_detail_verified(monkeypatch,price_source,expected_verified):
     class Browser:
         async def start(self):
             pass
@@ -25,7 +28,7 @@ def test_listing_only_minimum_is_not_detail_verified(monkeypatch):
             if url.endswith("/first"):
                 return {"state": "blocked"}
             return {"state": "ok", "heading": "Яндекс Станция Мини 3 Про",
-                    "primary_price": 2000}
+                    "primary_price": 2000,"detail_price_source":price_source}
 
     monkeypatch.setattr(mobile_cloud, "CloudBrowser", Browser)
     job = {
@@ -37,6 +40,6 @@ def test_listing_only_minimum_is_not_detail_verified(monkeypatch):
     asyncio.run(mobile_cloud.run_market(job, "ym"))
     state = job["markets"]["ym"]
     assert state["best_found"] == 1000
-    assert state["best_verified"] == 2000
+    assert state["best_verified"] == expected_verified
     assert len(job["offers"]) == 2
-    assert [x["verified_detail"] for x in job["offers"]] == [False, True]
+    assert [x["verified_detail"] for x in job["offers"]] == [False, bool(expected_verified)]

@@ -34,7 +34,7 @@ async function snap(page){
 }
 // Normal storefront UI is a distinct, primary access route. Do not retry
 // a rejected direct URL with this route, and never interact with a challenge.
-async function openShopSearch(page,target,end){
+async function openShopSearch(page,target,end,emit){
  const u=new URL(target),query=u.searchParams.get(shop==="wb"?"search":"text");
  const home=shop==="wb"?"https://www.wildberries.ru/":"https://market.yandex.ru/";
  const entry=await open(page,home,end);
@@ -63,6 +63,8 @@ async function openShopSearch(page,target,end){
   if(denial||!sameShop(page.url())||result.state==="blocked")return {state:"blocked",reason:denial?"http_denial":"challenge_or_redirect",http_status:denial??status,transport:entry.transport,navigation:nav};
   nav.search_submitted=new URL(page.url()).pathname.includes("search");
   if(!nav.search_submitted&&!result.products?.length)return {...entry,state:"partial",reason:"search_results_missing",http_status:status,navigation:nav};
+  nav.native_result_count=result.products?.length??0;
+  emit(result.products||[]);
   // Click only an existing, visible cheap-first control. Otherwise preserve
   // the accessible listing, with sorting explicitly unconfirmed.
   const cheap=/^\s*(?:Подешевле|Сначала деш[её]вые|По возрастанию цен[ы]?)\s*$/i;
@@ -91,7 +93,7 @@ async function openShopSearch(page,target,end){
 async function browserListing(url,ms,emit){
  const page=await context.newPage(),end=Date.now()+ms;
  try{
-  const entry=await openShopSearch(page,url,end);
+  const entry=await openShopSearch(page,url,end,emit);
   if(entry.state!=="ok")return {...entry,products:[]};
   let last;
   for(let i=0;i<5&&Date.now()<end-250;i++){

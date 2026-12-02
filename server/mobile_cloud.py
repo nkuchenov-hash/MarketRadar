@@ -25,61 +25,7 @@ JOB_LIMIT = asyncio.Semaphore(2)
 OZON_LIMIT = asyncio.Semaphore(1)
 VALID_STATES = {"pending", "searching", "checking", "complete", "partial", "blocked", "error"}
 
-# Explicit physical quantities are not interchangeable (e.g. watts and lumens).
-_SPEC_RE = re.compile(r'(?<![\w.,])(\d+(?:[.,]\d+)?)\s*(квт|ватт(?:а|ов)?|вт|люмен(?:а|ов|ы)?|лм|w|lm|kw)\b', re.I)
-def physical_specs(text):
-    found={}
-    for number,unit in _SPEC_RE.findall(text.lower()):
-        n=float(number.replace(',','.'))
-        family='lumen' if unit.startswith('люмен') or unit in ('лм','lm') else 'watt'
-        if unit in ('квт','kw'):n*=1000
-        found.setdefault(family,set()).add(n)
-    return found
-
-_CAPACITY_RE=re.compile(r'(?<![\w.,])(\d+(?:[.,]\d+)?)\s*(tb|gb|тб|гб)\b',re.I)
-
-def capacities(text):
-    return {(float(n.replace(",",".")), "tb" if unit.lower() in ("tb","тб") else "gb")
-            for n,unit in _CAPACITY_RE.findall(text)}
-
-# Unit families must remain explicit, even when a model suggests a plausible
-# but unstated unit. Normalize common unit aliases, not product names.
-_GENERAL_UNIT_MAP={
-    "мм":("length",1),"mm":("length",1),"см":("length",10),"cm":("length",10),
-    "м":("length",1000),"m":("length",1000),"метр":("length",1000),"метра":("length",1000),"метров":("length",1000),
-    "мл":("volume",1),"ml":("volume",1),"л":("volume",1000),"l":("volume",1000),"литр":("volume",1000),"литра":("volume",1000),"литров":("volume",1000),
-    "г":("mass",1),"g":("mass",1),"кг":("mass",1000),"kg":("mass",1000),
-    "в":("voltage",1),"v":("voltage",1),"вольт":("voltage",1),
-    "а":("current",1),"a":("current",1),"ампер":("current",1),
-    "ма":("current",.001),"ma":("current",.001),
-    "мач":("charge",1),"mah":("charge",1),"мaч":("charge",1),
-    "гц":("frequency",1),"hz":("frequency",1),"кгц":("frequency",1000),"khz":("frequency",1000),"мгц":("frequency",1000000),"mhz":("frequency",1000000),
-}
-_GENERAL_UNIT_RE=re.compile(r"(?<![\w.,])(\d+(?:[.,]\d+)?)\s*("+"|".join(re.escape(s) for s in sorted(_GENERAL_UNIT_MAP,key=len,reverse=True))+r")\b",re.I)
-
-def general_specs(text):
-    found={}
-    for number,unit in _GENERAL_UNIT_RE.findall(text):
-        family,factor=_GENERAL_UNIT_MAP[unit.lower()]
-        found.setdefault(family,set()).add(round(float(number.replace(",","."))*factor,8))
-    return found
-
-def capacity_variant(query):
-    # Ozon's sidecar requires each numeric token literally, so a translated
-    # spelling is a distinct storefront query, not a different capacity.
-    return _CAPACITY_RE.sub(lambda m:m.group(1)+" "+({"tb":"ТБ","gb":"ГБ","тб":"TB","гб":"GB"}[m.group(2).lower()]),query)
-
-def match_text(text):
-    # Separate attached measurement units, normalize common lamp synonyms.
-    def canonical(m):
-        n=float(m.group(1).replace(',','.'))
-        unit=m.group(2).lower()
-        if unit in ('квт','kw'):n*=1000
-        family='лм' if unit.startswith('люмен') or unit in ('лм','lm') else 'вт'
-        return format(n,'g')+' '+family
-    text=_SPEC_RE.sub(canonical,text)
-    text=_CAPACITY_RE.sub(lambda m:format(float(m.group(1).replace(",",".")),"g")+("tb" if m.group(2).lower() in ("tb","тб") else "gb"),text)
-    return re.sub(r'\bламп(?:очка|очки|очку|а|ы|у)\b','лампа',text,flags=re.I)
+from .retail_fast import (physical_specs, capacities, general_specs, capacity_variant, match_text, _GENERAL_UNIT_MAP)
 
 class QueryIntent(BaseModel):
     model_config=ConfigDict(extra='forbid')
@@ -155,6 +101,9 @@ def exact_product(query: str, title: str) -> bool:
     """Conservative deterministic match; only actual product pages may pass."""
     if not query or not title:
         return False
+    from .retail_fast import item_condition_conflict
+    if sold_object_relation_conflict(query,title) or item_condition_conflict(query,title):
+        return False
     if not capacities(query).issubset(capacities(title)):
         return False
     required={**physical_specs(query),**general_specs(query)}
@@ -173,7 +122,7 @@ def exact_product(query: str, title: str) -> bool:
     requested = set(words)
     given = set(t.split())
     # All numeric model codes and requested editions are mandatory. An
-    # iPhone 14 is never a match for iPhone 15 even if other words coincide.
+    # A different numeric model is not a match even when other words coincide.
     if any(word.isdigit() and word not in given for word in words):
         return False
     for edition in ("про", "лайт", "макс", "ультра", "плюс"):
@@ -185,10 +134,10 @@ def exact_product(query: str, title: str) -> bool:
     if (given & extra_variants) - requested:
         return False
     # A product title can contain every model token yet describe a separate
-    # accessory (e.g. a 3,000 ₽ climate module "для Станции Мини 3 Про").
+    # accessory bearing the requested model name.
     # Reject such accessories in both listing and detail evidence gates.
     accessory_terms = (
-        "климатический модуль", "модуль для", "чехол", "держатель",
+        "модуль для", "чехол", "держатель",
         "кронштейн", "подставка", "крепление", "адаптер", "кабель",
         "защитное стекло", "блок питания", "накладка",
         "аккумулятор", "батарея", "пауэрбанк", "powerbank",
@@ -205,30 +154,53 @@ _RETAIL_FILLER={"купить","найти","ищу","нужен","нужна","
 _RETAIL_CONNECTORS={"с","со","в","на","и","из","для","with","and","for","of","the"}
 _RETAIL_EDITION={"про","макс","лайт","lite","ультра","ultra","плюс","plus","evo"}
 # Linguistic aliases only; no predefined manufacturer codes or model prices.
-_RETAIL_ALIASES={"mini":"мини","pro":"про","max":"макс","yandex":"яндекс","yandeks":"яндекс",
-                 "яндекса":"яндекс","станцию":"станция","станции":"станция",
-                 "умную":"умная","умной":"умная","колонку":"колонка","колонки":"колонка",
-                 "щетку":"щетка","щетки":"щетка","электрическую":"электрическая",
-                 "наушники":"наушник","наушников":"наушник","наушника":"наушник",
-                 "беспроводные":"беспроводной","беспроводную":"беспроводной",
-                 "смартфона":"смартфон","смартфоны":"смартфон","айфон":"iphone",
-                 "самсунг":"samsung","филипс":"philips","сяоми":"xiaomi",
-                 "алисой":"алиса","алисы":"алиса","алису":"алиса","алисе":"алиса",
-                 "электрочайник":"чайник","электрочайники":"чайник","чайники":"чайник","чайника":"чайник","чайником":"чайник",
-                 "kettle":"чайник","wiﬁ":"wifi","лампа":"лампочка","лампы":"лампочка",
-                 "лампочки":"лампочка","лампочку":"лампочка"}
+_RETAIL_ALIASES={"mini":"мини","pro":"про","max":"макс","ultra":"ультра","plus":"плюс","lite":"лайт"}
 _RETAIL_ACCESSORY=re.compile(r"\b(?:чех[оа]л[а-я]*|насадк[а-я]*|кронштейн[а-я]*|держател[а-яь]*|"
     r"подставк[а-я]*|креплен[а-я]*|кабел[а-яь]*|адаптер[а-я]*|"
-    r"климатическ[а-я]* модул[а-яь]*|модуль для|запчаст[а-яь]*|защитное стекло|"
+    r"модуль для|запчаст[а-яь]*|защитное стекло|"
     r"блок питания|сменный корпус|муляж|макет|реплика|упаковка|пленк[а-я]*|"
     r"аккумулятор|батарея|пауэрбанк|powerbank|накладк[а-я]*|case|replacement)\b")
 
-def retail_terms(value, *, query=False):
-    value=normalize(match_text(value))
+def retail_token_sequence(value):
+    value=normalize(match_text(value,general_quantities=True))
     value=re.sub(r"\bwi\s+fi\b|\bвай\s*фай\b","wifi",value)
     value=re.sub(r"(?<=\d)(?=(?!tb\b|gb\b)[a-zа-я])|(?<=[a-zа-я])(?=\d)", " ", value)
-    terms={_RETAIL_ALIASES.get(w,w) for w in value.split()}
+    return [_RETAIL_ALIASES.get(w,w) for w in value.split()]
+
+def retail_terms(value, *, query=False):
+    terms=set(retail_token_sequence(value))
     return terms-_RETAIL_FILLER if query else terms
+
+def edition_number_pairs(value):
+    """Preserve the relationship between a numbered model and its edition."""
+    words=retail_token_sequence(value)
+    return {(a,b) for a,b in zip(words,words[1:]) if a.isdecimal() and b in _RETAIL_EDITION}
+
+
+# General grammatical endings only: no product classes, brands, or aliases.
+# Preserve Latin identifiers, digits, editions, and explicit physical units.
+_CASE_ENDINGS=frozenset(("", "а","я","у","ю","е","и","ы","о","ь",
+    "ом","ем","ам","ям","ах","ях","ов","ев","й","ой","ей","ою","ею","ами","ями",
+    "ия","ии","ию","ие","ья","ьи","ью","ьями","ьям","ьях",
+    "ая","яя","ое","ее","ый","ий","ые","ие","ого","его","ому","ему","ую","юю",
+    "ым","им","ых","их","ыми","ими"))
+
+def grammatical_equivalent(a,b):
+    if a==b:return True
+    if a in _RETAIL_EDITION or b in _RETAIL_EDITION:return False
+    if not re.fullmatch(r"[а-яё]{4,}",a) or not re.fullmatch(r"[а-яё]{4,}",b):return False
+    if a in _GENERAL_UNIT_MAP or b in _GENERAL_UNIT_MAP:return False
+    prefix=0
+    for x,y in zip(a,b):
+        if x!=y:break
+        prefix+=1
+    return prefix>=4 and a[prefix:] in _CASE_ENDINGS and b[prefix:] in _CASE_ENDINGS
+
+def lexical_missing(required,observed):
+    # Case-inflection is useful only when no other requested anchor is lost.
+    # Do not use edit distance or phonetic approximation for confirmation.
+    return {term for term in required if term not in observed and
+            not any(grammatical_equivalent(term,word) for word in observed)}
 
 def one_letter_edit(a,b):
     # A possible spelling correction, never a new quantity/model number.
@@ -289,7 +261,99 @@ def spelling_from_cards(query,cards):
     return proposals[0] if len(proposals)==1 else ("",0)
 
 
+_CYRILLIC_SOUND=str.maketrans({
+    "а":"a","б":"b","в":"v","г":"g","д":"d","е":"e","ё":"e","ж":"j",
+    "з":"z","и":"i","й":"y","к":"k","л":"l","м":"m","н":"n","о":"o",
+    "п":"p","р":"r","с":"s","т":"t","у":"u","ф":"f","х":"h",
+    "ц":"ts","ч":"ch","ш":"sh","щ":"sh","ъ":"","ы":"y","ь":"",
+    "э":"e","ю":"u","я":"a"
+})
+
+def retrieval_sound(value):
+    """Approximate cross-script pronunciation for discovery ONLY."""
+    s=value.casefold()
+    if re.search(r"[а-яё]",s):
+        s=s.translate(_CYRILLIC_SOUND)
+    else:
+        s=re.sub(r"g(?=[eiy])","j",s)
+        s=re.sub(r"c(?=[eiy])","s",s)
+        s=s.replace("ph","f").replace("ck","k")
+        s=re.sub(r"c","k",s)
+    s=re.sub(r"[^a-z]","",s)
+    s=re.sub(r"[aeiouy]","",s)
+    return re.sub(r"(.)\1+",r"\1",s)
+
+
+def observed_script_retrieval(query,cards):
+    """Propose only Latin spellings attested by several independent cards.
+
+    Two disjoint sound anchors are required. No number, unit, or original
+    identity constraint is removed. Ambiguity produces no automatic rewrite.
+    """
+    parts=list(re.finditer(r"[а-яё]+",query,re.I))
+    if len(parts)<2:return "",0
+    qspans=[]
+    for i,first in enumerate(parts):
+        for j in range(i,min(i+3,len(parts))):
+            last=parts[j]
+            if j>i and not query[parts[j-1].end():last.start()].isspace():break
+            key=retrieval_sound(query[first.start():last.end()])
+            if len(key)>=3:qspans.append((i,j,first.start(),last.end(),key))
+    support={}
+    seen=set()
+    for c in cards:
+        url=str(c.get("url") or "")
+        if not url or url in seen:continue
+        seen.add(url)
+        title=str(c.get("title") or c.get("name") or "")[:350]
+        latin=list(re.finditer(r"[a-z]+",title,re.I))
+        actual={}
+        for i,first in enumerate(latin):
+            for j in range(i,min(i+3,len(latin))):
+                last=latin[j]
+                if j>i and not re.fullmatch(r"[\s-]+",title[latin[j-1].end():last.start()]):break
+                phrase=title[first.start():last.end()]
+                key=retrieval_sound(phrase)
+                if len(key)>=3:actual.setdefault(key,set()).add(phrase.casefold())
+        options=[]
+        for i,j,start,end,key in qspans:
+            choices=actual.get(key,set())
+            if len(choices)==1:options.append((i,j,start,end,next(iter(choices))))
+        # Prefer separately observed anchors over concatenated spans. Require two independently
+        # attested anchors rather than a single approximate brand guess.
+        selected=[]
+        occupied=set()
+        used=set()
+        for i,j,start,end,phrase in sorted(options,key=lambda o:(o[1]-o[0]+1,o[0])):
+            indices=set(range(i,j+1))
+            if occupied&indices or phrase in used:continue
+            occupied.update(indices);used.add(phrase)
+            selected.append((start,end,phrase))
+        if len(selected)<2:continue
+        variant=query
+        for start,end,phrase in sorted(selected,reverse=True):
+            variant=variant[:start]+phrase+variant[end:]
+        if not explicit_numbers_preserved(query,variant) or physical_specs(query)!=physical_specs(variant) or general_specs(query)!=general_specs(variant) or capacities(query)!=capacities(variant) or explicit_pack_counts(query)!=explicit_pack_counts(variant):continue
+        support.setdefault(variant,set()).add(url)
+    reliable=[(v,len(u)) for v,u in support.items() if len(u)>=3]
+    return reliable[0] if len(reliable)==1 else ("",0)
+
+
+def remember_script_retrieval(job,shop,cards):
+    shared=job.get("_retrieval_variants")
+    if shared is None or shared.get("query") or job.get("_model_comparison"):return
+    original=job.get("original_query",job["query"])
+    if job["query"]!=original:return
+    sizes=shared.setdefault("sample_sizes",{})
+    previous=sizes.get(shop,0)
+    if len(cards)<3 or (previous and len(cards)-previous<12):return
+    sizes[shop]=len(cards)
+    variant,support=observed_script_retrieval(original,cards)
+    if variant:shared.update(query=variant,source="observed_cross_script",shop=shop,support=support)
+
+
 def effective_catalog_query(job,shop,cards,actual_url=""):
+    remember_script_retrieval(job,shop,cards)
     """Share observed spelling evidence across the active job, not users."""
     shared=job.get("_query_spelling")
     original=job.get("original_query",job["query"])
@@ -310,32 +374,48 @@ def effective_catalog_query(job,shop,cards,actual_url=""):
     return original
 
 
-def explicit_pack_counts(text):
-    return {int(n) for n in re.findall(r"(?<!\d)(\d{1,5})\s*(?:шт(?:ук[аи]?)?|pcs|pieces|ед(?:иниц[аы]?)?)\b",normalize(text))}
-
+from .retail_fast import (explicit_pack_counts, pack_comparison, content_comparison, package_key, pack_price_cutoff_allowed, declared_compatible, purchase_comparison)
 
 def sold_object_relation_conflict(query,title):
-    """Generic direction of sale: the object before 'for' is sold, not its target."""
-    q=normalize(query);t=normalize(title)
-    relation=r"\b(?:для|for|compatible with|совместим\w* с)\b"
-    qr=re.search(relation,q)
-    tr=re.search(r"\b(?:для|for|compatible with|совместим\w* с|с|with|в комплекте с)\b",t)
-    if not tr:return False
-    # If the buyer names an object and its intended target, the object must
-    # appear on the sold-object side, not solely as an included attachment.
-    if qr:
-        object_terms=retail_terms(q[:qr.start()],query=True)
-        before=retail_terms(t[:tr.start()])
-        after=retail_terms(t[tr.end():])
-        return bool(object_terms and object_terms.issubset(after|before) and not object_terms.intersection(before))
-    # A requested object may appear after 'for' in an unrelated listing.
-    if re.match(relation,t[tr.start():]):
-        object_terms=retail_terms(q,query=True)
-        before=retail_terms(t[:tr.start()])
-        after=retail_terms(t[tr.end():])
-        return bool(object_terms and object_terms.issubset(after) and not object_terms.intersection(before))
-    return False
+    """Distinguish the primary sold object from a compatibility target.
 
+    Compare the same grammar-normalized evidence on each side of an explicit
+    relation. Matching a requested feature cannot compensate for the primary
+    object appearing solely as a compatibility target.
+    """
+    q,t=normalize(query),normalize(title)
+    relation=r"\b(?:для|for|compatible with|совместим\w* с)\b"
+    qualifiers=r"\b(?:для|for|compatible with|совместим\w* с|с|со|with|в комплекте с)\b"
+    qr=re.search(qualifiers,q)
+    # When the buyer explicitly asks for an object FOR a target,
+    # an included attachment is not that object sold separately.
+    # Otherwise "with" may be a requested feature, not a conflict.
+    tr=re.search(qualifiers if qr and re.match(relation,q[qr.start():]) else relation,t)
+    if not tr:return False
+    primary=retail_terms(q[:qr.start()] if qr else q,query=True)
+    before=retail_terms(t[:tr.start()])
+    after=retail_terms(t[tr.end():])
+    if not primary:return False
+    missing_before=lexical_missing(primary,before)
+    if not missing_before:return False
+    # A manufacturer or other shared word can appear on both sides of
+    # a relation. It does not establish that the referenced object is sold.
+    if not lexical_missing(primary,after):return True
+    # If the shared manufacturer appears only before the relation, require
+    # a concrete model anchor on the target side, not arbitrary attributes.
+    # This avoids rejecting ordinary purpose statements in product names.
+    if lexical_missing(missing_before,after):return False
+    primary_text=q[:qr.start()] if qr else q
+    pairs=edition_number_pairs(primary_text)
+    if pairs and pairs.issubset(edition_number_pairs(t[tr.end():])) and not pairs.issubset(edition_number_pairs(t[:tr.start()])):
+        return True
+    code=selection_model_code(query)
+    if not code:return False
+    needle=retail_token_sequence(code)
+    def contains(text):
+        tokens=retail_token_sequence(text)
+        return bool(needle and any(tokens[i:i+len(needle)]==needle for i in range(len(tokens)-len(needle)+1)))
+    return contains(primary_text) and contains(t[tr.end():]) and not contains(t[:tr.start()])
 
 def retail_identity_evidence(query, title):
     """Match, missing evidence, or explicit conflict, independently of discovery."""
@@ -346,21 +426,11 @@ def retail_identity_evidence(query, title):
     requested_pack,observed_pack=explicit_pack_counts(query),explicit_pack_counts(title)
     if requested_pack and not requested_pack.issubset(observed_pack):
         return "conflict" if observed_pack else "unknown"
-    # A product sold FOR another product is not the requested object.
-    # Require the requested non-feature identity in the sold-object portion.
-    relation=re.search(r"\b(?:для|совместим\w* с|for|compatible with)\b",ttext)
-    if relation:
-        identity=q-{"wifi","bluetooth","алиса","умная","умный","умное","электрическая","электрический","беспроводной","rgb","matter","zigbee"}
-        identity={w for w in identity if not w.isdecimal()}
-        before=retail_terms(ttext[:relation.start()])
-        after=retail_terms(ttext[relation.end():])
-        if identity and identity.issubset(after|before) and not identity.intersection(before):
-            return "conflict"
     qa,ta=_RETAIL_ACCESSORY.search(qtext),_RETAIL_ACCESSORY.search(ttext)
     if ta and not qa and (ta.start()<40 or re.search(r"\b(?:для|совместим\w* с)\b",ttext[ta.start():])):
         return "conflict"
-    if re.search(r"\b(?:уценка|восстановленный|refurbished|б у)\b",ttext) and not re.search(r"\b(?:уценка|восстановленный|refurbished|б у)\b",qtext):
-        return "conflict"
+    from .retail_fast import item_condition_conflict
+    if item_condition_conflict(query,title):return "conflict"
     if (t&_RETAIL_EDITION)-(q&_RETAIL_EDITION):
         return "conflict"
     requested={**physical_specs(query),**general_specs(query)}
@@ -372,24 +442,22 @@ def retail_identity_evidence(query, title):
         return "conflict"
     if any(not values.issubset(actual.get(kind,set())) for kind,values in requested.items()) or not capacity.issubset(observed):
         return "unknown"
-    return "match" if q.issubset(t) else "unknown"
+    # A matching numeral elsewhere (e.g. pack size or wattage) cannot
+    # supply the number belonging to a requested model edition.
+    if not edition_number_pairs(query).issubset(edition_number_pairs(title)):
+        return "unknown"
+    missing=lexical_missing(q,t)
+    # A literal independent anchor must corroborate grammatical evidence
+    # in a multi-term name; never use phonetic matches as confirmation.
+    return "match" if not missing and (q<=t or len(q)==1 or q&t) else "unknown"
 
 def retail_exact_product(query: str, title: str) -> bool:
     return retail_identity_evidence(query,title)=="match"
 
 def retail_category_conflict(query,title):
-    # Reject only positively identified different sold-object categories.
-    # A missing category in a short title is not grounds for exclusion.
-    categories={
-        "kettle":r"\b(?:электро)?чайник[а-я]*\b|\bkettle\b",
-        "bulb":r"\bлампочк[а-я]*\b|\bламп[аыоуе]\b|\bbulb\b",
-        "vacuum":r"\bпылесос[а-я]*\b",
-        "headphone":r"\bнаушник[а-я]*\b",
-    }
-    def classify(s):
-        return {key for key,pattern in categories.items() if re.search(pattern,normalize(s),re.I)}
-    required,observed=classify(query),classify(title)
-    return bool(len(required)==1 and observed and not required.intersection(observed))
+    # No finite hand-written category catalogue can establish a conflict.
+    # Only explicit relational/identity evidence may reject a product.
+    return sold_object_relation_conflict(query,title)
 
 
 def retail_discovery_candidate(query,title):
@@ -398,7 +466,7 @@ def retail_discovery_candidate(query,title):
     if not title.strip():return True
     if retail_category_conflict(query,title) or retail_identity_evidence(query,title)=="conflict":return False
     q,t=retail_terms(query,query=True),retail_terms(title)
-    return bool(q&t)
+    return bool(q&t) or len(lexical_missing(q,t))<len(q)
 
 def comparison_kind(query):
     """Use global price pruning only for a recognizable concrete model.
@@ -432,7 +500,7 @@ def plausible_listing(query: str, title: str) -> bool:
     t = normalize(title).replace("mini","мини").replace("pro","про")
     accessory = ("чехол", "крепление", "кронштейн", "держатель", "адаптер",
                  "кабель", "защитное стекло", "блок питания", "подставка",
-                 "климатический модуль", "модуль для", "накладка",
+                 "модуль для", "накладка",
                  "аккумулятор", "батарея", "пауэрбанк", "powerbank")
     if any(x in t for x in accessory) and not any(x in q for x in accessory):
         return False
@@ -448,29 +516,64 @@ def plausible_listing(query: str, title: str) -> bool:
 
 def retail_transport_query(query):
     # Retrieval spelling only; the original requested identity remains the gate.
-    phrase=re.sub(r"\b(?:с\s+)?алис(?:ой|ою|а|у|е|ы)\b","Алиса",query,flags=re.I)
-    phrase=re.sub(r"\bwi[\s‐‑–-]*fi\b","Wi-Fi",phrase,flags=re.I)
+    phrase=re.sub(r"\bwi[\s‐‑–-]*fi\b","Wi-Fi",query,flags=re.I)
     return re.sub(r"\s+"," ",phrase).strip()
 
+
+def structured_brand_match(query,card):
+    """Use a real manufacturer field only to supply a missing manufacturer.
+
+    Category descriptions and seller codes never stand in for the sold
+    object, and neither metadata nor a partial word match can override a
+    contradictory title. No stored manufacturer vocabulary is needed.
+    """
+    if card.get("identity_metadata_source")!="product_record":return False
+    title=str(card.get("title",""))
+    brand=normalize(str(card.get("brand") or ""))
+    if not brand or len(brand)>80 or len(brand.split())>5:return False
+    if re.search(r"\b(?:бренд|unknown|verified|original|оригинал)\b",brand):return False
+    if retail_identity_evidence(query,title)!="unknown":return False
+    q=retail_terms(query,query=True);tt=retail_terms(title)
+    bt=retail_terms(brand)
+    # Metadata is a typed manufacturer value: require literal inclusion
+    # of the full manufacturer name in the query, not approximate similarity.
+    if not bt or not bt.issubset(q):return False
+    missing=lexical_missing(q,tt)
+    if not missing or not missing.issubset(bt):return False
+    primary=q-bt
+    if not primary or lexical_missing(primary,tt):return False
+    # Check the object boundary using the query without the brand.
+    # Brand metadata must not turn a compatibility target into a sold item.
+    original=normalize(query)
+    object_query=re.sub(r"(?<!\w)"+re.escape(brand)+r"(?!\w)"," ",original)
+    if sold_object_relation_conflict(object_query,title):return False
+    return retail_identity_evidence(query,title+" "+brand)=="match"
+
+def metadata_retrieval_score(query,card):
+    """Typed first-party fields may prioritize inspection, never reject."""
+    if card.get("identity_metadata_source")!="product_record":return 0
+    q=retail_terms(query,query=True)
+    evidence=retail_terms(" ".join(str(card.get(k) or "") for k in
+                                 ("brand","manufacturer_model","category")))
+    return len(q&evidence)
 
 def retail_card_match(query,card):
     title=str(card.get("title",""))
     context=str(card.get("context",""))
-    if retail_category_conflict(query,title) or semantic_identity._explicit_conflict(query,context):return False
+    from .retail_fast import typed_identity_conflict,typed_script_identity,typed_category_identity
+    if typed_identity_conflict(query,card) or retail_category_conflict(query,title) or semantic_identity._explicit_conflict(query,context):return False
     q=retail_terms(query,query=True)
-    c=normalize(context)
     combined=normalize(title+" "+context)
-    if "wifi" in q and re.search(r"\b(?:без|нет|не поддерживает|не работает с|не совместим с)\s+(?:wi\s*fi|вай\s*фай)\b",combined):return False
-    if "алиса" in q and re.search(r"\b(?:без|нет|не поддерживает|не работает с|не совместим с)\s+(?:яндекс\s+)?алис[а-я]*\b",combined):return False
-    if retail_exact_product(query,title):return True
-    # Missing features may be evidenced by the same product's listing or
-    # detail text. Never use context to substitute brand, model or dimensions.
-    if comparison_kind(query)!="selection" or retail_identity_evidence(query,title)=="conflict":return False
-    missing=q-retail_terms(title)
-    if not missing or not missing.issubset({"алиса","wifi"}):return False
-    if "алиса" in missing and not re.search(r"\b(?:работает с|совместим[а-я]* с|поддерживает|поддержка|управление через|голосовой помощник|голосов[а-я]* управлен[а-я]* через)\s+(?:яндекс\s+)?алис[а-я]*\b",c):return False
-    if "wifi" in missing and not re.search(r"\b(?:wi\s*fi|вай\s*фай)\b",c):return False
-    return True
+    # Apply negative relation evidence to requested tokens, independent
+    # of the name of the supported item or feature.
+    negatives=re.findall(r"\b(?:без|нет|не поддерживает|не работает с|не совместим\w* с)\s+([^\W_]+)",combined)
+    if any(grammatical_equivalent(term,n) for term in q for n in negatives):return False
+    structural=retail_identity_evidence(query,title)
+    if structural=="match":return True
+    if structural=="conflict":return False
+    if structured_brand_match(query,card) or typed_script_identity(query,card) or typed_category_identity(query,card):return True
+    from .retail_fast import explicit_feature_identity
+    return explicit_feature_identity(query,card)
 
 
 def strong_retail_listing_identity(query, card):
@@ -591,7 +694,7 @@ def start_job(query: str, shops: list[str], *, max_days: int = 3, allow_late: bo
         "markets": {s: {"state": "pending", "candidates": 0, "checked": 0,
                         "coverage_complete": False, "message": "", "audit": {}}
                     for s in shops},
-        "offers": [], "_observed_catalog": {}, "errors": [], "timings": {},
+        "offers": [], "_unresolved_catalog": {}, "_observed_catalog": {}, "errors": [], "timings": {},
     }
     JOBS[job_id] = job
     TASKS[job_id] = asyncio.create_task(run_job(job))
@@ -616,7 +719,7 @@ async def run_market(job: dict, shop_id: str):
         from .ozon_mcp import run_ozon_mcp
         from .retail_fast import run_ozon_progressive
         original=job["query"]
-        transport=retail_transport_query(original)
+        transport=retail_transport_query(job.get("_transport_query") or original)
         def current_identity():
             # The retrieval phrase may omit a noun, but the identity gate
             # must retain it. A corroborated spelling correction arriving
@@ -629,9 +732,11 @@ async def run_market(job: dict, shop_id: str):
         await run_ozon_progressive(variant,state,matches,run_ozon_mcp)
         alternate=capacity_variant(transport)
         # A product-independent rewrite, never a table of named products.
-        if not job.get("_model_comparison") and state.get("state")=="partial" and not any(o.get("market_id")=="ozon" for o in job["offers"]) and job["state"]=="running" and alternate==transport:
+        if not job.get("_transport_query") and not job.get("_model_comparison") and state.get("state")=="partial" and not any(o.get("market_id")=="ozon" for o in job["offers"]) and job["state"]=="running" and alternate==transport:
             variants=await alternate_search_phrases(original)
             if variants:alternate=variants[0]
+            elif job.get("_retrieval_variants",{}).get("query"):
+                alternate=job["_retrieval_variants"]["query"]
             elif mode=="auto" and state.get("audit",{}).get("scanned",0) and not state.get("audit",{}).get("candidates",0):
                 # Search by observed spelling/name only when the original
                 # catalog was accessible but the strict worker found no match.
@@ -691,8 +796,11 @@ async def run_parallel_retail(job,shop_id,endpoint,deep_runner=None):
     state=job["markets"][shop_id]
     initial=dict(state)
     shared_cards={}
+    catalog_tasks={} if not endpoint else None
+    rejected_urls=job.setdefault("_identity_rejected_urls",{}).setdefault(shop_id,set())
     engines={name:{**job,"markets":{shop_id:{**initial,"checked":0,"audit":{}}},"offers":[],"errors":[],
-                   "_shared_offers":job["offers"],"_fast_catalog_cards":shared_cards} for name in ("fast","deep")}
+                   "_shared_offers":job["offers"],"_fast_catalog_cards":shared_cards,
+                   "_public_catalog_tasks":catalog_tasks} for name in ("fast","deep")}
     policy=job.get("policy",{})
     max_days=policy.get("max_days",3)
     discount=policy.get("discount_percent",20)
@@ -700,7 +808,7 @@ async def run_parallel_retail(job,shop_id,endpoint,deep_runner=None):
         items=[]
         for branch in engines.values():
             for o in branch["offers"]:
-                if o.get("market_id")!=shop_id:continue
+                if o.get("market_id")!=shop_id or canonical(o.get("url") or "") in rejected_urls:continue
                 x=dict(o)
                 if type(x.get("delivery_days")) is not int:
                     x["delivery_days"]=days(x.get("delivery"))
@@ -732,6 +840,7 @@ async def run_parallel_retail(job,shop_id,endpoint,deep_runner=None):
                             "engine_states":{k:x.get("state") for k,x in snapshots.items()},
                             "engine_phases":{k:x.get("phase") for k,x in snapshots.items()},
                             "engine_failures":{k:x.get("failure_type") for k,x in snapshots.items() if x.get("failure_type")},
+                            "engine_diagnostics":{k:x.get("audit",{}).get("failure_code") for k,x in snapshots.items() if x.get("audit",{}).get("failure_code")},
                             "engine_listing_counts":{k:{field:x[field] for field in ("matching_cards","listing_identity_matches","listing_timely_matches","listing_late_matches","listing_unknown_delivery_matches","auto_discovery_seconds","identity_ai_checked","detail_total") if field in x} for k,x in snapshots.items()},
                             "coverageComplete":False},
                      message=f"Найдено предложений: {len(eligible)}" if finished else "Быстрый и расширенный поиск")
@@ -795,11 +904,14 @@ async def run_browser_fallback(job,shop_id):
         state["best_verified"]=min((o["price"] for o in survivors if o.get("verified_detail")),default=0)
         if survivors:state["state"]="partial"
 
+from .retail_fast import typed_model_key, typed_model_candidate, reconcile_typed_model
+
 def merge_market_offers(job,shop_id):
     from .retail_fast import days
     unique={}
     for o in job["offers"]:
         if o.get("market_id")!=shop_id:continue
+        if canonical(o.get("url") or "") in job.get("_identity_rejected_urls",{}).get(shop_id,set()):continue
         if not isinstance(o.get("delivery_days"),int):
             o["delivery_days"]=days(o.get("delivery"))
         key=o.get("url")
@@ -829,15 +941,31 @@ def selection_model_code(title):
 
 
 def selection_model_brand(seed, code, offers):
-    for o in [seed]+[o for o in offers if selection_model_code(o.get("title"))==code]:
+    from .retail_fast import same_selection_identity
+    for o in [seed]+[o for o in offers if same_selection_identity(seed,o)]:
         brand=str(o.get("brand") or "").strip()
         if brand and not re.search(r"бренд|verified|unknown",brand,re.I):return brand
         title=str(o.get("title",""))
-        # Only infer a manufacturer from a known unambiguous title token.
-        for name in ("Polaris","Redmond","Яндекс","Yandex","Samsung","Philips","Xiaomi","Bosch","Tefal","Kitfort"):
-            if re.search(r"(?<!\w)"+re.escape(name)+r"(?!\w)",title,re.I):
-                return "Яндекс" if name=="Yandex" else name
+        # No catalogue of guessed brands. Only explicit observed metadata
+        # can identify a manufacturer. An absent brand remains unknown.
     return ""
+
+
+def observed_model_retrieval_phrase(seed,code,offers):
+    """Reuse an observed title fragment for search, not manufacturer inference."""
+    brand=selection_model_brand(seed,code,offers)
+    if brand:return brand+" "+code
+    # Code formatting may vary in the actual title. Only reuse the directly
+    # adjacent Latin word, never an invented brand or a distant description.
+    parts=re.findall(r"[A-Z]+|[0-9]+",code.upper())
+    if not parts:return code
+    pattern=r"(?<![A-Z0-9])"+r"[\s‐‑–—-]*".join(re.escape(part) for part in parts)+r"(?![A-Z0-9])"
+    title=str(seed.get("title",""))
+    matches=list(re.finditer(pattern,title,re.I|re.ASCII))
+    if len(matches)!=1:return code
+    before=title[:matches[0].start()]
+    word=re.search(r"(?<![A-Za-z0-9])([A-Za-z][A-Za-z-]{1,39})\s+$",before)
+    return word.group(1)+" "+code if word else code
 
 
 def exact_discovered_listing(original, code, title):
@@ -845,10 +973,9 @@ def exact_discovered_listing(original, code, title):
     t=normalize(title)
     if _RETAIL_ACCESSORY.search(t) or re.search(r"\b(?:аппликаци[яию]|наклейк[аиу]|арматур[а-я]*|запчаст[а-яь]*)\b",t):return False
     if retail_identity_evidence(original,title)=="conflict":return False
-    # Require the sold product category, not just a matching code on a part.
-    categories={"чайник","лампочка","колонка","пылесос","смартфон","наушник"}
-    required=retail_terms(original,query=True)&categories
-    return not required or bool(required&retail_terms(title))
+    # A model code is useful only with positive identity evidence. Unknown
+    # category/feature equivalence must not become a confirmed match.
+    return retail_identity_evidence(original,title)=="match"
 
 
 async def acquire_retail_browser(job,market):
@@ -873,6 +1000,7 @@ async def wb_discovered_listing_search(branch, code, original):
 
 
 async def retail_discovered_listing_search(branch, shop, code, original):
+    from .retail_fast import trusted_detail_price
     from .retail_fast import candidates, offer, days, listing_audit, amount
     state=branch["markets"][shop]
     market=SHOP_IDS[shop]
@@ -889,15 +1017,13 @@ async def retail_discovered_listing_search(branch, shop, code, original):
     matching_cache={}
     last_publication=None
     reused_matches=0
-    def card_match(q,c):
-        if not matches(q,c.get("title","")):return False
-        return not semantic_identity._explicit_conflict(original,str(c.get("context","")))
+    def card_match(q,c):return discovered_card_match({**branch,"query":original},code,c,target_query=branch["query"])
     def rows_now():
         nonlocal reused_matches
         rows=[]
         for u,c in ledger.items():
             if u in rejected:continue
-            signature=tuple(c.get(k) for k in ("title","context","price","delivery_hint","source","brand","model","price_condition"))
+            signature=tuple(c.get(k) for k in ("title","context","price","delivery_hint","source","brand","model","manufacturer_model","category","identity_metadata_source","pack_count","net_mass_g","net_volume_ml","compatible_models","price_condition","price_scope"))
             prior=matching_cache.get(u)
             if prior is None or prior[0]!=signature:
                 prior=(signature,bool(candidates([c],branch["query"],market,matches,card_matches=card_match)))
@@ -966,7 +1092,7 @@ async def retail_discovered_listing_search(branch, shop, code, original):
                 rejected.add(u)
                 branch["offers"][:]=[o for o in branch["offers"] if o.get("url")!=u]
                 continue
-            if matches(branch["query"],title) and amount(page.get("primary_price")) and days(page.get("detail_delivery")) is not None:
+            if card_match(branch["query"],{**page,"title":title,"context":page.get("detail_text") or page.get("text","")}) and trusted_detail_price(shop,page) and days(page.get("detail_delivery")) is not None:
                 confirmed[u]=offer(shop,c,True,page)
                 observe([],False)
         observe([],False)
@@ -983,43 +1109,7 @@ async def retail_discovered_listing_search(branch, shop, code, original):
         state["coverage_complete"]=False
 
 
-def reconcile_discovered_listings(job):
-    """Reuse the original shop ledger before launching another model query.
-    A known compatible model is identified elsewhere by positive evidence;
-    the local card must still identify the same model/category without conflict.
-    """
-    from .retail_fast import candidates,offer,days
-    ledgers=job.get("_listing_ledgers",{})
-    seen=job.setdefault("_ledger_reconciled",set())
-    max_days=job.get("policy",{}).get("max_days",3)
-    for shop,query,code in selection_model_targets(job):
-        cards=ledgers.get(shop)
-        if not cards or (shop,code) in seen:continue
-        seen.add((shop,code))
-        def matches(q,title):return exact_discovered_listing(job["query"],code,title)
-        rows=candidates(cards,query,SHOP_IDS[shop],matches,
-            card_matches=lambda q,c:matches(q,c.get("title","")) and
-            not semantic_identity._explicit_conflict(job["query"],str(c.get("context",""))))
-        timely=[c for c in rows if (d:=days(c.get("delivery_hint"))) is not None and 0<=d<=max_days]
-        late=[c for c in rows if (d:=days(c.get("delivery_hint"))) is not None and d>max_days]
-        picks=timely[:1]+late[:1]
-        if timely:
-            fastest=min(timely,key=lambda c:(days(c.get("delivery_hint")),c["price"]))
-            if days(fastest.get("delivery_hint"))<days(timely[0].get("delivery_hint")):picks.append(fastest)
-        # A contradicted/checked product must not be reintroduced by the raw
-        # listing cache. The positive card evidence remains listing-only.
-        detail=job.get("_detail_cache",{}).get(shop,{})
-        existing={o.get("url") for o in job["offers"] if o.get("market_id")==shop}
-        reused=0
-        for c in picks:
-            if c["url"] in existing or c["url"] in detail:continue
-            job["offers"].append({**offer(shop,c),"matched_selection_model":code})
-            reused+=1
-        if reused:
-            merge_market_offers(job,shop)
-            audit=job["markets"][shop].setdefault("audit",{})
-            audit["reused_model_listings"]=audit.get("reused_model_listings",0)+reused
-
+from .retail_fast import reconcile_discovered_listings, discovered_card_match
 
 def selection_model_targets(job):
     """Compare each independently identified model on every missing selected shop."""
@@ -1032,17 +1122,18 @@ def selection_model_targets(job):
     seen=set()
     for seed in candidates:
         code=selection_model_code(seed.get("title"))
-        if not code or code in seen:continue
-        seen.add(code)
-        brand=selection_model_brand(seed,code,job["offers"])
-        query=(brand+" "+code).strip()
-        existing={o["market_id"] for o in job["offers"] if selection_model_code(o.get("title"))==code
+        from .retail_fast import selection_identity_key,same_selection_identity
+        identity=selection_identity_key(seed)
+        if not code or not identity or identity in seen:continue
+        seen.add(identity)
+        query=observed_model_retrieval_phrase(seed,code,job["offers"])
+        existing={o["market_id"] for o in job["offers"] if same_selection_identity(seed,o)
                   and type(o.get("delivery_days")) is int and 0<=o["delivery_days"]<=max_days}
         targets.extend((shop,query,code) for shop in job["shops"]
                        if shop not in existing)
     # First restore wholly missing marketplaces; then compare other models.
     populated={o.get("market_id") for o in candidates}
-    return sorted(targets,key=lambda t:t[0] in populated)
+    return sorted(set(targets),key=lambda t:(t[0] in populated,targets.index(t)))
 
 
 async def compare_discovered_model(job, targets=None):
@@ -1056,7 +1147,7 @@ async def compare_discovered_model(job, targets=None):
                 "markets":{shop:{**state,"checked":0,"audit":{}}}}
         def publish(offers):
             matched=[{**o,"matched_selection_model":code} for o in offers
-                     if o.get("market_id")==shop and exact_discovered_listing(job["query"],code,str(o.get("title","")))]
+                     if o.get("market_id")==shop and discovered_card_match(job,code,o,target_query=query)]
             job["offers"].extend(matched)
             merge_market_offers(job,shop)
         branch["_publish_model_offers"]=publish
@@ -1075,8 +1166,7 @@ async def compare_discovered_model(job, targets=None):
         finally:
             result=branch["markets"][shop]
             matched=[{**o,"matched_selection_model":code} for o in branch["offers"]
-                     if o.get("market_id")==shop and selection_model_code(o.get("title"))==code
-                     and exact_discovered_listing(job["query"],code,str(o.get("title","")))
+                     if o.get("market_id")==shop and discovered_card_match(job,code,o,target_query=query)
                      and not _RETAIL_ACCESSORY.search(normalize(str(o.get("title",""))))
                      and not re.search(r"\b(?:аппликаци[яию]|наклейк[аиу]|запчасть)\b",normalize(str(o.get("title",""))))]
             job["offers"].extend(matched)
@@ -1135,8 +1225,9 @@ def selection_late_price_worth_showing(job, price, reference):
 def selection_model_reference(job, card, max_days, shop_id=None):
     code=selection_model_code(card.get("title"))
     if not code:return 0
+    from .retail_fast import same_selection_identity
     return min((o["price"] for o in job.get("offers",[])+job.get("_shared_offers",[])
-                if selection_model_code(o.get("title"))==code
+                if same_selection_identity(o,card)
                 and (shop_id is None or o.get("market_id")==shop_id)
                 and type(o.get("delivery_days")) is int and 0<=o["delivery_days"]<=max_days
                 and type(o.get("price")) in (int,float) and o["price"]>0),default=0)
@@ -1163,14 +1254,16 @@ def selection_detail_dominated(job, card, shop_id):
     price=card.get("price") or 0
     d=days(card.get("delivery_hint"))
     if not code or not price or d is None:return False
+    from .retail_fast import same_selection_identity
     return any(o.get("market_id")==shop_id and o.get("url")!=card.get("url")
-               and selection_model_code(o.get("title"))==code
+               and same_selection_identity(o,card)
                and type(o.get("delivery_days")) is int and o["delivery_days"]<=d
                and o.get("price",0)>0 and price>o["price"]*1.05
                for o in job.get("offers",[]))
 
 
 def selection_visible_offers(job, offers):
+    from .retail_fast import same_selection_identity
     policy=job.get("policy",{})
     max_days=policy.get("max_days",3)
     reference=selection_price_reference(job,max_days)
@@ -1184,14 +1277,19 @@ def selection_visible_offers(job, offers):
         if not code:
             keep.append(o)
             continue
-        key=(code,o.get("market_id"))
+        from .retail_fast import selection_identity_key
+        identity=selection_identity_key(o)
+        if identity is None:
+            keep.append(o)
+            continue
+        key=(identity,o.get("market_id"))
         comparison.setdefault(key,[]).append(o)
     for group in comparison.values():
         cheapest=min(group,key=lambda o:(o["price"],o["delivery_days"]))
         fastest=min(group,key=lambda o:(o["delivery_days"],o["price"]))
         keep.append(cheapest)
         if fastest["delivery_days"]<cheapest["delivery_days"] and not any(
-                o is not fastest and selection_model_code(o.get("title"))==selection_model_code(fastest.get("title"))
+                o is not fastest and same_selection_identity(o,fastest)
                 and o["price"]<=fastest["price"] and o["delivery_days"]<=fastest["delivery_days"]
                 and (o["price"]<fastest["price"] or o["delivery_days"]<fastest["delivery_days"])
                 for o in timely):
@@ -1200,7 +1298,7 @@ def selection_visible_offers(job, offers):
     for o in offers:
         if type(o.get("delivery_days")) is not int or o["delivery_days"]<=max_days:continue
         own=selection_model_reference(job,o,max_days)
-        if selection_late_price_worth_showing(job,o["price"],own or reference):late.append(o)
+        if selection_late_price_worth_showing(job,o["price"],own or (reference if pack_price_cutoff_allowed(job.get("query",""),o) else 0)):late.append(o)
     return keep+late
 
 
@@ -1217,6 +1315,7 @@ def shared_verified_frontier(job, shop_id, max_days):
             continue
         if source==shop_id or source not in ("ozon","wb","ym"):
             continue
+        if not pack_price_cutoff_allowed(job.get("query",""),o):continue
         d=o.get("delivery_days")
         p=o.get("price")
         if not o.get("verified_detail") or type(d) is not int or not 0<=d<=max_days:
@@ -1255,7 +1354,7 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True,url_p
     Bound automatic scanning only after a confirmed external price and
     repeated observations without a new competitive candidate.
     """
-    from .retail_fast import candidates,offer,days,publishable,observe_catalog_card
+    from .retail_fast import candidates,offer,days,publishable,retain_comparison_candidate,observe_catalog_card
     market=SHOP_IDS[shop_id]
     max_days=job.get("policy",{}).get("max_days",3)
     seen=set()
@@ -1263,9 +1362,8 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True,url_p
     reference_started=None
     identity_cache={}
     last_query=job["query"]
-    discovery_started=None
     def observe(cards,sorted_confirmed):
-        nonlocal quiet,reference_started,last_query,discovery_started
+        nonlocal quiet,reference_started,last_query
         if job["state"]!="running":return True
         effective=effective_catalog_query(job,shop_id,cards,url_provider() if url_provider else "")
         if effective!=last_query:
@@ -1276,7 +1374,7 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True,url_p
         rows=[]
         for c in cards:
             u=c.get("url","")
-            sig=tuple(c.get(k) for k in ("title","context","price","delivery_hint","source","brand","model","price_condition"))
+            sig=tuple(c.get(k) for k in ("title","context","price","delivery_hint","source","brand","model","manufacturer_model","category","identity_metadata_source","pack_count","net_mass_g","net_volume_ml","compatible_models","price_condition"))
             prior=identity_cache.get(u)
             if prior is None or prior[0]!=sig:
                 observe_catalog_card(job,shop_id,c)
@@ -1284,6 +1382,12 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True,url_p
                               and strong_retail_listing_identity(effective,c))
                 prior=(sig,accepted)
                 identity_cache[u]=prior
+                if not accepted:
+                    retain_comparison_candidate(job,shop_id,c,effective)
+                    old=provisional.get(u)
+                    if old and not old.get("verified_detail"):
+                        provisional.pop(u,None)
+                        if old in job["offers"]:job["offers"].remove(old)
             if prior[1]:rows.append(c)
         rows.sort(key=lambda c:c["price"])
         timely=publishable(rows,max_days,False)
@@ -1294,14 +1398,15 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True,url_p
                       (selection_late_price_worth_showing(job,c.get("price"),selection_model_reference(job,c,max_days) or reference)
                        if d>max_days else True)]
             # Keep the cheapest local listing for every reliably identified model.
+            from .retail_fast import selection_identity_key
             best_by_model={}
             independent=[]
             for c in selected:
-                code=selection_model_code(c.get("title"))
-                if not code:
+                identity=selection_identity_key(c)
+                if identity is None:
                     independent.append(c)
                     continue
-                key=(code,days(c.get("delivery_hint"))>max_days)
+                key=(identity,days(c.get("delivery_hint"))>max_days)
                 if key not in best_by_model or c["price"]<best_by_model[key]["price"]:best_by_model[key]=c
             selected=independent+list(best_by_model.values())
         else:
@@ -1324,23 +1429,11 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True,url_p
         state["listing_unknown_delivery_matches"]=sum(days(c.get("delivery_hint")) is None for c in rows)
         if probe is not None:probe(rows,effective)
         if not bounded:return False
-        if job.get("policy",{}).get("search_mode")=="auto" and cards:
-            now=time.monotonic()
-            if discovery_started is None:discovery_started=now
-            spent=now-discovery_started
-            # Reserve detail-verification time even when the catalog keeps
-            # growing. This is a discovery slice, not evidence of exhaustion.
-            # No fixed number of products is treated as complete coverage.
-            q=retail_terms(effective,query=True)
-            promising=any(retail_discovery_candidate(effective,c.get("title",""))
-                          and len(q&retail_terms(c.get("title","")))>=min(2,len(q))
-                          and (days(c.get("delivery_hint")) is None or days(c.get("delivery_hint"))<=max_days)
-                          for c in cards)
-            if (spent>=6 and (timely or promising)) or spent>=12:
-                state["auto_discovery_slice"]=True
-                state["auto_discovery_seconds"]=round(spent,3)
-                return True
-        if selection_search(job):return False
+        # A growing catalog or an unknown delivery estimate is not a
+        # stopping condition. First results are already published above;
+        # discovery continues to storefront exhaustion or evidence-based
+        # price convergence, never a fixed elapsed-time slice.
+        if selection_search(job) or any(not pack_price_cutoff_allowed(effective,c) for c in cards):return False
         reference=shared_verified_frontier(job,shop_id,max_days)
         if not reference and job.get("policy",{}).get("search_mode")=="auto" and timely and sorted_confirmed:
             # First-party listing price is a local discovery frontier, not a
@@ -1376,7 +1469,8 @@ async def run_deep_market(job:dict,shop_id:str):
     state=job["markets"][shop_id]
     state["state"]="searching"
     state["phase"]="deep"
-    url = MARKETS[market]["search"].format(q=quote(retail_transport_query(retail_query_phrase(job["query"])) if shop_id in ("wb","ym") else job["query"]))
+    transport_query=job.get("_transport_query") or job["query"]
+    url = MARKETS[market]["search"].format(q=quote(retail_transport_query(retail_query_phrase(transport_query)) if shop_id in ("wb","ym") else transport_query))
     engine=None
     owned=False
     stream_retail=shop_id in ("wb","ym")
@@ -1400,7 +1494,8 @@ async def run_deep_market(job:dict,shop_id:str):
         if page.get("state")!="ok":return
         heading=str(page.get("heading") or "")
         context=str(page.get("detail_text") or page.get("text") or "")[:1800]
-        if not strong_retail_listing_identity(effective,{"title":heading,"context":context}):return
+        detail_card={**page,"title":heading,"context":context}
+        if not strong_retail_listing_identity(effective,detail_card):return
         # Independently verified amount and date must belong to this product.
         # YM metadata is not a verified checkout price; retain it in the cache
         # for the normal reconciliation instead of making a stronger claim.
@@ -1412,9 +1507,8 @@ async def run_deep_market(job:dict,shop_id:str):
         if card.get("price_condition") and amount(card.get("price"))!=amount(page["primary_price"]):return
         ai_checked=False
         if semantic_identity.enabled(shop_id) and not selection_search(job):
-            decisions=await semantic_identity.assess(effective,[{"title":heading,"context":context}])
-            if decisions!=["match"]:return
-            ai_checked=True
+            try:ai_checked=(await semantic_identity.assess(effective,[detail_card]))==["match"]
+            except Exception:early_stats["semantic_unavailable"]=True
         x=offer(shop_id,card,verified=True,detail=page)
         x.update(delivery_verified=True,identity_verified_ai=ai_checked)
         old=provisional.get(x["url"])
@@ -1445,6 +1539,9 @@ async def run_deep_market(job:dict,shop_id:str):
             job={**job,"query":corrected}
             url=MARKETS[market]["search"].format(q=quote(retail_transport_query(retail_query_phrase(corrected))))
             state["started_with_observed_correction"]=True
+        if job.get("_public_catalog_tasks") is not None:
+            from .retail_fast import reuse_public_catalog
+            engine.public_catalog_fallback=lambda u:reuse_public_catalog(job,u)
         engine.listing_observer=retail_listing_observer(job,shop_id,state,provisional,bounded=auto_retail,
                     url_provider=lambda:getattr(engine,"listing_effective_url",""),probe=schedule_early) if stream_retail else None
         if auto_retail:
@@ -1461,10 +1558,7 @@ async def run_deep_market(job:dict,shop_id:str):
         audit["browser_reused"]=not owned and bool(job.get("_model_comparison"))
         audit["early_detail"]=dict(early_stats)
         state["audit"] = audit
-        if state.get("auto_discovery_slice"):
-            audit["discovery_slice_seconds"]=state["auto_discovery_seconds"]
-            audit["discovery_slice_partial"]=True
-        state["coverage_complete"] = bool(listing.get("coverage_complete", False)) and not state.get("auto_discovery_slice",False)
+        state["coverage_complete"] = bool(listing.get("coverage_complete", False))
         state["candidates"] = len(listing.get("links", []))
         state["message"] = listing.get("diagnostic","")[:180]
         # Chromium may have captured genuine DOM/JSON products before a later
@@ -1534,9 +1628,9 @@ async def run_deep_market(job:dict,shop_id:str):
         # Preserve the entire ledger, even cards whose search snippets are
         # truncated or whose price is missing. Only likely accessories can be
         # skipped without requesting another product page.
-        candidates = [card for card in all_cards
-                      if card.get("url") and (retail_discovery_candidate if shop_id in ("wb","ym") else plausible_listing)(job["query"],
-                                                               card.get("title",""))]
+        from .retail_fast import eligible_for_inspection
+        candidates = [card for card in all_cards if card.get("url") and
+                      (eligible_for_inspection(job["query"],card) if stream_retail else plausible_listing(job["query"],card.get("title","")))]
         def delivery_days(card):
             if shop_id in ("wb","ym"):
                 # Reuse the strict calendar parser; ranges and past dates are
@@ -1563,6 +1657,15 @@ async def run_deep_market(job:dict,shop_id:str):
                     return (day-today).days
                 except ValueError:pass
             return None
+        # Taxonomy is optional; use it only to prioritize inspection within
+        # the existing evidence tier, never to accept or exclude any card.
+        taxonomy=job.get("_taxonomy_index")
+        taxonomy_context={}
+        if taxonomy is not None:
+            from .product_taxonomy import inspection_context,inspection_category_score
+            taxonomy_context=inspection_context(taxonomy,job["query"],[
+                c for c in all_cards if strong_retail_listing_identity(job["query"],c)])
+            state["audit"]["taxonomy_context"]=taxonomy_context
         def priority(c):
             days=delivery_days(c)
             evidence=retail_card_match(job["query"],c) if stream_retail else identity_match(job["query"],c.get("title",""))
@@ -1573,9 +1676,15 @@ async def run_deep_market(job:dict,shop_id:str):
                 # without positive evidence or mark the search exhaustive.
                 q=retail_terms(job["query"],query=True)
                 title_terms=retail_terms(c.get("title",""))
-                rank=0 if evidence else 1 if len(q&title_terms)>=min(2,len(q)) else 2
+                rank=0 if evidence else 1 if len(q&title_terms)>=min(2,len(q)) or metadata_retrieval_score(job["query"],c)>=2 else 2
+            native=c.get("native_rank")
+            native= native if type(native) is int and native>=0 else 10**9
+            # Native relevance determines which unresolved product to inspect
+            # first; it never confirms identity or establishes a price cutoff.
             return (0 if days is not None and days<=job.get("policy",{}).get("max_days",3) else 1 if days is None else 2,
-                    rank,not bool(c.get("price",0)),c.get("price",0) or 10**12,c["url"])
+                    0 if evidence else 1,rank,native if not evidence else 0,
+                    not bool(c.get("price",0)),c.get("price",0) or 10**12,
+                    -inspection_category_score(taxonomy,taxonomy_context,c) if taxonomy is not None else 0,c["url"])
         # First verify cheap timely offers on WB, rather than spending the
         # entire detail-access budget on suspicious late-delivery cards.
         # Keep late offers for the configured discount exception.
@@ -1600,8 +1709,9 @@ async def run_deep_market(job:dict,shop_id:str):
                 return
             if not (retail_card_match(job["query"],card) if stream_retail else identity_match(job["query"],card.get("title",""))):
                 return
+            from .retail_fast import purchase_metadata
             image=str(card.get("image_url",""))
-            offer={"market_id":shop_id,"title":str(card.get("title",""))[:240],
+            offer={**purchase_metadata(card),"market_id":shop_id,"title":str(card.get("title",""))[:240],
                    "url":link,"price":price,"listing_price":price,
                    "brand":str(card.get("brand") or "")[:120], "model":str(card.get("model") or "")[:120],
                    "image_url":image[:900] if image.startswith("https://") else "",
@@ -1635,7 +1745,7 @@ async def run_deep_market(job:dict,shop_id:str):
                     elif auto_retail:
                         reference=shared_verified_frontier(job,shop_id,job.get("policy",{}).get("max_days",3))
                         if reference:
-                            batch=[c for c in batch if not c.get("price") or c["price"]<=reference[0]*1.05]
+                            batch=[c for c in batch if not pack_price_cutoff_allowed(job["query"],c) or not c.get("price") or c["price"]<=reference[0]*1.05]
                     if auto_retail and not job.get("policy",{}).get("allow_late",False):
                         batch=[c for c in batch if delivery_days(c) is None or delivery_days(c)<=job.get("policy",{}).get("max_days",3)]
                     if not batch:continue
@@ -1680,13 +1790,17 @@ async def run_deep_market(job:dict,shop_id:str):
                 candidates = [card for card in candidates
                               if decisions.get(card["url"]) != "reject" or (shop_id in ("wb","ym") and not semantic_identity._explicit_conflict(job["query"],str(card.get("context",""))))]
             except Exception as exc:
-                # Do not silently revert to title matching when AI was required.
                 state["identity_ai_state"] = "unavailable"
                 state["identity_ai_error"] = type(exc).__name__
                 state["coverage_complete"] = False
-                state["state"] = "partial"
-                state["message"] = "Локальная ИИ-проверка не запустилась"
-                return
+                if not stream_retail:
+                    state["state"]="partial"
+                    state["message"]="Локальная ИИ-проверка не запустилась"
+                    return
+                # Qualified structural/typed evidence remains independent
+                # of the unqualified optional classifier. Unknowns stay unknown.
+                semantic=False
+                decisions.clear()
         state["audit"]["identity_seconds"]=round(time.monotonic()-identity_started,3)
         detail_started=time.monotonic()
         state["state"] = "checking"
@@ -1768,13 +1882,14 @@ async def run_deep_market(job:dict,shop_id:str):
                 # A cross-store reference only skips expensive DETAIL visits,
                 # after at least one local on-time observation was inspected.
                 # Keep cheaper/unknown-price candidates and all late-policy checks.
-                if shared and local and (d is None or d<=max_days) and price>max(shared[0],local)*1.05:
+                comparable_pack=pack_price_cutoff_allowed(job["query"],candidate)
+                if comparable_pack and shared and local and (d is None or d<=max_days) and price>max(shared[0],local)*1.05:
                     shared_pruned+=1
                     pruned+=1
                     continue
                 # Listing prices can change: use a 5% tolerance and report
                 # the heuristic explicitly rather than claim full coverage.
-                if ceiling and price>ceiling*1.05:
+                if comparable_pack and ceiling and price>ceiling*1.05:
                     pruned+=1
                     continue
                 # Do not prune by the absolute minimum: a more expensive
@@ -1829,7 +1944,14 @@ async def run_deep_market(job:dict,shop_id:str):
                     isinstance(page,dict) and page.get("state")=="ok")
                 detail_title = ((page.get("heading") or page.get("title") or "")
                                 if detail_accessible else "")
-                detail_match = detail_accessible and (retail_card_match(job["query"],{"title":detail_title,"context":str(page.get("detail_text") or page.get("text") or "")[:1800]}) if stream_retail else identity_match(job["query"],detail_title))
+                detail_card = {**page,"title":detail_title,
+                               "context":str(page.get("detail_text") or page.get("text",""))[:1800]} if detail_accessible else {}
+                detail_match = detail_accessible and (retail_card_match(job["query"],detail_card) if stream_retail else identity_match(job["query"],detail_title))
+                if stream_retail and detail_accessible and not detail_match:
+                    from .retail_fast import trusted_detail_price,retain_comparison_candidate
+                    if trusted_detail_price(shop_id,page):
+                        retain_comparison_candidate(job,shop_id,{**detail_card,"url":candidate["url"],"price":page["primary_price"],
+                            "delivery_hint":page.get("detail_delivery"),"image_url":page.get("primary_image")},job["query"],verified_detail=True)
                 if shop_id=="wb" and len(detail_evidence)<30 and not detail_pages_unavailable:
                     data=page if isinstance(page,dict) else {}
                     detail_evidence.append({"url":candidate["url"],"listing_price":candidate.get("price"),
@@ -1852,6 +1974,17 @@ async def run_deep_market(job:dict,shop_id:str):
                     meaningful_detail_heading(page.get("heading")) or
                     (meaningful_detail_heading(detail_title) and not generic_title and
                      (shop_id!="wb" or page.get("primary_price"))))
+                from .retail_fast import typed_identity_conflict
+                if stream_retail and detail_identity_seen and (
+                    retail_identity_evidence(job["query"],detail_title)=="conflict" or
+                    typed_identity_conflict(job["query"],detail_card) or
+                    semantic_identity._explicit_conflict(job["query"],detail_card.get("context",""))):
+                    url=canonical(candidate["url"])
+                    job.setdefault("_identity_rejected_urls",{}).setdefault(shop_id,set()).add(url)
+                    old=provisional.pop(candidate["url"],None)
+                    if old in job["offers"]:job["offers"].remove(old)
+                    job["offers"][:]=[o for o in job["offers"] if o.get("market_id")!=shop_id or canonical(o.get("url") or "")!=url]
+                    continue
                 if not detail_pages_unavailable:
                     if not detail_identity_seen or (fast_wb and not page.get("primary_price")):
                         unavailable_detail_streak += 1
@@ -1873,14 +2006,16 @@ async def run_deep_market(job:dict,shop_id:str):
                     # Use the fuller accessible product text to resolve uncertain
                     # listing evidence. A conflicting detail title is never ignored.
                     if detail_identity_seen:
-                        detail_card = {"title":detail_title,
-                                       "context":str(page.get("detail_text") or page.get("text",""))[:1800]}
                         if auto_retail and selection_search(job) and strong_retail_listing_identity(job["query"],detail_card):
                             verdict="structural"
                         else:
-                            detail_verdicts = await semantic_identity.assess(
-                                job["query"], [detail_card])
-                            verdict = detail_verdicts[0] if detail_verdicts else "unclear"
+                            try:
+                                detail_verdicts=await semantic_identity.assess(job["query"],[detail_card])
+                                verdict=detail_verdicts[0] if detail_verdicts else "unclear"
+                            except Exception as exc:
+                                if not stream_retail:raise
+                                state.update(identity_ai_state="unavailable",identity_ai_error=type(exc).__name__,coverage_complete=False)
+                                verdict="unclear"
                     structural_listing=(shop_id in ("wb","ym") and verdict!="match" and strong_retail_listing_identity(job["query"],detail_card if detail_identity_seen else candidate))
                     if verdict != "match" and not structural_listing:
                         # Explicitly contradictory detail evidence must retract
@@ -1898,8 +2033,10 @@ async def run_deep_market(job:dict,shop_id:str):
                         old=provisional.pop(candidate["url"],None)
                         if old in job["offers"]:job["offers"].remove(old)
                     continue
+                from .retail_fast import trusted_detail_price
+                scoped_price = detail_accessible and trusted_detail_price(shop_id,page)
                 structured = (int(page.get("primary_price") or 0)
-                              if detail_accessible else 0)
+                              if scoped_price else 0)
                 if listing_price <= 0 and structured <= 0:
                     continue
                 # A lower listing price is not verified by a product page
@@ -1910,9 +2047,9 @@ async def run_deep_market(job:dict,shop_id:str):
                 # Never promote the smaller number as a verified offer.
                 visible_wb_price = bool(shop_id=="wb" and detail_match and
                     structured>0 and page.get("detail_price_source")=="wb_visible_buybox")
-                price = structured if visible_wb_price else min(p for p in (listing_price, structured) if p > 0)
-                price_verified = bool(detail_match and structured > 0 and
-                                      price == structured and (shop_id!="wb" or visible_wb_price))
+                if listing_price<=0 and structured<=0:continue
+                price = structured if scoped_price and detail_match else min(p for p in (listing_price, structured) if p > 0)
+                price_verified = bool(detail_match and scoped_price and structured > 0 and price == structured)
                 if not price_verified:
                     state["coverage_complete"] = False
                 image = candidate.get("image_url") or (
@@ -1929,7 +2066,9 @@ async def run_deep_market(job:dict,shop_id:str):
                     # Never report complete coverage while any offer remains
                     # unverified, even when the listing crawl itself finished.
                     state["coverage_complete"] = False
+                from .retail_fast import purchase_metadata
                 offer={
+                    **purchase_metadata(page if detail_accessible and page.get("identity_metadata_source")=="product_record" else candidate),
                     "market_id":shop_id,
                     "title":(detail_title if detail_match
                               else candidate.get("title",""))[:240],
@@ -2086,23 +2225,24 @@ async def coordinate_market_searches(job, initial_search, corrected_search=None)
     job.setdefault("_detail_access_limited",{})
     job.setdefault("_listing_ledgers",{})
     job.setdefault("_query_spelling",{})
+    job.setdefault("_retrieval_variants",{})
     initial={shop:asyncio.create_task(initial_search(shop)) for shop in job["shops"]}
     followups={}
     attempted=set()
     correction_attempted=set()
-    automatic_started=time.monotonic()
-    automatic_budget=float(job.get("timings",{}).get("automatic_budget_seconds",60))
-    automatic_lookup_seconds=6.0
-    async def retry_spelling(shop,corrected):
+    async def retry_spelling(shop,corrected,*,transport_only=False):
         before=dict(job["markets"][shop])
         started=time.monotonic()
-        branch={**job,"query":corrected,"offers":[],"errors":[],"timings":{},
+        branch={**job,"query":job["query"] if transport_only else corrected,
+                **({"_transport_query":corrected} if transport_only else {}),
+                "offers":[],"errors":[],"timings":{},
                 "markets":{shop:{**before,"audit":{},"checked":0,"candidates":0}}}
+        baseline=[o for o in job["offers"] if o.get("market_id")==shop]
         task=asyncio.create_task(corrected_search(shop,branch))
         def sync():
-            # Only replace offers from the retried market; all other shops
-            # continue their own search and publication independently.
-            job["offers"][:]=[o for o in job["offers"] if o.get("market_id")!=shop]+list(branch["offers"])
+            # Rebuild from the pre-retry baseline and current branch, so a
+            # provisional result retracted by the retry cannot survive.
+            job["offers"][:]=[o for o in job["offers"] if o.get("market_id")!=shop]+baseline+list(branch["offers"])
             merge_market_offers(job,shop)
             job["markets"][shop].update(branch["markets"][shop])
         try:
@@ -2111,7 +2251,11 @@ async def coordinate_market_searches(job, initial_search, corrected_search=None)
                 sync()
             await task
             sync()
-            job["markets"][shop].setdefault("audit",{})["original_spelling_search"]=before
+            audit=job["markets"][shop].setdefault("audit",{})
+            audit["original_spelling_search"]=before
+            audit["retry_transport_query"]=corrected
+            audit["retry_identity_query"]=branch["query"]
+            audit["retry_transport_only"]=transport_only
             job["errors"].extend(branch["errors"])
         except asyncio.CancelledError:raise
         except Exception as exc:
@@ -2124,8 +2268,6 @@ async def coordinate_market_searches(job, initial_search, corrected_search=None)
             timings.setdefault("spelling_retries",{})[shop]=elapsed
             if shop=="ozon":timings["spelling_retry_seconds"]=elapsed
     async def compare(targets):
-        nonlocal automatic_lookup_seconds
-        started=time.monotonic()
         try:
             corrected=job.get("_query_spelling",{}).get("query",job["query"])
             await compare_discovered_model({**job,"query":corrected},targets)
@@ -2135,14 +2277,14 @@ async def coordinate_market_searches(job, initial_search, corrected_search=None)
             state=job["markets"][targets[0][0]]
             state.update(state="partial",phase="done",coverage_complete=False,
                          message="Дополнительное сравнение не завершено")
-        finally:
-            if len(targets)==1 and targets[0][0]=="ozon":
-                automatic_lookup_seconds=max(2.0,round(time.monotonic()-started,3))
     try:
         while job["state"]=="running":
             corrected=job.get("_query_spelling",{}).get("query")
             comparison_job={**job,"query":corrected or job["query"]}
-            if corrected_search and corrected and corrected!=job["query"]:
+            variant=job.get("_retrieval_variants",{}).get("query")
+            alternative=corrected or variant
+            transport_only=not bool(corrected)
+            if corrected_search and alternative and alternative!=job["query"]:
                 for shop,task in initial.items():
                     state=job["markets"][shop]
                     # Retry a completed empty result once, never a blocked
@@ -2152,8 +2294,14 @@ async def coordinate_market_searches(job, initial_search, corrected_search=None)
                             or state.get("state") not in ("partial","complete")
                             or any(o.get("market_id")==shop for o in job["offers"])):
                         continue
+                    # Do not repeat a transport alternative already used by
+                    # the original worker. Bound the total number of retries.
+                    audit=state.get("audit",{})
+                    deep=audit.get("deep",{}) if isinstance(audit.get("deep"),dict) else {}
+                    if alternative in (audit.get("alternate_query"),deep.get("alternate_query")):
+                        continue
                     correction_attempted.add(shop)
-                    followups[shop]=asyncio.create_task(retry_spelling(shop,corrected))
+                    followups[shop]=asyncio.create_task(retry_spelling(shop,alternative,transport_only=transport_only))
             if selection_search(job):
                 # Only use a completed shop's ledger: its detail inspection
                 # may still retract or revise an earlier observation.
@@ -2162,28 +2310,25 @@ async def coordinate_market_searches(job, initial_search, corrected_search=None)
                 queued={}
                 targets=selection_model_targets(comparison_job)
                 if job.get("policy",{}).get("search_mode")=="auto":
-                    # Spend available time on distinct, observed compatible
-                    # models, not an arbitrary one-model limit. Launch one
-                    # lookup at a time; update cost estimate on completion.
+                    # Compare distinct observed models sequentially on Ozon.
+                    # A slow first result does not cancel later comparisons.
                     # Never start extra Chromium crawls for WB/Market.
                     ozon_state=job["markets"].get("ozon",{})
                     audit=ozon_state.get("audit",{})
                     scanned=audit.get("deep",{}).get("scanned",0)
-                    remaining=automatic_budget-(time.monotonic()-automatic_started)
                     chosen=[]
                     if (scanned and "ozon" in initial and initial["ozon"].done()
-                            and not ("ozon" in followups and not followups["ozon"].done())
-                            and remaining>=automatic_lookup_seconds+3):
+                            and not ("ozon" in followups and not followups["ozon"].done())):
                         chosen=[target for target in targets if target[0]=="ozon"
-                                and (target[0],target[2]) not in attempted][:1]
+                                and target not in attempted][:1]
                     job.setdefault("timings",{})["model_lookups_deferred"]=sum(
-                        (target[0],target[2]) not in attempted and target not in chosen for target in targets)
+                        target not in attempted and target not in chosen for target in targets)
                     targets=chosen
                 for target in targets:
                     shop,query,code=target
-                    if not initial[shop].done() or (shop in followups and not followups[shop].done()) or (shop,code) in attempted:
+                    if not initial[shop].done() or (shop in followups and not followups[shop].done()) or target in attempted:
                         continue
-                    attempted.add((shop,code))
+                    attempted.add(target)
                     queued.setdefault(shop,[]).append(target)
                 for shop,targets in queued.items():
                     followups[shop]=asyncio.create_task(compare(targets))
@@ -2212,6 +2357,14 @@ async def run_job(job: dict):
             sampler=asyncio.create_task(sample_job_resources(resources))
             original=job.get("original_query",job["query"])
             intent_started=time.monotonic()
+            try:
+                # An optional taxonomy must never prevent an unconfigured
+                # worker from accepting ordinary shopper requests.
+                if os.getenv("MARKETRADAR_TAXONOMY_RU") and os.getenv("MARKETRADAR_TAXONOMY_EN"):
+                    from .product_taxonomy import configured_index
+                    job["_taxonomy_index"]=await asyncio.to_thread(configured_index)
+            except Exception as exc:
+                timings["taxonomy_error"]=type(exc).__name__
             job["query"],job["intent_source"]=await interpret_query(original)
             requested=job.get("policy",{}).get("comparison_mode","auto")
             job["comparison_kind"]=comparison_kind(job["query"]) if requested=="auto" else requested
@@ -2265,19 +2418,11 @@ async def run_job(job: dict):
                     await run_public_catalog(branch,branch["markets"][shop],shop,retail_exact_product)
                 else:
                     await safe_market(shop,branch)
-            if job["policy"].get("search_mode")=="auto":
-                budget=max(15,min(120,int(os.getenv("MARKETRADAR_AUTO_BUDGET_SECONDS","60"))))
-                timings["automatic_budget_seconds"]=budget
-                try:
-                    await asyncio.wait_for(coordinate_market_searches(job,safe_market,corrected_search=corrected_market),timeout=max(.1,budget-elapsed()))
-                except asyncio.TimeoutError:
-                    timings["automatic_budget_reached"]=True
-                    for state in job["markets"].values():
-                        if state.get("state") in ("pending","searching","checking"):
-                            state.update(state="partial",phase="done",coverage_complete=False,
-                                         message="Быстрый поиск не завершён; сохранены найденные предложения")
-            else:
-                await coordinate_market_searches(job,safe_market,corrected_search=corrected_market)
+            # No wall-clock limit on the shopper job. Individual transports
+            # retain their network error/timeout handling and cancellation.
+            await coordinate_market_searches(job,safe_market,corrected_search=corrected_market)
+            if job["state"]=="running":
+                timings["typed_models_reconciled"]=reconcile_typed_model(job)
         if job["state"] == "running":
             job["state"] = "finished"
     except asyncio.CancelledError:
@@ -2293,10 +2438,12 @@ async def run_job(job: dict):
             update_resource_audit(timings["resources"],await asyncio.to_thread(resource_snapshot))
         timings["finish_seconds"]=elapsed()
         job["finished"] = int(time.time())
+        job.pop("_taxonomy_index",None)
         job.pop("_detail_cache",None)
         job.pop("_detail_access_limited",None)
         job.pop("_listing_ledgers",None)
         job.pop("_ledger_reconciled",None)
+        job.pop("_identity_rejected_urls",None)
         job.pop("_browser_discovery",None)
         TASKS.pop(job["id"], None)
 
@@ -2308,19 +2455,27 @@ def job_status(job_id: str) -> dict | None:
     if selection_search(job):
         offers=selection_visible_offers({**job,"query":job.get("_query_spelling",{}).get("query",job["query"])},offers)
     corrected=job.get("_query_spelling",{}).get("query")
-    known={(o.get("market_id"),o.get("url")) for o in job["offers"]}
+    accepted_urls={(o.get("market_id"),o.get("url")) for o in job["offers"]}
     max_days=job.get("policy",{}).get("max_days",3)
+    unresolved=[o for k,o in job.get("_unresolved_catalog",{}).items() if k not in accepted_urls]
+    unresolved.sort(key=lambda o:(o["delivery_days"] is None or o["delivery_days"]>max_days,
+                                 not o["verified_detail"],o["price"]))
     observations=[]
     for shop in job.get("shops",SHOP_IDS):
-        cards=[v for k,v in job.get("_observed_catalog",{}).items() if k[0]==shop and k not in known]
+        cards=[v for k,v in job.get("_observed_catalog",{}).items() if k[0]==shop and k not in accepted_urls]
         cards.sort(key=lambda o:(o["delivery_days"] is None or o["delivery_days"]>max_days,
                                  not o["price_in_detail"],-o["_rank"],o["price"]))
         observations.extend({k:v for k,v in o.items() if not k.startswith("_")} for o in cards[:24])
+    from .retail_fast import retrieval_gap
     return {
         "id":job_id, "state":job["state"], "policy":job.get("policy",{}),
         "original_query":job.get("original_query",job.get("query","")), "search_query":corrected or job.get("query",""), "intent_source":job.get("_query_spelling",{}).get("source") if corrected else job.get("intent_source"),
         "comparison_kind":job.get("comparison_kind",comparison_kind(job.get("query",""))),
-        "markets":job["markets"], "offers":offers, "observed_candidates":observations,
+        "markets":{shop:{**market,"retrieval_gap":retrieval_gap(market)} for shop,market in job["markets"].items()}, "offers":offers,
+        "unresolved_candidates":unresolved[:50], "unresolved_count":len(unresolved),
+        "observed_candidates":observations,
+        "purchase_comparison":purchase_comparison(job,job["offers"],unresolved),
+        "retrieval_variant":job.get("_retrieval_variants",{}).get("query"),
         "errors":job["errors"][:8], "finished":job["finished"], "timings":job.get("timings",{})
     }
 

@@ -10,6 +10,8 @@ const server=http.createServer(async(req,res)=>{
   if(req.method!=="POST"||req.url!=="/search")return reply(404,{error:"not found"});
   if(busy)return reply(429,{error:"busy"});
   busy=true;
+  let disconnected=false;
+  res.once("close",()=>{if(!res.writableEnded)disconnected=true;});
   // Watchdog for stalled upstream operations, not total search duration.
   let timer;
   const heartbeat=()=>{clearTimeout(timer);timer=setTimeout(()=>process.exit(1),120000);};
@@ -28,10 +30,10 @@ const server=http.createServer(async(req,res)=>{
     }
     const emit=event=>{heartbeat();if(stream&&!res.destroyed&&!res.writableEnded)res.write(JSON.stringify(event)+"\n");};
     const result=await findOffers({query:cfg.query.trim(),alternateQuery:cfg.alternateQuery,
-      city:cfg.city??"Санкт-Петербург",maxDays:3,lateRatio:.2,pages:5,comparisonKind:cfg.comparison_kind==="selection"?"selection":"model"},api,emit);
+      city:cfg.city??"Санкт-Петербург",maxDays:3,lateRatio:.2,pages:5,comparisonKind:cfg.comparison_kind==="selection"?"selection":"model"},api,emit,()=>!disconnected);
     warmed=true;
     if(stream){emit({event:"done",result});if(!res.destroyed)res.end();}
-    else reply(200,result);
+    else if(!disconnected)reply(200,result);
   }catch(e){console.error(e);if(res.headersSent){if(!res.destroyed)res.end(JSON.stringify({event:"error",error:"upstream search failed"})+"\n");}else reply(502,{error:"upstream search failed"});}
   finally{clearTimeout(timer);busy=false;}
 });

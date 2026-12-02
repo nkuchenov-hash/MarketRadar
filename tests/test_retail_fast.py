@@ -1107,7 +1107,7 @@ def test_targeted_market_search_uses_cached_detail_and_no_full_pipeline(monkeypa
             return {"state":"ok","links":[card],"audit":{}}
     monkeypatch.setattr(m,"CloudBrowser",Browser)
     branch={"query":"Polaris PWK 1725CGLD","markets":{"ym":{}},"offers":[],"policy":{"max_days":3},
-            "_detail_cache":{"ym":{url:{"state":"ok","heading":title,"primary_price":4403,"detail_delivery":"завтра"}}}}
+            "_detail_cache":{"ym":{url:{"state":"ok","heading":title,"primary_price":4403,"detail_price_source":"ym_visible_buybox","detail_delivery":"завтра"}}}}
     asyncio.run(m.retail_discovered_listing_search(branch,"ym","PWK 1725CGLD","Чайник Wifi Алиса"))
     assert len(opened)==1
     assert branch["offers"][0]["verified_detail"]
@@ -1469,27 +1469,46 @@ def test_storefront_correction_retries_all_empty_accessible_markets_once():
     asyncio.run(check())
 
 
-def test_busy_ozon_worker_has_bounded_wait_and_no_duplicate_search(monkeypatch):
+def test_busy_ozon_worker_waits_for_readiness_without_duplicate_search(monkeypatch):
     import httpx
     async def check():
         calls=[]
+        waits=[]
+        def handler(req):
+            calls.append(req.url.path)
+            if req.url.path=="/health":
+                return httpx.Response(200,json={"busy":len(waits)<15,"streaming":True})
+            assert len(waits)==15
+            return httpx.Response(200,json={"offers":[],"audit":{"scanned":1}})
+        original=httpx.AsyncClient
+        monkeypatch.setattr(httpx,"AsyncClient",lambda **kw:original(transport=httpx.MockTransport(handler),**kw))
+        monkeypatch.setenv("MARKETRADAR_OZON_MCP_URL","http://worker")
+        async def sleep(seconds):waits.append(seconds)
+        monkeypatch.setattr(r.asyncio,"sleep",sleep)
+        async def legacy(*args):raise AssertionError("No duplicate legacy request")
+        state={}
+        await r.run_ozon_progressive({"query":Q,"state":"running","offers":[],"errors":[]},state,lambda q,t:q==t,legacy)
+        assert sum(waits)==30
+        assert calls==["/health"]*16+["/search"]
+        assert state["state"]=="partial"
+        assert not state["coverage_complete"]
+    asyncio.run(check())
+
+def test_ozon_queue_cancellation_does_not_submit_search(monkeypatch):
+    import httpx
+    async def check():
+        calls=[]
+        job={"query":Q,"state":"running","offers":[],"errors":[]}
         def handler(req):
             calls.append(req.url.path)
             return httpx.Response(200,json={"busy":True})
         original=httpx.AsyncClient
         monkeypatch.setattr(httpx,"AsyncClient",lambda **kw:original(transport=httpx.MockTransport(handler),**kw))
         monkeypatch.setenv("MARKETRADAR_OZON_MCP_URL","http://worker")
-        class Clock:
-            def __init__(self):self.now=0
-            def monotonic(self):
-                self.now+=21
-                return self.now
-        monkeypatch.setattr(r,"time",Clock())
-        async def legacy(*args):raise AssertionError("Busy worker must not receive new search")
-        state={}
-        await r.run_ozon_progressive({"query":Q,"state":"running"},state,lambda q,t:q==t,legacy)
-        assert state["failure_type"]=="sidecar_busy_timeout"
-        assert state["coverage_complete"] is False
+        async def sleep(seconds):job["state"]="cancelled"
+        monkeypatch.setattr(r.asyncio,"sleep",sleep)
+        async def legacy(*args):raise AssertionError("Cancelled")
+        await r.run_ozon_progressive(job,{},lambda q,t:q==t,legacy)
         assert calls==["/health"]
     asyncio.run(check())
 
@@ -1614,7 +1633,7 @@ def test_auto_accessible_ozon_compares_distinct_observed_models_without_repeatin
     asyncio.run(scenario())
 
 
-def test_auto_selection_discovery_yields_to_detail_even_when_listing_keeps_growing(monkeypatch):
+def test_auto_selection_discovery_does_not_stop_growing_listing_on_time(monkeypatch):
     from server import mobile_cloud as m
     query="Чайник Wifi Алиса"
     now=[0.0]
@@ -1628,14 +1647,14 @@ def test_auto_selection_discovery_yields_to_detail_even_when_listing_keeps_growi
         now[0]=float(i)
         cards.append(row(123456780+i,3000-i*10,"завтра","Чайник WiFi с Алисой"))
         stopped=observer(cards,True)
-        assert stopped==(i==6)
-    assert state["auto_discovery_slice"]
+        assert not stopped
+    assert not state.get("auto_discovery_slice")
     assert state["listing_timely_matches"]==7
     assert min(o["price"] for o in job["offers"])==2940
     assert state["coverage_complete"] is False
 
 
-def test_auto_discovery_with_only_unknown_delivery_still_yields(monkeypatch):
+def test_auto_discovery_with_only_unknown_delivery_continues(monkeypatch):
     from server import mobile_cloud as m
     now=[0.0]
     monkeypatch.setattr(m.time,"monotonic",lambda:now[0])
@@ -1646,7 +1665,9 @@ def test_auto_discovery_with_only_unknown_delivery_still_yields(monkeypatch):
     cards=[row(123456789,3000,"","Чайник WiFi с Алисой")]
     assert not observe(cards,False)
     now[0]=6.1
-    assert observe(cards,False)
+    assert not observe(cards,False)
+    now[0]=120.0
+    assert not observe(cards,False)
     assert state["listing_unknown_delivery_matches"]==1
     assert not job["offers"]
 

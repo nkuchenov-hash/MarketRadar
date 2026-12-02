@@ -1,0 +1,28 @@
+name: Marketplace-native search evidence
+on:
+  pull_request:
+    paths:
+      - 'server/cloud_browser.py'
+      - 'server/human_navigation.py'
+      - 'server/test_human_navigation.py'
+      - 'deploy/retail-firstparty-service.mjs'
+      - '.github/workflows/native-search-evidence.yml'
+permissions:
+  contents: read
+jobs:
+  native-browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - run: python -m playwright install --with-deps chromium
+      - run: python -m unittest server.test_human_navigation.HumanStorefrontTests.test_yandex_brand_filter_and_cheapest_sort_via_ui
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --prefix deploy --no-save --ignore-scripts cheerio@1.0.0
+      - run: node --check deploy/retail-firstparty-service.mjs
+      - run: node deploy/test-retail-firstparty.mjs

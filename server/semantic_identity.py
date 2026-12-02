@@ -57,7 +57,7 @@ def _scores(query: str, cards: list[dict]):
                 context = str(card.get("context", ""))[:1800]
                 # Keep independent title and contextual evidence. In the real
                 # NLI smoke test, appending a long explanatory phrase changed
-                # the correct speaker to a false accessory classification.
+                # the correct product to a false accessory classification.
                 premise = f"В продаже: {title}."
                 full = f"{title}. {context}"
                 pairs.extend((text, hypothesis)
@@ -83,7 +83,7 @@ def _scores(query: str, cards: list[dict]):
 # Scope these patterns to negative sale/contents statements, not incidental
 # mentions of compatible accessories or accessories included with a product.
 _ACCESSORY = (
-    r"чех[оа]л[а-я]*|климатическ[а-я]*\s+модул[а-яь]*|"
+    r"чех[оа]л[а-я]*|"
     r"кронштейн[а-я]*|держател[а-яь]*|креплен[а-я]*|подставк[а-я]*|"
     r"накладк[а-я]*|кабел[а-яь]*|адаптер[а-я]*|корпус[а-я]*|"
     r"блок[а-я]*\s+питания|запчаст[а-яь]*|аксессуар[а-я]*"
@@ -98,14 +98,6 @@ def _explicit_conflict(query: str, context: str) -> bool:
         return False  # user is looking for the accessory itself
     if re.search(r"(?:только|прода[её]тся|в комплекте только)\s+(?:" + _ACCESSORY + r")\b", s):
         return True
-    if re.search(
-        r"(?:без\s+(?:умной\s+)?колонки|колонка\s+не\s+входит\s+в\s+комплект|"
-        r"без\s+(?:самого\s+)?устройства|устройство\s+не\s+входит\s+в\s+комплект|"
-        r"не\s+является\s+(?:умной\s+)?колонкой|"
-        r"макет\s+колонки|муляж\s+колонки)", s
-    ):
-        # Don't apply speaker-specific text to unrelated searches.
-        return bool(re.search(r"станци[яию]|колонк[аиу]|speaker|устройств[оа]",q))
     return False
 
 
@@ -118,23 +110,20 @@ def _direct_identity(query: str, title: str, context: str) -> bool:
     # An explicit full requested model in the actual heading is independent
     # structural evidence, unlike matching a fraction of query words.
     literal = f" {q} " in f" {t} "
-    # The manufacturer can be omitted in a complete WB heading. A station
-    # with the correct edition AND explicitly stated speaker product type
-    # is a corroborated identity, not a generic similarity score.
-    speaker = ("яндекс станция мини 3 про" in q and
-               bool(re.search(r"(?:станция\s+мини\s+3\s+про|yndx\s*00059)",t)) and
-               bool(re.search(r"умная\s+колонка|умной\s+колонки|smart\s+speaker",
-                              t+" "+c)))
-    return literal or speaker
+    return literal
 
 
 def _decide(query: str, card: dict, scores: tuple[float, ...]) -> str:
-    from .mobile_cloud import exact_product
+    from .mobile_cloud import retail_identity_evidence
     title, context = str(card.get("title","")), str(card.get("context",""))
-    if not exact_product(query,title):
+    structural=retail_identity_evidence(query,title)
+    if structural=="conflict" or _explicit_conflict(query,context):
         return "reject"
-    if _explicit_conflict(query,context):
-        return "reject"
+    # Missing literal words are not proof of a different sold object.
+    # Until a semantic model is independently qualified, its scores
+    # cannot promote an otherwise unresolved identity into a winner.
+    if structural=="unknown":
+        return "unclear"
     ts, ta, td, cs, ca, cd = scores
     # NLI may be wrong even on a full literal model name. Preserve direct
     # identity evidence, unless the description explicitly contradicts it.
@@ -142,11 +131,8 @@ def _decide(query: str, card: dict, scores: tuple[float, ...]) -> str:
     # corroboration beyond the title, require more information instead.
     if _direct_identity(query,title,context):
         if ca >= cs + .12 or cd >= cs + .12:
-            from .core import normalize
-            c=normalize(context)
-            if not re.search(r"умная\s+колонка|умной\s+колонки|smart\s+speaker",c):
-                if not (ts >= .20 and ts-ta >= .12 and ts-td >= .10):
-                    return "unclear"
+            if not (ts >= .20 and ts-ta >= .12 and ts-td >= .10):
+                return "unclear"
         return "match"
     if (ts >= .20 and ts-ta >= .12 and ts-td >= .10 and
         ca < cs + .12 and cd < cs + .12):

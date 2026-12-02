@@ -82,7 +82,7 @@ def is_store_search(url: str, market: str) -> bool:
         "search" in p.path.lower())
 
 
-async def open_search_via_ui(page, market: str, target: str, on_search_start=None):
+async def open_search_via_ui(page, market: str, target: str, on_search_start=None, on_native_results=None):
     """Open home, type into the site's real search bar and choose cheap-first.
 
     Falls back to normal sorted search URL if selectors changed. Each outcome
@@ -148,6 +148,8 @@ async def open_search_via_ui(page, market: str, target: str, on_search_start=Non
             await page.wait_for_timeout(1700)
             result["search_ui_submitted"] = is_store_search(page.url,market)
             if result["search_ui_submitted"]:
+                if on_native_results:
+                    await on_native_results(page)
                 # The screenshot's "Яндекс" brand filter is not the same as
                 # an exact-name classifier. Apply it through the shop UI only
                 # when the requested product explicitly names that brand.
@@ -269,6 +271,8 @@ async def open_search_via_ui(page, market: str, target: str, on_search_start=Non
                             await page.wait_for_timeout(650)
                     except Exception as exc:
                         result["brand_filter_error"]=type(exc).__name__
+                if on_native_results:
+                    await on_native_results(page)
                 # Sort using the visible store control, not a guessed URL.
                 try:
                     selected=page.get_by_role("button",name=re.compile(
@@ -330,9 +334,21 @@ async def open_search_via_ui(page, market: str, target: str, on_search_start=Non
                    result.get("plain_search_http_status")==200)
     if not result["search_ui_submitted"] and not plain_working:
         if on_search_start: on_search_start()
-        response=await page.goto(target,wait_until="domcontentloaded",timeout=35000)
         result["sort_url_requested"]=True
         result["strategy"]="url_last_resort"
+        try:
+            response=await page.goto(target,wait_until="domcontentloaded",timeout=35000)
+        except Exception as exc:
+            # Browser-side redirects can interrupt the original navigation.
+            # Continue only when the actual current page has the same query;
+            # never retry an explicit access denial or claim HTTP success.
+            if "net::ERR_ABORTED" not in str(exc):raise
+            result["navigation_interrupted"]=True
+            await page.wait_for_timeout(600)
+            if not is_store_search(page.url,market) or search_term(page.url,market)!=search_term(target,market):raise
+            response=None
+            result["strategy"]="interrupted_search_document"
+            if on_native_results:await on_native_results(page)
     elif not plain_working:
         response = None
         result["strategy"]=("ui_search_sorted_ui" if result["sort_ui_selected"]

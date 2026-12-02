@@ -29,6 +29,15 @@ GUEST_STARTS=deque()
 @asynccontextmanager
 async def lifespan(app):
     db.setup()
+    # Initialize the optional taxonomy before serving requests; never add
+    # a network fetch or multi-second index construction to a shopper query.
+    if os.getenv("MARKETRADAR_TAXONOMY_RU") and os.getenv("MARKETRADAR_TAXONOMY_EN"):
+        try:
+            from .product_taxonomy import configured_index
+            app.state.product_taxonomy=await asyncio.to_thread(configured_index)
+        except Exception:
+            # Missing/corrupt snapshot is not a reason to block live prices.
+            app.state.product_taxonomy=None
     yield
 
 app=FastAPI(title='MarketRadar',docs_url=None,redoc_url=None,lifespan=lifespan)
@@ -218,8 +227,8 @@ async def mobile_verify(request:Request,data:ProductVerifyRequest):
             'Ты проверяешь ИДЕНТИЧНОСТЬ товаров в магазине. Твоя задача — не '
             'поиск похожих слов, а проверка: является ли продаваемый объект '
             'самим товаром, который пользователь ищет. Например, климатический '
-            'модуль ДЛЯ умной колонки — это НЕ колонка, комплект креплений — '
-            'НЕ колонка, Mini 3 — НЕ Mini 3 Pro. Цвет может отличаться, если '
+            'аксессуар для товара — это не сам товар, комплект с ним не всегда '
+            'является запрошенным предметом, разные версии не совпадают. Цвет может отличаться, если '
             'пользователь его не задал. Обозначь match=true только когда '
             'основной продаваемый предмет точно соответствует модели и типу '
             'товара из запроса. Любое сомнение => match=false. '

@@ -1,0 +1,50 @@
+name: Product role classifier qualification
+on:
+  pull_request:
+    paths:
+      - tests/probe_product_roles.py
+      - .github/workflows/product-role-qualification.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  isolated-model:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install 'huggingface-hub>=0.34,<1'
+      - name: Fetch fixed upstream model revision
+        run: |
+          mkdir -p "$RUNNER_TEMP/model" "$RUNNER_TEMP/role-test" "$RUNNER_TEMP/out"
+          python - <<'PY'
+          import os
+          from huggingface_hub import snapshot_download
+          snapshot_download("Trendyol/TY-ecomm-asure-relevance",revision="d51c5e8",local_dir=os.environ["RUNNER_TEMP"]+"/model",allow_patterns=["*.py","*.json","model.safetensors"],token=False)
+          PY
+          cp tests/probe_product_roles.py "$RUNNER_TEMP/role-test/"
+          chmod -R a+rX "$RUNNER_TEMP/model" "$RUNNER_TEMP/role-test"
+          chmod a+w "$RUNNER_TEMP/out"
+      - name: Build isolated CPU runner
+        run: |
+          mkdir -p "$RUNNER_TEMP/model-runner"
+          cat > "$RUNNER_TEMP/model-runner/Dockerfile" <<'EOF'
+          FROM python:3.12-slim
+          RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch==2.8.0
+          RUN pip install --no-cache-dir transformers==4.57.6 safetensors sentencepiece
+          EOF
+          docker build -t mr-role-test "$RUNNER_TEMP/model-runner"
+      - name: Run model without network, credentials or repository access
+        run: |
+          docker run --rm --network none --read-only --cap-drop ALL --security-opt no-new-privileges --user 65534:65534 --cpus 2 --memory 5g --pids-limit 128 --tmpfs /tmp:rw,nosuid,size=768m -e HOME=/tmp -e HF_HOME=/tmp/hf -e HF_HUB_OFFLINE=1 -e TRANSFORMERS_OFFLINE=1 -e MODEL_DIR=/model -v "$RUNNER_TEMP/model:/model:ro" -v "$RUNNER_TEMP/role-test:/test:ro" -v "$RUNNER_TEMP/out:/out:rw" mr-role-test python /test/probe_product_roles.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: product-role-evidence
+          path: ${{ runner.temp }}/out/product-role-report.json
+          if-no-files-found: warn

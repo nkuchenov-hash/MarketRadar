@@ -6,12 +6,19 @@ No account or browser cookies are transported from Android.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import shutil
 import time
 from urllib.parse import urljoin, urlparse, parse_qsl, urlencode, urlunparse
 from .core import host_allowed, market_of, is_product_link, canonical, BLOCK_WORDS
+
+
+def browser_failure_code(exc):
+    """Expose the transport error class/code, never a request URL or secret."""
+    match=re.search(r"\b(?:net::)?ERR_[A-Z0-9_]{3,80}\b",str(exc))
+    return match.group(0) if match else type(exc).__name__
 
 
 def available():
@@ -66,6 +73,7 @@ def next_listing_page(current,controls,visited):
     return choices[0] if choices else ""
 
 def _amount(value):
+    """Integer-ruble purchase amounts; zero denotes absent/invalid evidence."""
     if isinstance(value, dict):
         for key in ("value", "amount", "price", "minPrice"):
             if key in value:
@@ -74,18 +82,15 @@ def _amount(value):
     if isinstance(value, bool):
         return 0
     if isinstance(value, (int, float)):
-        n = int(value)
-        return n if 100 <= n <= 50_000_000 else 0
+        return int(value) if 1 <= value <= 50_000_000 else 0
     if isinstance(value, str):
-        # Decimal JSON amounts are rubles, not integer strings of kopecks.
-        raw = value.strip()
-        decimal = re.fullmatch(r"([0-9\s.,]+)[.,]([0-9]{2})", raw)
-        if decimal:
-            digits = re.sub(r"[^0-9]", "", decimal.group(1))
-        else:
-            digits = re.sub(r"[^0-9]", "", raw)
-        n = int(digits) if digits else 0
-        return n if 100 <= n <= 50_000_000 else 0
+        raw=value.strip()
+        # Explicit currency text only, not dimensions, negative values,
+        # dates or unrelated text with embedded digits.
+        match=re.fullmatch(r"(\d{1,3}(?:[\s\u00a0\u202f]\d{3})+|\d{1,8})(?:[.,]\d{2})?\s*(?:₽|руб(?:лей|\.)?)?",raw,re.I)
+        if not match:return 0
+        n=int(re.sub(r"\s","",match.group(1)))
+        return n if 1 <= n <= 50_000_000 else 0
     return 0
 
 
@@ -130,8 +135,8 @@ def network_products(payload, origin: str, max_nodes=60000, market: str | None =
             # are provided in kopecks, unlike storefront ruble prices.
             for key in ("salePriceU", "priceU"):
                 value = node.get(key)
-                if isinstance(value, (int, float)) and value >= 10000:
-                    amount = _amount(round(value / 100))
+                if isinstance(value, (int, float)) and value >= 100:
+                    amount = _amount(value / 100)
                     if amount:break
             if not amount:
                 sizes = node.get("sizes", [])
@@ -140,8 +145,8 @@ def network_products(payload, origin: str, max_nodes=60000, market: str | None =
                     price_data = size.get("price",{})
                     if not isinstance(price_data,dict):continue
                     value = price_data.get("total") or price_data.get("product")
-                    if isinstance(value,(int,float)) and value >= 10000:
-                        amount = _amount(round(value / 100))
+                    if isinstance(value,(int,float)) and value >= 100:
+                        amount = _amount(value / 100)
                         if amount:break
         if not amount:
             for key in ("discountedPrice", "finalPrice", "salePrice", "price", "minPrice"):
@@ -170,9 +175,65 @@ def network_products(payload, origin: str, max_nodes=60000, market: str | None =
                          "context": " | ".join(descriptions)[:1800], "price": amount, "source": "network",
                          "brand": str(node.get("brand") or "")[:120] if isinstance(node.get("brand"),str) else "",
                          "model": str(node.get("model") or node.get("vendorCode") or "")[:120] if isinstance(node.get("model") or node.get("vendorCode"),str) else "",
+                         "manufacturer_model": str(node.get("model") or "")[:120] if isinstance(node.get("model"),str) else "",
+                         "category": next((node[k][:160] for k in ("categoryName","subjectName","productType")
+                                           if isinstance(node.get(k),str) and node[k].strip()),""),
+                         "identity_metadata_source":"product_record",
+                         "pack_count": next((node[k] for k in ("packCount","quantityInPack") if type(node.get(k)) is int and 0<node[k]<=100000),None),
+                         "compatible_models": [v[:160] for v in node.get("compatibleModels",[])[:30] if isinstance(v,str)] if isinstance(node.get("compatibleModels"),list) else [],
                          "image_url": image_url})
     return products, visited
 
+
+def detail_identity_record(url, heading, documents):
+    """Read identity only from JSON-LD Product records tied to this page.
+
+    Do not use an offer price, related product, seller SKU as model, or a
+    record belonging to another product. A missing field stays missing.
+    """
+    from .core import normalize
+    if not heading or not market_of(url) or not is_product_link(market_of(url),url):
+        return {}
+    def string(value):
+        return value.strip()[:160] if isinstance(value,str) else ""
+    def named(value):
+        return string(value.get("name")) if isinstance(value,dict) else string(value)
+    target=canonical(url)
+    found=[]
+    for document in documents[:40]:
+        if not isinstance(document,str) or len(document)>500000:continue
+        try:root=json.loads(document)
+        except (ValueError,TypeError,RecursionError):continue
+        pending=[root]
+        visited=0
+        while pending and visited<200:
+            record=pending.pop()
+            visited+=1
+            if isinstance(record,list):
+                pending.extend(record[:200])
+                continue
+            if not isinstance(record,dict):continue
+            for key in ("@graph","mainEntity"):
+                if isinstance(record.get(key),(list,dict)):pending.append(record[key])
+            kinds=record.get("@type",[])
+            if isinstance(kinds,str):kinds=[kinds]
+            if not isinstance(kinds,list) or not any(isinstance(v,str) and v.rsplit("/",1)[-1]=="Product" for v in kinds):continue
+            raw=record.get("url") or record.get("@id")
+            if not isinstance(raw,str):continue
+            link=urljoin(url,raw)
+            if market_of(link)!=market_of(url) or canonical(link)!=target:continue
+            if normalize(string(record.get("name")))!=normalize(heading):continue
+            data={"brand":named(record.get("brand")),
+                  "manufacturer_model":named(record.get("model")),
+                  "category":string(record.get("category"))}
+            if any(data.values()):found.append(data)
+    if not found:return {}
+    merged={}
+    for field in ("brand","manufacturer_model","category"):
+        values={normalize(row[field]):row[field] for row in found if row[field]}
+        if len(values)>1:return {"identity_metadata_source":"conflicting_records"}
+        merged[field]=next(iter(values.values()),"")
+    return {**merged,"identity_metadata_source":"product_record"}
 
 # Independent of site CSS frameworks. Each product link is always preserved,
 # even when price and title cannot be associated with its tile.
@@ -208,7 +269,7 @@ _DOM_SNAPSHOT = r"""(mode = false) => {
     }
     let unchangedAnchors=0;
     const path = /\/(?:product\/|product--|card\/|offer\/|catalog\/\d+\/detail)/i;
-    const price = /(\d{1,3}(?:[\s\u00a0\u202f]\d{3})+|\d{3,6})\s*(?:₽|руб)/gi;
+    const price = /(?<![\d.,-])(\d{1,3}(?:[\s\u00a0\u202f]\d{3})+|\d{1,8})(?:[.,]\d{2})?\s*(?:₽|руб)/gi;
     // Index product cardinality bottom-up once, instead of repeatedly
     // traversing the entire growing grid for each anchor and ancestor.
     const counts=new WeakMap(), keys=new WeakMap(), productLinks=[];
@@ -315,7 +376,7 @@ _DOM_SNAPSHOT = r"""(mode = false) => {
             return !business && !multiplied && !partAfter && (!partBefore || fullPriceCue);
         });
         const prices = upfront.map(m => Number(m[1].replace(/\D/g,'')))
-            .filter(n => n >= 100 && n <= 50000000);
+            .filter(n => n >= 1 && n <= 50000000);
         // Product images may be lazy-loaded, protocol-relative or stored
         // in <picture> source/srcset rather than a populated <img src>.
         // Only inspect a node containing at most this one product, never
@@ -377,8 +438,14 @@ _DOM_SNAPSHOT = r"""(mode = false) => {
         // Do not infer a discount merely from the marketplace name.
         const priceCondition=/(^|\.)wildberries\.ru$/.test(location.hostname) &&
             /с\s+WB\s+кошельком/i.test(context) ? 'с WB Кошельком':'';
+        const minPrice=prices.length?Math.min(...prices):0;
+        const explicitPurchase=upfront.some(m=>{
+            if(Number(m[1].replace(/\D/g,''))!==minPrice)return false;
+            const before=context.slice(context.lastIndexOf('\n',m.index)+1,m.index);
+            return /(?:цена(?: товара)?|стоимость(?: товара)?|итого|к оплате)\s*[:—-]?\s*$/i.test(before);
+        });
         const record={url:a.href, title, context,
-            price_condition:priceCondition,
+            price_condition:priceCondition,price_scope:explicitPurchase?'explicit_purchase':'',
             price:prices.length ? Math.min(...prices) : 0,
             image_url:/^https:\/\//i.test(imageUrl)?imageUrl:'',
             delivery_hint:date?date[0]:'',
@@ -390,7 +457,7 @@ _DOM_SNAPSHOT = r"""(mode = false) => {
     const body = (document.body?.innerText || '').slice(0,120000);
     price.lastIndex = 0;
     const prices = [...body.matchAll(price)].map(m => Number(m[1].replace(/\D/g,'')))
-        .filter(n => n >= 100 && n <= 50000000);
+        .filter(n => n >= 1 && n <= 50000000);
     const scroll = document.scrollingElement || document.documentElement;
     const controls=[];
     const nextLabel=/^(?:показать ещё|показать еще|загрузить ещё|загрузить еще|следующая(?: страница)?|далее|next|›|→)$/i;
@@ -418,7 +485,7 @@ _DOM_SNAPSHOT = r"""(mode = false) => {
     for(const node of document.querySelectorAll(
         '[itemprop="price"][content],meta[property="product:price:amount"],meta[property="og:price:amount"]')){
         const n=Number((node.content||'').replace(',', '.'));
-        if(n>=100&&n<=50000000){primaryPrice=primaryPrice?Math.min(primaryPrice,n):n;}
+        if(n>=1&&n<=50000000){primaryPrice=primaryPrice?Math.min(primaryPrice,n):n;}
     }
     for(const node of document.querySelectorAll('script[type="application/ld+json"]')){
         try{
@@ -432,7 +499,7 @@ _DOM_SNAPSHOT = r"""(mode = false) => {
                 const type=String(item['@type']||'').toLowerCase();
                 if(type==='offer'||type==='aggregateoffer'){
                     const n=Number(item.price||item.lowPrice);
-                    if(n>=100&&n<=50000000)
+                    if(n>=1&&n<=50000000)
                         primaryPrice=primaryPrice?Math.min(primaryPrice,n):n;
                 }
                 if(item['@graph'])todo.push(item['@graph']);
@@ -456,7 +523,7 @@ _DOM_SNAPSHOT = r"""(mode = false) => {
             if(/частями|рассроч|платеж|платёж|\/\s*мес|в\s+мес|×/i.test(t))return 0;
             if(!/^\d[\d\s\u00a0\u202f]*\s*(?:₽|руб\.?)?$/i.test(t))return 0;
             const n=Number(t.replace(/\D/g,''));
-            return n>=100&&n<=50000000?n:0;
+            return n>=1&&n<=50000000?n:0;
         };
         const roots=[...document.querySelectorAll(
             '.product-page__aside,.product-page__price-block,.product-page__buy-block,.product-page__order-block,.product-page__price,.product-page__right')].filter(visible);
@@ -492,6 +559,26 @@ _DOM_SNAPSHOT = r"""(mode = false) => {
         detailDelivery=delivery?delivery[0]:'';
     }
     const ymDetail=location.hostname==='market.yandex.ru' && /\/(?:card|product(?:--[^/]+)?)\//.test(location.pathname);
+    if(ymDetail){
+        // Metadata and JSON-LD elsewhere on the page may refer to another
+        // product, variant or a partial payment. They cannot confirm a price.
+        primaryPrice=0;
+        const visible=el=>!!el&&el.getClientRects().length>0&&getComputedStyle(el).visibility!=='hidden';
+        const excluded='article,[data-zone-name="recommendations"],[data-zone-name="product-snippet"],[data-auto="snippet"],[class*="carousel"],[class*="recommend"],[class*="installment"],[data-auto*="installment"],del,s';
+        const roots=[...document.querySelectorAll('[data-zone-name="buybox"],[data-auto="buybox"],[data-auto="offer-buybox"],[data-zone-name="offerPurchase"]')].filter(el=>visible(el)&&!el.closest(excluded));
+        const values=new Set();
+        for(const root of roots){
+            for(const el of root.querySelectorAll('[data-auto="price-value"],[data-auto="mainPrice"],[data-auto="offer-price"],[data-testid="final-price"],[itemprop="price"]')){
+                if(!visible(el)||el.closest(excluded))continue;
+                const text=(el.innerText||'').trim();
+                if(!/^\d[\d\s\u00a0\u202f]*\s*(?:₽|руб\.?)?$/i.test(text))continue;
+                const n=Number(text.replace(/\D/g,''));
+                if(n>=1&&n<=50000000)values.add(n);
+            }
+        }
+        if(h1&&values.size===1){primaryPrice=[...values][0];detailPriceSource='ym_visible_buybox';}
+        purchaseEvidence={roots:roots.length,visibleFinalPrice:primaryPrice,hasHeading:!!h1,distinctVisiblePrices:values.size};
+    }
     if(ymDetail && h1){
         const visible=el=>!!el&&el.getClientRects().length>0&&getComputedStyle(el).visibility!=='hidden';
         // Read delivery only from visible purchase/delivery widgets, never recommendations.
@@ -560,6 +647,45 @@ def browser_cdp_url(market: str | None) -> str:
     return dedicated or os.getenv("MARKETRADAR_CHROMIUM_CDP_URL", "").strip()
 
 
+def merge_purchase_observation(old, new):
+    """Keep price, delivery and payment condition from the same observation."""
+    a,b=_amount(old.get("price")),_amount(new.get("price"))
+    old_date,new_date=old.get("delivery_hint"),new.get("delivery_hint")
+    # Prefer a complete observation. A cheaper price with no date is not
+    # evidence of the other observation's delivery estimate.
+    replace=bool(b and (not a or (bool(new_date),-b)>(bool(old_date),-a)))
+    if replace:
+        for field in ("price","delivery_hint","price_condition","price_scope","source"):
+            old[field]=new.get(field,"")
+    elif a and a==b:
+        if not old_date and new_date:old["delivery_hint"]=new_date
+        if new.get("price_condition") and not old.get("price_condition"):
+            old["price_condition"]=new["price_condition"]
+        if new.get("price_scope")=="explicit_purchase":old["price_scope"]="explicit_purchase"
+    return old
+
+
+def merge_identity_observation(old,new):
+    """Merge only corroborating fields of the same linked product record."""
+    prior=old.get("identity_metadata_source")
+    incoming=new.get("identity_metadata_source")
+    if prior=="conflicting_records" or incoming=="conflicting_records":
+        old["identity_metadata_source"]="conflicting_records"
+        return old
+    if incoming!="product_record":return old
+    names=("brand","manufacturer_model","category","pack_count","net_mass_g","net_volume_ml","compatible_models")
+    def comparable(k,v):
+        if k=="compatible_models":return sorted({str(s).strip().casefold() for s in v})
+        return v.strip().casefold() if isinstance(v,str) else v
+    if prior=="product_record" and any(old.get(k) and new.get(k) and comparable(k,old[k])!=comparable(k,new[k]) for k in names):
+        old["identity_metadata_source"]="conflicting_records"
+        return old
+    for k in names:
+        if new.get(k):old[k]=new[k]
+    old["identity_metadata_source"]="product_record"
+    return old
+
+
 def merge_browser_and_public_evidence(fallback: dict, browser_records: dict) -> dict:
     """Retain observed Chromium cards when public HTML is used after a denial.
 
@@ -582,14 +708,12 @@ def merge_browser_and_public_evidence(fallback: dict, browser_records: dict) -> 
         if previous is None:
             combined[key] = dict(item)
             continue
-        for field in ("title", "context", "image_url", "delivery_hint"):
+        for field in ("title", "context", "image_url"):
             if not previous.get(field) and item.get(field):
                 previous[field] = item[field]
-        price = _amount(item.get("price"))
-        old_price = _amount(previous.get("price"))
-        if price and (not old_price or price < old_price):
-            previous["price"] = price
-            previous["source"] = item.get("source", "network")
+        merge_purchase_observation(previous,item)
+        merge_identity_observation(previous,item)
+        if item.get("native_rank") is not None:previous["native_rank"]=item["native_rank"]
     records = sorted(combined.values(), key=lambda x: (
         not bool(x.get("price")), x.get("price") or 10**12, x["url"]))
     fallback["links"] = records
@@ -873,7 +997,7 @@ class CloudBrowser:
             if not is_product_link(market_of(target), raw_url):
                 return
             key = canonical(raw_url)
-            signature=tuple(str(item.get(k,"")) for k in ("source","title","context","brand","model","price","delivery_hint","price_condition","image_url"))
+            signature=tuple(str(item.get(k,"")) for k in ("source","title","context","brand","model","manufacturer_model","category","identity_metadata_source","pack_count","compatible_models","net_mass_g","net_volume_ml","price","delivery_hint","price_condition","price_scope","image_url"))
             observation_key=(key,item.get("source","unknown"))
             if observation_signatures.get(observation_key)==signature:
                 unchanged_observations+=1
@@ -885,13 +1009,21 @@ class CloudBrowser:
                 ledger[key] = {"url": key, "title": str(item.get("title",""))[:300],
                                "context": str(item.get("context",""))[:1800],
                                "brand": str(item.get("brand") or "")[:120], "model": str(item.get("model") or "")[:120],
+                               "manufacturer_model": str(item.get("manufacturer_model") or "")[:120],
+                               "category": str(item.get("category") or "")[:160],
+                               "identity_metadata_source": item.get("identity_metadata_source",""),
+                               "pack_count": item.get("pack_count"),
+                               "compatible_models": item.get("compatible_models",[]),
+                               "net_mass_g":item.get("net_mass_g"),"net_volume_ml":item.get("net_volume_ml"),
                                "price": amount, "source": item.get("source","unknown"),
                                "price_condition": str(item.get("price_condition",""))[:100],
+                               "price_scope":item.get("price_scope",""),
                                "image_url": str(item.get("image_url",""))[:900],
                                "delivery_hint": str(item.get("delivery_hint",""))[:100]}
             else:
                 for field in ("brand","model"):
                     if not existing.get(field) and item.get(field):existing[field]=str(item[field])[:120]
+                merge_identity_observation(existing,item)
                 new_title=str(item.get("title",""))[:300]
                 def quality(s):
                     if not s.strip():
@@ -906,14 +1038,7 @@ class CloudBrowser:
                     existing["context"] = str(item["context"])[:1800]
                 if not existing.get("image_url") and item.get("image_url"):
                     existing["image_url"] = str(item["image_url"])[:900]
-                if not existing.get("delivery_hint") and item.get("delivery_hint"):
-                    existing["delivery_hint"] = str(item["delivery_hint"])[:100]
-                if amount and (not existing["price"] or amount < existing["price"]):
-                    existing["price"] = amount
-                    existing["source"] = item.get("source", existing["source"])
-                    existing["price_condition"] = str(item.get("price_condition",""))[:100]
-                elif amount and amount==existing["price"] and item.get("price_condition"):
-                    existing["price_condition"] = str(item["price_condition"])[:100]
+                merge_purchase_observation(existing,{**item,"price":amount})
 
         network_truncated = [0]
         network_parse_errors = [0]
@@ -981,13 +1106,42 @@ class CloudBrowser:
             audit["sort_ui_confirmed"]=bool(navigation.get("sort_ui_selected"))
             return fallback
 
+        native_result_urls=set()
+        async def capture_native_results(native_page):
+            # Preserve the normal search results before the price sort.
+            if not host_allowed(native_page.url) or market_of(native_page.url)!=market_of(target):
+                return
+            try:
+                raw=await native_page.evaluate(_DOM_SNAPSHOT,True)
+                if any(w in str(raw.get("body","")).lower() for w in BLOCK_WORDS):
+                    return
+                sort_params=dict(parse_qsl(urlparse(native_page.url).query))
+                native_order=not any(sort_params.get(k) in ("aprice","priceup","price") for k in ("how","sort","sorting"))
+                for item in raw.get("products",[]):
+                    preserve(item)
+                    key=canonical(str(item.get("url") or ""))
+                    if key not in ledger:continue
+                    if native_order and key not in native_result_urls:
+                        ledger[key]["native_rank"]=len(native_result_urls)
+                        native_result_urls.add(key)
+                if search and getattr(self,"listing_observer",None) and ledger:
+                    self.listing_effective_url=native_page.url
+                    self.listing_observer(list(ledger.values()),False)
+            except Exception:
+                pass
+
         page.on("response", on_response)
         try:
             if use_shop_ui:
                 from .human_navigation import open_search_via_ui
+                import inspect
+                navigation_kwargs={"on_search_start":lambda:capturing_search.__setitem__(0,True)}
+                if "on_native_results" in inspect.signature(open_search_via_ui).parameters:
+                    navigation_kwargs["on_native_results"]=capture_native_results
                 response,navigation = await open_search_via_ui(
-                    page,market_of(target),target,
-                    on_search_start=lambda:capturing_search.__setitem__(0,True))
+                    page,market_of(target),target,**navigation_kwargs)
+                if search and not native_result_urls:
+                    await capture_native_results(page)
             else:
                 response = await page.goto(target, wait_until="domcontentloaded", timeout=35000)
             if (search and response
@@ -1012,7 +1166,7 @@ class CloudBrowser:
                 if not response or response.status in (403,429,498,503):
                     ssr_attempted = True
                     from .public_html import fetch_public_search_html
-                    fallback = await asyncio.to_thread(fetch_public_search_html,target)
+                    fallback = await self.public_catalog_fallback(target) if getattr(self,"public_catalog_fallback",None) else await asyncio.to_thread(fetch_public_search_html,target)
                     if fallback:
                         if network_tasks:
                             _, pending = await asyncio.wait(network_tasks, timeout=4)
@@ -1198,7 +1352,7 @@ class CloudBrowser:
             if (blocked or empty_search) and search and not ssr_attempted:
                 ssr_attempted = True
                 from .public_html import fetch_public_search_html
-                fallback = await asyncio.to_thread(fetch_public_search_html,target)
+                fallback = await self.public_catalog_fallback(target) if getattr(self,"public_catalog_fallback",None) else await asyncio.to_thread(fetch_public_search_html,target)
                 if fallback:
                     if network_tasks:
                         _, pending = await asyncio.wait(network_tasks, timeout=4)
@@ -1211,7 +1365,15 @@ class CloudBrowser:
             links = all_products
             seen_prices = {v["price"] for v in links if v["price"]}
             orphans = sorted(p for p in visual_prices if p not in seen_prices)[:20]
+            identity={}
+            if not search and not blocked and last_snapshot.get("heading"):
+                try:
+                    documents=await page.evaluate("""() => [...document.querySelectorAll('script[type="application/ld+json"]')].slice(0,40).map(x=>(x.textContent||'').slice(0,500001))""")
+                    identity=detail_identity_record(page.url,last_snapshot["heading"],documents)
+                except Exception:
+                    pass
             return {
+                **identity,
                 "state": "blocked" if blocked else ("partial" if empty_search else "ok"),
                 "url": page.url, "title": title[:250],
                 "heading": str(last_snapshot.get("heading",""))[:300],
@@ -1253,6 +1415,7 @@ class CloudBrowser:
                     "page_scroll_limited":limited_page,
                     "priced_products": sum(x["price"] > 0 for x in links),
                     "unlinked_low_prices": orphans,
+                    "native_search_observed": len(native_result_urls),
                     "sort_requested": bool(search),
                     "sort_ui_confirmed": bool(navigation.get("sort_ui_selected")),
                     "plain_search_fallback": bool(navigation.get("plain_search_fallback")),
@@ -1290,6 +1453,7 @@ class CloudBrowser:
                 "coverage_complete": False,
                 "audit": {
                     "failure_stage": "browser_snapshot",
+                    "failure_code": browser_failure_code(exc),
                     "raw_seen": raw_count,
                     "unique_products": len(ledger),
                     "network_products": network_count,
