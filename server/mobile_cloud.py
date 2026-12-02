@@ -1033,7 +1033,7 @@ async def retail_discovered_listing_search(branch, shop, code, original):
         rows=[]
         for u,c in ledger.items():
             if u in rejected:continue
-            signature=tuple(c.get(k) for k in ("title","context","price","delivery_hint","source","brand","model","manufacturer_model","category","identity_metadata_source","pack_count","net_mass_g","net_volume_ml","compatible_models","price_condition"))
+            signature=tuple(c.get(k) for k in ("title","context","price","delivery_hint","source","brand","model","manufacturer_model","category","identity_metadata_source","pack_count","net_mass_g","net_volume_ml","compatible_models","price_condition","price_scope"))
             prior=matching_cache.get(u)
             if prior is None or prior[0]!=signature:
                 prior=(signature,bool(candidates([c],branch["query"],market,matches,card_matches=card_match)))

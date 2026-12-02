@@ -438,8 +438,14 @@ _DOM_SNAPSHOT = r"""(mode = false) => {
         // Do not infer a discount merely from the marketplace name.
         const priceCondition=/(^|\.)wildberries\.ru$/.test(location.hostname) &&
             /с\s+WB\s+кошельком/i.test(context) ? 'с WB Кошельком':'';
+        const minPrice=prices.length?Math.min(...prices):0;
+        const explicitPurchase=upfront.some(m=>{
+            if(Number(m[1].replace(/\D/g,''))!==minPrice)return false;
+            const before=context.slice(context.lastIndexOf('\n',m.index)+1,m.index);
+            return /(?:цена(?: товара)?|стоимость(?: товара)?|итого|к оплате)\s*[:—-]?\s*$/i.test(before);
+        });
         const record={url:a.href, title, context,
-            price_condition:priceCondition,
+            price_condition:priceCondition,price_scope:explicitPurchase?'explicit_purchase':'',
             price:prices.length ? Math.min(...prices) : 0,
             image_url:/^https:\/\//i.test(imageUrl)?imageUrl:'',
             delivery_hint:date?date[0]:'',
@@ -649,12 +655,13 @@ def merge_purchase_observation(old, new):
     # evidence of the other observation's delivery estimate.
     replace=bool(b and (not a or (bool(new_date),-b)>(bool(old_date),-a)))
     if replace:
-        for field in ("price","delivery_hint","price_condition","source"):
+        for field in ("price","delivery_hint","price_condition","price_scope","source"):
             old[field]=new.get(field,"")
     elif a and a==b:
         if not old_date and new_date:old["delivery_hint"]=new_date
         if new.get("price_condition") and not old.get("price_condition"):
             old["price_condition"]=new["price_condition"]
+        if new.get("price_scope")=="explicit_purchase":old["price_scope"]="explicit_purchase"
     return old
 
 
@@ -990,7 +997,7 @@ class CloudBrowser:
             if not is_product_link(market_of(target), raw_url):
                 return
             key = canonical(raw_url)
-            signature=tuple(str(item.get(k,"")) for k in ("source","title","context","brand","model","manufacturer_model","category","identity_metadata_source","pack_count","compatible_models","net_mass_g","net_volume_ml","price","delivery_hint","price_condition","image_url"))
+            signature=tuple(str(item.get(k,"")) for k in ("source","title","context","brand","model","manufacturer_model","category","identity_metadata_source","pack_count","compatible_models","net_mass_g","net_volume_ml","price","delivery_hint","price_condition","price_scope","image_url"))
             observation_key=(key,item.get("source","unknown"))
             if observation_signatures.get(observation_key)==signature:
                 unchanged_observations+=1
@@ -1010,6 +1017,7 @@ class CloudBrowser:
                                "net_mass_g":item.get("net_mass_g"),"net_volume_ml":item.get("net_volume_ml"),
                                "price": amount, "source": item.get("source","unknown"),
                                "price_condition": str(item.get("price_condition",""))[:100],
+                               "price_scope":item.get("price_scope",""),
                                "image_url": str(item.get("image_url",""))[:900],
                                "delivery_hint": str(item.get("delivery_hint",""))[:100]}
             else:

@@ -42,3 +42,27 @@ def test_low_price_unit_comparison_uses_full_purchase_amount():
     o=offer("wb",rows[0])
     assert o["price"]==80 and o["delivery_days"]==1
     assert pack_comparison(o)["unit_price"]==20
+
+
+def test_explicit_cheap_purchase_not_hidden_by_median_heuristic():
+    from server.retail_fast import publishable
+    rows=[{"price":p,"delivery_hint":"завтра"} for p in (39,199,219)]
+    assert [x["price"] for x in publishable(rows)]==[199,219]
+    rows[0]["price_scope"]="explicit_purchase"
+    assert [x["price"] for x in publishable(rows)]==[39,199,219]
+
+def test_ssr_low_purchase_with_explicit_label_is_preserved():
+    from server.public_html import extract_public_html
+    result=extract_public_html("""<article>
+    <a href="/card/example/12345678">Расходный элемент Novex</a>
+    <p>Цена товара 39 ₽</p><p>4 × 10 ₽ в Сплит</p><p>Завтра</p>
+    </article>""","https://market.yandex.ru/search?text=example")
+    card=result["links"][0]
+    assert card["price"]==39 and card["price_scope"]=="explicit_purchase"
+    assert card["delivery_hint"].casefold()=="завтра"
+
+def test_explicit_price_label_does_not_transfer_to_other_amount():
+    from server.cloud_browser import merge_purchase_observation
+    old={"price":199,"delivery_hint":"завтра","source":"dom","price_scope":"explicit_purchase"}
+    merge_purchase_observation(old,{"price":39,"delivery_hint":"завтра","source":"network"})
+    assert old["price"]==39 and not old["price_scope"]

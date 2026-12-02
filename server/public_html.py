@@ -374,11 +374,13 @@ def extract_public_html(html: str, origin: str) -> dict:
         card = anchor
         context = ""
         raw_prices = []
+        explicit_prices = set()
         for depth in range(12):
             if _links(node, origin, market) != {url}:
                 break
             text = _text(node)
             amounts = []
+            scoped = set()
             for match in PRICE.finditer(text):
                 # An installment payment must not become the product minimum.
                 before = text[max(0, match.start()-85):match.start()]
@@ -397,9 +399,12 @@ def extract_public_html(html: str, origin: str) -> dict:
                 amount = int(re.sub(r"\D", "", match.group(1)))
                 if 1 <= amount <= 50_000_000:
                     amounts.append(amount)
+                    if re.search(r"(?:цена(?: товара)?|стоимость(?: товара)?|итого|к оплате)\s*[:—-]?\s*$",before,re.I):
+                        scoped.add(amount)
             if amounts:
                 context = text[:1200]
                 raw_prices = amounts
+                explicit_prices = scoped
                 card = node
                 break
             if node.parent is None:
@@ -417,6 +422,7 @@ def extract_public_html(html: str, origin: str) -> dict:
         proposal = {
             "url":url, "title":title.strip()[:240],
             "price":price, "context":context[:1100],
+            "price_scope":"explicit_purchase" if price in explicit_prices else "",
             "delivery_hint":delivery, "price_condition":pay_condition,
             "image_url":_image(_snippet(anchor) or card,origin),
             "source":"public_ssr"

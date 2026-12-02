@@ -357,11 +357,14 @@ def shortlist(rows, limit=4, max_days=3, allow_late=False, discount_percent=20):
 def publishable(rows, max_days=3, allow_late=False, discount_percent=20):
     if not rows:return []
     floor=median([amount(x["price"]) for x in rows])*.55 if len(rows)>=3 else 0
-    # A large discount could be real, but a suspicious tile might be an
-    # installment. Retain it in the verification shortlist, not the winner.
-    timely=[x for x in rows if (d:=days(x.get("delivery_hint"))) is not None and d<=max_days and amount(x["price"])>=floor]
+    # A low price alone is not evidence of an installment. An explicitly
+    # labelled whole purchase price can be published even below the heuristic
+    # floor, still as listing-only; ambiguous tiles await detail verification.
+    def admissible(x):
+        return bool(amount(x["price"]) and (amount(x["price"])>=floor or x.get("price_scope")=="explicit_purchase"))
+    timely=[x for x in rows if (d:=days(x.get("delivery_hint"))) is not None and d<=max_days and admissible(x)]
     reference=min((amount(x["price"]) for x in timely),default=0)
-    late=[x for x in rows if allow_late and (d:=days(x.get("delivery_hint"))) is not None and d>max_days and amount(x["price"])>=floor and (not reference or amount(x["price"])*100<=reference*(100-discount_percent))]
+    late=[x for x in rows if allow_late and (d:=days(x.get("delivery_hint"))) is not None and d>max_days and admissible(x) and (not reference or amount(x["price"])*100<=reference*(100-discount_percent))]
     return timely+late
 
 def trusted_detail_price(shop,detail):
