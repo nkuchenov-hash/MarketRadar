@@ -11,7 +11,7 @@ import re
 import time
 from urllib.parse import quote, urlsplit, urlunsplit, parse_qsl, urlencode
 from zoneinfo import ZoneInfo
-from .core import MARKETS, is_product_link
+from .core import MARKETS, is_product_link, normalize, canonical
 from .cloud_browser import CloudBrowser, sorted_search_url
 from .public_html import fetch_public_search_html
 
@@ -697,3 +697,286 @@ async def run_ozon_progressive(job,state,exact_product,legacy):
     finally:
         state["sidecar_response_seconds"]=round(time.monotonic()-start,3)
         state.setdefault("audit",{}).update(offers_received=len(observed),offers_accepted=len(ledger),offer_rejections=dict(rejected),identity_query=identity_query(),rejection_examples=rejection_examples)
+
+
+# Shared quantity normalization and cross-market comparison evidence.
+# Explicit physical quantities are not interchangeable (e.g. watts and lumens).
+_SPEC_RE = re.compile(r'(?<![\w.,])(\d+(?:[.,]\d+)?)\s*(квт|ватт(?:а|ов)?|вт|люмен(?:а|ов|ы)?|лм|w|lm|kw)\b', re.I)
+def physical_specs(text):
+    found={}
+    for number,unit in _SPEC_RE.findall(text.lower()):
+        n=float(number.replace(',','.'))
+        family='lumen' if unit.startswith('люмен') or unit in ('лм','lm') else 'watt'
+        if unit in ('квт','kw'):n*=1000
+        found.setdefault(family,set()).add(n)
+    return found
+
+_CAPACITY_RE=re.compile(r'(?<![\w.,])(\d+(?:[.,]\d+)?)\s*(tb|gb|тб|гб)\b',re.I)
+
+def capacities(text):
+    return {(float(n.replace(",",".")), "tb" if unit.lower() in ("tb","тб") else "gb")
+            for n,unit in _CAPACITY_RE.findall(text)}
+
+# Unit families must remain explicit, even when a model suggests a plausible
+# but unstated unit. Normalize common unit aliases, not product names.
+_GENERAL_UNIT_MAP={
+    "мм":("length",1),"mm":("length",1),"см":("length",10),"cm":("length",10),
+    "м":("length",1000),"m":("length",1000),"метр":("length",1000),"метра":("length",1000),"метров":("length",1000),
+    "мл":("volume",1),"ml":("volume",1),"л":("volume",1000),"l":("volume",1000),"литр":("volume",1000),"литра":("volume",1000),"литров":("volume",1000),
+    "г":("mass",1),"g":("mass",1),"кг":("mass",1000),"kg":("mass",1000),
+    "в":("voltage",1),"v":("voltage",1),"вольт":("voltage",1),
+    "а":("current",1),"a":("current",1),"ампер":("current",1),
+    "ма":("current",.001),"ma":("current",.001),
+    "мач":("charge",1),"mah":("charge",1),"мaч":("charge",1),
+    "гц":("frequency",1),"hz":("frequency",1),"кгц":("frequency",1000),"khz":("frequency",1000),"мгц":("frequency",1000000),"mhz":("frequency",1000000),
+}
+_GENERAL_UNIT_RE=re.compile(r"(?<![\w.,])(\d+(?:[.,]\d+)?)\s*("+"|".join(re.escape(s) for s in sorted(_GENERAL_UNIT_MAP,key=len,reverse=True))+r")\b",re.I)
+
+def general_specs(text):
+    found={}
+    for number,unit in _GENERAL_UNIT_RE.findall(text):
+        family,factor=_GENERAL_UNIT_MAP[unit.lower()]
+        found.setdefault(family,set()).add(round(float(number.replace(",","."))*factor,8))
+    return found
+
+def capacity_variant(query):
+    # Ozon's sidecar requires each numeric token literally, so a translated
+    # spelling is a distinct storefront query, not a different capacity.
+    return _CAPACITY_RE.sub(lambda m:m.group(1)+" "+({"tb":"ТБ","gb":"ГБ","тб":"TB","гб":"GB"}[m.group(2).lower()]),query)
+
+def match_text(text, *, general_quantities=False):
+    # Canonicalize explicit quantities before tokenization. No product synonyms.
+    def canonical(m):
+        n=float(m.group(1).replace(',','.'))
+        unit=m.group(2).lower()
+        if unit in ('квт','kw'):n*=1000
+        family='лм' if unit.startswith('люмен') or unit in ('лм','lm') else 'вт'
+        return format(n,'g')+' '+family
+    text=_SPEC_RE.sub(canonical,text)
+    text=_CAPACITY_RE.sub(lambda m:format(float(m.group(1).replace(",",".")),"g")+("tb" if m.group(2).lower() in ("tb","тб") else "gb"),text)
+    # Match equivalent measures without letting "500 g" and "0.5 kg"
+    # create contradictory lexical numeric/model anchors. Preserve family.
+    def general(m):
+        family,factor=_GENERAL_UNIT_MAP[m.group(2).lower()]
+        number=round(float(m.group(1).replace(",","."))*factor,8)
+        return " quantity_"+family+"_"+format(number,".12g").replace(".","_decimal_")+" "
+    return _GENERAL_UNIT_RE.sub(general,text) if general_quantities else text
+
+
+def explicit_pack_counts(text):
+    return {int(n) for n in re.findall(r"(?<!\d)(\d{1,5})\s*(?:шт(?:ук[аи]?)?|pcs|pieces|ед(?:иниц[аы]?)?)\b",normalize(text))}
+
+
+def pack_comparison(offer):
+    """Seller-stated unit counts only; do not assume one or guess nested packs."""
+    typed=offer.get("pack_count")
+    typed=typed if type(typed) is int and 0<typed<=100000 else None
+    title=str(offer.get("title") or offer.get("name") or "")
+    counts=explicit_pack_counts(title)
+    nested=bool(re.search(r"\d\s*(?:[xх×*]|(?:упаков\w*|комплект\w*|набор\w*|packs?)\s+(?:по|of))\s*\d",title,re.I))
+    if nested or len(counts)>1 or (typed and counts and typed not in counts):
+        return {"pack_count":None,"unit_price":None,"quantity_source":"ambiguous"}
+    target=re.search(r"\b(?:для|for|compatible with|совместим\w* с)\b",title,re.I)
+    # A number in the target name or target description can be a
+    # compatibility parameter rather than a quantity of the sold object.
+    trailing=re.search(r"[,;]\s*\d{1,5}\s*(?:шт(?:ук[аи]?)?|pcs|pieces|ед(?:иниц[аы]?)?)\.?\s*$",title,re.I)
+    if target and not typed and explicit_pack_counts(title[target.start():]) and not trailing:
+        return {"pack_count":None,"unit_price":None,"quantity_source":"ambiguous"}
+    n=typed or next(iter(counts),None)
+    if type(n) is not int or n<=0:return {"pack_count":None,"unit_price":None,"quantity_source":"unknown"}
+    p=offer.get("price")
+    unit=round(p/n,2) if type(p) in (int,float) and 0<p<=50_000_000 else None
+    return {"pack_count":n,"unit_price":unit,"quantity_source":"structured" if typed else "seller_title"}
+
+
+_NET_CONTENT_RE=re.compile(r"\b(?:масса\s+нетто|вес\s+нетто|объ[её]м\s+нетто|net\s+(?:weight|volume|content))\s*[:=]?\s*(\d+(?:[.,]\d+)?)\s*(кг|kg|г|g|мл|ml|л|l)\b",re.I)
+
+def content_comparison(offer):
+    """Normalize stated net contents only; no commodity-specific vocabulary."""
+    title=str(offer.get("title") or offer.get("name") or "")
+    content={}
+    for number,unit in _NET_CONTENT_RE.findall(title):
+        family,factor=_GENERAL_UNIT_MAP[unit.lower()]
+        content.setdefault(family,set()).add(round(float(number.replace(",","."))*factor,8))
+    # These typed fields must describe total net content of the sold pack,
+    # not an individual unit, product capacity or shipping weight.
+    for field,family in (("net_mass_g","mass"),("net_volume_ml","volume")):
+        v=offer.get(field)
+        if offer.get("identity_metadata_source")=="product_record" and type(v) in (float,int) and 0<v<=1e9:
+            content.setdefault(family,set()).add(round(v,8))
+    price=offer.get("price")
+    valid_price=type(price) in (int,float) and 0<price<=50_000_000
+    result={}
+    for family,key,price_key in (("mass","net_mass_g","price_per_kg"),("volume","net_volume_ml","price_per_l")):
+        values=content.get(family,set())
+        value=next(iter(values)) if len(values)==1 else None
+        if value is not None and value<=0:value=None
+        result[key]=value
+        result[price_key]=round(price*1000/value,2) if value and valid_price else None
+    return result
+
+
+def package_key(card):
+    p=pack_comparison(card)
+    if p["pack_count"] is not None:return ("count",p["pack_count"])
+    if p["quantity_source"]=="ambiguous":return ("ambiguous",str(card.get("url") or card.get("title") or ""))
+    content=content_comparison(card)
+    if content["net_mass_g"] or content["net_volume_ml"]:
+        return ("content",content["net_mass_g"],content["net_volume_ml"])
+    return ("unspecified",None)
+
+
+def pack_price_cutoff_allowed(query,card):
+    """Do not use a total-price cutoff on an unrequested pack variant."""
+    required=explicit_pack_counts(query)
+    count=pack_comparison(card)["pack_count"]
+    if required:return count in required
+    return package_key(card)==("unspecified",None)
+
+
+def declared_compatible(query,card,anchor):
+    """A seller-declared compatible substitute is not an original match."""
+    from .mobile_cloud import retail_terms
+    if any(x.get("identity_metadata_source")!="product_record" for x in (card,anchor)):return False
+    brand=normalize(str(anchor.get("brand") or ""))
+    model=normalize(str(anchor.get("manufacturer_model") or ""))
+    other=normalize(str(card.get("brand") or ""))
+    category=normalize(str(anchor.get("category") or ""))
+    if not brand or not model or not other or brand==other or not category:return False
+    if normalize(str(card.get("category") or ""))!=category:return False
+    target=normalize(brand+" "+model)
+    if not retail_terms(target,query=True).issubset(retail_terms(query,query=True)):return False
+    targets=card.get("compatible_models")
+    if not isinstance(targets,list) or not any(isinstance(v,str) and normalize(v)==target for v in targets):return False
+    if not card.get("title") or not anchor.get("title"):return False
+    for extractor in (physical_specs,general_specs):
+        actual=extractor(str(card["title"]));required=extractor(query)
+        if any(not values.issubset(actual.get(k,set())) for k,values in required.items()):return False
+    if not capacities(query).issubset(capacities(card["title"])):return False
+    required=explicit_pack_counts(query)
+    if required and pack_comparison(card)["pack_count"] not in required:return False
+    return True
+
+
+def purchase_comparison(job,offers,unresolved):
+    """Presentation only. Alternatives cannot change the confirmed frontier."""
+    q=job.get("_query_spelling",{}).get("query") or job.get("query","")
+    max_days=job.get("policy",{}).get("max_days",3)
+    def enrich(o,role):
+        return {**o,**pack_comparison(o),**content_comparison(o),"comparison_role":role}
+    matched=[enrich(o,"matched") for o in offers]
+    compatible=[enrich(o,"seller_declared_compatible") for o in unresolved
+                if o.get("compatible_models") and any(declared_compatible(q,o,a) for a in matched)]
+    def priority(o):
+        day=o.get("delivery_days")
+        return (type(day) is not int or not 0<=day<=max_days,
+                o["unit_price"] is None,o["unit_price"] if o["unit_price"] is not None else o["price"],o["price"])
+    # Never compare numeric values expressed in different units.
+    def by_basis(rows):
+        result={}
+        for key in ("unit_price","price_per_kg","price_per_l"):
+            result[key]=sorted((o for o in rows if o[key] is not None),
+                key=lambda o:(type(o.get("delivery_days")) is not int or not 0<=o["delivery_days"]<=max_days,o[key],o["price"]))
+        return result
+    return {"matched":sorted(matched,key=lambda o:(type(o.get("delivery_days")) is not int or not 0<=o["delivery_days"]<=max_days,o["price"])),
+            "compatible":sorted(compatible,key=lambda o:(type(o.get("delivery_days")) is not int or not 0<=o["delivery_days"]<=max_days,o["price"])),
+            "matched_by_basis":by_basis(matched),"compatible_by_basis":by_basis(compatible)}
+
+
+
+def typed_model_key(query, card):
+    """Use only the sold object's own typed fields, never a seller SKU.
+
+    The query must specify exactly the observed manufacturer and model.
+    Additional buyer requirements cannot be inferred from these three fields.
+    """
+    from .mobile_cloud import retail_terms
+    if card.get("identity_metadata_source")!="product_record":return None
+    brand=normalize(str(card.get("brand") or ""))
+    model=normalize(str(card.get("manufacturer_model") or ""))
+    category=normalize(str(card.get("category") or ""))
+    if not all((brand,model,category)):return None
+    if not any(c.isdigit() for c in model):return None
+    if physical_specs(query) or general_specs(query) or capacities(query) or explicit_pack_counts(query):return None
+    q=retail_terms(query,query=True)
+    b=retail_terms(brand)
+    md=retail_terms(model)
+    if not b or not md or q!=b|md:return None
+    return (brand,model,category)
+
+
+def typed_model_candidate(query, card, key):
+    from .mobile_cloud import (retail_identity_evidence, semantic_identity, sold_object_relation_conflict,
+                              retail_terms, lexical_missing, _RETAIL_EDITION, edition_number_pairs)
+    if typed_model_key(query,card)!=key:return False
+    title=str(card.get("title",""))
+    if not title or retail_identity_evidence(query,title)=="conflict":return False
+    if semantic_identity._explicit_conflict(query,str(card.get("context",""))):return False
+    # Positive heading evidence: the exact requested model is actually
+    # stated OR the named sold category is stated without another model.
+    # A model found only in a compatibility target is not positive evidence.
+    brand,model,category=key
+    relation=re.search(r"\b(?:для|for|compatible with|совместим\w* с)\b",normalize(title))
+    if relation:return False
+    if sold_object_relation_conflict(model,title):return False
+    terms=retail_terms(title)
+    md=retail_terms(model)
+    if (terms&_RETAIL_EDITION)!=(md&_RETAIL_EDITION):return False
+    if not lexical_missing(md,terms):
+        return edition_number_pairs(model).issubset(edition_number_pairs(title))
+    # Do not supply a missing or different numbered model from free text.
+    if any(any(c.isdigit() for c in w) for w in terms):return False
+    return not lexical_missing(retail_terms(category),terms)
+
+
+def reconcile_typed_model(job):
+    """Second pass over existing observations; no new model or network call.
+
+    Only independent, already accepted records can establish an anchor.
+    An ambiguous anchor or contradictory product-page evidence is fail-closed.
+    Never upgrade price provenance or use an unresolved offer to prune search.
+    """
+    from .mobile_cloud import retail_card_match, merge_market_offers
+    query=job.get("_query_spelling",{}).get("query") or job.get("query","")
+    groups={}
+    for o in job.get("offers",[]):
+        key=typed_model_key(query,o)
+        if key and typed_model_candidate(query,o,key) and retail_card_match(query,o):
+            groups.setdefault(key,[]).append(o)
+    # A contradictory category/model among otherwise accepted records must
+    # not be resolved by a popularity vote.
+    if len(groups)!=1:return 0
+    key,anchors=next(iter(groups.items()))
+    if len({canonical(o["url"]) for o in anchors if o.get("url")})<2 or not any(o.get("verified_detail") for o in anchors):return 0
+    existing={(o.get("market_id"),canonical(o["url"])) for o in job["offers"] if o.get("url")}
+    changed=set()
+    count=0
+    for (shop,url),card in job.get("_unresolved_catalog",{}).items():
+        if (shop,canonical(url)) in existing or not typed_model_candidate(query,card,key):continue
+        if not amount(card.get("price")) or type(card.get("delivery_days")) is not int or card["delivery_days"]<0:continue
+        detail=job.get("_detail_cache",{}).get(shop,{}).get(url)
+        if isinstance(detail,dict) and detail.get("state")=="ok":
+            heading=detail.get("heading") or detail.get("title")
+            if not heading or not typed_model_candidate(query,{**detail,"title":heading},key):continue
+        if shop not in job.get("markets",{}):continue
+        # The unresolved ledger did not certify checkout price or region.
+        # Keep the original observed price, condition and arrival date.
+        job["offers"].append({**card,"identity_status":"matched",
+            "identity_evidence":"corroborated_product_record",
+            "verified_detail":False,"identity_verified_ai":False,
+            "note":"Модель сверена по структурированным данным; цена не подтверждена отдельно"})
+        existing.add((shop,canonical(url)))
+        changed.add(shop)
+        count+=1
+    max_days=job.get("policy",{}).get("max_days",3)
+    for shop in changed:
+        merge_market_offers(job,shop)
+        state=job["markets"][shop]
+        timely=[o["price"] for o in job["offers"] if o.get("market_id")==shop and type(o.get("delivery_days")) is int and 0<=o["delivery_days"]<=max_days]
+        state["best_found"]=min(timely,default=0)
+        state["coverage_complete"]=False
+        state.setdefault("audit",{})["typed_model_reconciliation"]=count
+        if state.get("state")=="complete":state["state"]="partial"
+    return count
+
+
