@@ -451,7 +451,7 @@ def offer(shop,x,verified=False,detail=None):
 async def run_fast(job,state,shop,exact_product):
     market={"wb":"Wildberries","ym":"Яндекс Маркет"}[shop]
     from .mobile_cloud import retail_transport_query,retail_card_match,retail_exact_product
-    url=sorted_search_url(MARKETS[market]["search"].format(q=quote(retail_transport_query(job.get("_transport_query") or retail_query_phrase(job["query"])))))
+    url=sorted_search_url(MARKETS[market]["search"].format(q=quote(retail_transport_query(job.get("_transport_query") or job["query"]))))
     t=time.monotonic(); engine=None; ledger={}; confirmed={}; provisional={}; issues=[]
     policy=job.get("policy",{})
     max_days=policy.get("max_days",3); allow_late=policy.get("allow_late",False); discount_percent=policy.get("discount_percent",20)
@@ -637,7 +637,7 @@ async def run_public_catalog(job,state,shop,exact_product):
     """Stream first-party HTML results as each page becomes available."""
     from .mobile_cloud import retail_transport_query,retail_query_phrase,retail_card_match,retail_exact_product,effective_catalog_query
     market={"wb":"Wildberries","ym":"Яндекс Маркет","ozon":"Ozon"}[shop]
-    url=sorted_search_url(MARKETS[market]["search"].format(q=quote(retail_transport_query(job.get("_transport_query") or job["query"]))))
+    url=sorted_search_url(MARKETS[market]["search"].format(q=quote(retail_transport_query(job.get("_transport_query") or retail_query_phrase(job["query"])))))
     t=time.monotonic()
     policy=job.get("policy",{})
     max_days=policy.get("max_days",3)
