@@ -101,7 +101,8 @@ def exact_product(query: str, title: str) -> bool:
     """Conservative deterministic match; only actual product pages may pass."""
     if not query or not title:
         return False
-    if sold_object_relation_conflict(query,title):
+    from .retail_fast import item_condition_conflict
+    if sold_object_relation_conflict(query,title) or item_condition_conflict(query,title):
         return False
     if not capacities(query).issubset(capacities(title)):
         return False
@@ -428,8 +429,8 @@ def retail_identity_evidence(query, title):
     qa,ta=_RETAIL_ACCESSORY.search(qtext),_RETAIL_ACCESSORY.search(ttext)
     if ta and not qa and (ta.start()<40 or re.search(r"\b(?:для|совместим\w* с)\b",ttext[ta.start():])):
         return "conflict"
-    if re.search(r"\b(?:уценка|восстановленный|refurbished|б у)\b",ttext) and not re.search(r"\b(?:уценка|восстановленный|refurbished|б у)\b",qtext):
-        return "conflict"
+    from .retail_fast import item_condition_conflict
+    if item_condition_conflict(query,title):return "conflict"
     if (t&_RETAIL_EDITION)-(q&_RETAIL_EDITION):
         return "conflict"
     requested={**physical_specs(query),**general_specs(query)}

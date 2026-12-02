@@ -52,6 +52,23 @@ def purchase_metadata(card):
     return data
 
 
+_ITEM_CONDITION_PATTERNS={
+    "markdown":r"\b(?:уцен\w*|уц|markdown)\b",
+    "used":r"\b(?:б у|бывш\w* в употреблен\w*|подержан\w*|used|pre owned)\b",
+    "refurbished":r"\b(?:восстановлен\w*|refurbished|renewed|reconditioned)\b",
+    "display":r"\b(?:витрин\w* образец|выставочн\w* образец|open box|display unit)\b",
+}
+
+def item_condition_labels(title):
+    """Explicit sale condition, not a coupon or a lower observed price."""
+    text=normalize(title)
+    text=re.sub(r"\b(?:не|без|not)\s+(?:уцен\w*|восстановлен\w*|б у|used|refurbished|open box)\b"," ",text)
+    return {kind for kind,pattern in _ITEM_CONDITION_PATTERNS.items() if re.search(pattern,text)}
+
+def item_condition_conflict(query,title):
+    return bool(item_condition_labels(title)-item_condition_labels(query))
+
+
 def typed_identity_conflict(query,card):
     """Reject explicit manufacturer-code contradictions, not absent metadata."""
     from .mobile_cloud import retail_token_sequence,selection_model_code,retail_identity_evidence,retail_terms
