@@ -560,7 +560,7 @@ def metadata_retrieval_score(query,card):
 def retail_card_match(query,card):
     title=str(card.get("title",""))
     context=str(card.get("context",""))
-    from .retail_fast import typed_identity_conflict,typed_script_identity
+    from .retail_fast import typed_identity_conflict,typed_script_identity,typed_category_identity
     if typed_identity_conflict(query,card) or retail_category_conflict(query,title) or semantic_identity._explicit_conflict(query,context):return False
     q=retail_terms(query,query=True)
     combined=normalize(title+" "+context)
@@ -571,7 +571,7 @@ def retail_card_match(query,card):
     structural=retail_identity_evidence(query,title)
     if structural=="match":return True
     if structural=="conflict":return False
-    if structured_brand_match(query,card) or typed_script_identity(query,card):return True
+    if structured_brand_match(query,card) or typed_script_identity(query,card) or typed_category_identity(query,card):return True
     # Missing explicitly requested relationship terms can be corroborated
     # by a positive statement in the same card. A free-text description
     # must never substitute a missing primary object or model identifier.

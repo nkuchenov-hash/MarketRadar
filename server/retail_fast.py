@@ -137,6 +137,52 @@ def typed_script_identity(query,card):
     return retail_card_match(alternatives[0],card)
 
 
+def typed_category_identity(query,card):
+    """Supply an omitted sold-object name from its own typed category.
+
+    A broad category or a related-product description is not identity.
+    Require the complete requested model in both query and heading, a
+    single explicit category, and every remaining buyer constraint.
+    """
+    from .mobile_cloud import (retail_terms,retail_token_sequence,lexical_missing,
+        retail_identity_evidence,sold_object_relation_conflict,selection_model_code)
+    if card.get("identity_metadata_source")!="product_record" or typed_identity_conflict(query,card):return False
+    title=str(card.get("title",""))
+    if retail_identity_evidence(query,title)!="unknown":return False
+    model=str(card.get("manufacturer_model") or "").strip()
+    brand=str(card.get("brand") or "").strip()
+    category=str(card.get("category") or "").strip()
+    if not model or not brand or not category:return False
+    if len(model)>100 or len(brand)>80 or len(category)>80:return False
+    if re.search(r"[/>,;&|]|\b(?:и|или|для|прочее|разное|and|or|for|other)\b",category,re.I):return False
+    if re.search(r"\b(?:для|for|compatible with|совместим\w* с)\b",normalize(title)):return False
+    q=retail_terms(query,query=True); t=retail_terms(title)
+    md=retail_terms(model,query=True); bt=retail_terms(brand,query=True)
+    ct=retail_terms(category,query=True)
+    if not md or not ct or not bt or md & (ct|bt):return False
+    if len(ct)>4 or not any(len(w)>=4 and not w.isdecimal() for w in md):return False
+    # Require exact model spelling (not a phonetic approximation), plus
+    # a real manufacturer in the heading, not a seller SKU.
+    seq=retail_token_sequence(model)
+    def contains(text):
+        tokens=retail_token_sequence(text)
+        return bool(seq and any(tokens[i:i+len(seq)]==seq for i in range(len(tokens)-len(seq)+1)))
+    if not contains(query) or not contains(title) or not bt.issubset(t):return False
+    if sold_object_relation_conflict(model,title):return False
+    if retail_identity_evidence(model,title)!="match":return False
+    missing=lexical_missing(q,t)
+    if not missing or lexical_missing(missing,ct):return False
+    # Category must be requested, not merely a parent that shares a word.
+    if lexical_missing(ct,q):return False
+    # All explicit numerical/quantity constraints must come from the title.
+    required={**physical_specs(query),**general_specs(query)}
+    actual={**physical_specs(title),**general_specs(title)}
+    if any(not v.issubset(actual.get(k,set())) for k,v in required.items()):return False
+    if not capacities(query).issubset(capacities(title)):return False
+    if not explicit_pack_counts(query).issubset(explicit_pack_counts(title)):return False
+    return retail_identity_evidence(query,title+" "+category)=="match"
+
+
 def explicit_substitute(query,card):
     """A different typed manufacturer explicitly declares the requested target.
 
