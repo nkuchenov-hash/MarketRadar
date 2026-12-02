@@ -1,8 +1,5 @@
 name: Deployed Ozon worker diagnostic
 on:
-  pull_request:
-    paths:
-      - '.github/workflows/deployed-ozon-diagnostic.yml'
   workflow_dispatch:
 permissions:
   contents: read
