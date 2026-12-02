@@ -80,14 +80,14 @@ export function deliveryDays(value, today) {
 }
 const price = v => Number.isFinite(v)&&v>0;
 const dateMoscow = () => new Intl.DateTimeFormat("sv-SE",{timeZone:"Europe/Moscow",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
-export async function findOffers({query,alternateQuery,city,maxDays=3,lateRatio=0.2,pages=5,comparisonKind="model"},api,emit=()=>{}) {
+export async function findOffers({query,alternateQuery,city,maxDays=3,lateRatio=0.2,pages=5,comparisonKind="model"},api,emit=()=>{},shouldContinue=()=>true) {
   const start=Date.now(), found=new Map(), issues=[];
   const selection=comparisonKind==="selection";
   const today=dateMoscow();
   let scanned=0,checked=0,skipped=0;
   const rejected={listing_identity:0,detail_identity:0,detail_unavailable:0};
-  const started=Date.now();
-  const budget=45000;
+  // No wall-clock budget on a shopper search. The caller can cancel, and
+  // the service watchdog still protects against stalled upstream operations.
   // The storefront's own semantic ranking is useful. Keep the requested
   // features in its query; only the internal discovery gate is relaxed.
   const retrievalQuery=query;
@@ -95,17 +95,21 @@ export async function findOffers({query,alternateQuery,city,maxDays=3,lateRatio=
   if(city && canon(location?.city)!==canon(city)) {await api.setCity(city);location=await api.getLocation();}
   if(city && canon(location?.city)!==canon(city)) throw new Error('Requested delivery city not confirmed');
   async function scan(label,opts) {
+    if(!shouldContinue())return [];
     try {
       emit({event:"progress",phase:"listing",label});
       const r=await api.search({query:retrievalQuery,sort:"price",pages,limit:180,compact:false,dedupeVariants:false,dedupeConfigs:false,...opts});
       const rows=r.items??[];scanned+=rows.length;
-      const hit=rows.filter(x=>x.sku&&price(x.price)&&typeof x.name==="string"&&x.name.trim());
-      for(const [rank,x] of hit.entries()) {
+      const hit=[];
+      for(const [rank,x] of rows.entries()) {
+        if(!x.sku||!price(x.price)||typeof x.name!=="string"||!x.name.trim())continue;
         const old=found.get(x.sku);
-        const row={...x,storefrontRank:Math.min(old?.storefrontRank??Infinity,rank),
-                   retrievalScore:retrievalPriority(query,x.name)};
+        // Price-sorted and alternate-query positions are NOT native relevance.
+        const nativeRank=label==="reference"?Math.min(old?.storefrontRank??Infinity,rank):old?.storefrontRank??null;
+        const row={...x,storefrontRank:nativeRank,retrievalScore:retrievalPriority(query,x.name)};
+        hit.push(row);
         if(!old||x.price<old.price)found.set(x.sku,row);
-        else old.storefrontRank=row.storefrontRank;
+        else old.storefrontRank=nativeRank;
       }
       emit({event:"scan",label,scanned:rows.length,matches:hit.length});
       return hit;
@@ -113,11 +117,10 @@ export async function findOffers({query,alternateQuery,city,maxDays=3,lateRatio=
   }
   const offers=[],observations=[];let best=null;
   const inspected=new Set();
-  // Listing price is not guaranteed to equal detail price. The price frontier
-  // is a bounded heuristic only; never report exhaustive coverage.
+  // Listing price is not guaranteed to equal detail price. Only a
+  // downstream identity decision may establish a price frontier.
   async function inspect(x) {
-    if(inspected.has(x.sku))return;
-    if(Date.now()-started>=budget){skipped++;return;}
+    if(inspected.has(x.sku)||!shouldContinue())return;
     // Only a downstream identity decision may establish a price frontier.
     // Unknown semantic identity never sets one or excludes another card.
     inspected.add(x.sku);
@@ -125,6 +128,7 @@ export async function findOffers({query,alternateQuery,city,maxDays=3,lateRatio=
     emit({event:"progress",phase:"detail",checked});
     try {
       const d=await api.details({product:x.sku,compact:false});
+      if(!shouldContinue())return;
       if(!d.available||!price(d.price)){rejected.detail_unavailable++;return;}
       const context=detailContext(d);
       const lexicalMatch=matches(query,d.name,context);
@@ -155,8 +159,12 @@ export async function findOffers({query,alternateQuery,city,maxDays=3,lateRatio=
   const seed=await scan("reference",{sort:"popular",pages:1,limit:36});
   // Publish a verified candidate before requesting the full price-sorted
   // listing. This does not end discovery or reduce the later coverage.
-  const priority=(a,b)=>retrievalPriority(query,b.name)-retrievalPriority(query,a.name)||a.price-b.price;
-  const early=seed.slice().sort(priority)[0];
+  const relevance=(a,b)=>b.retrievalScore-a.retrievalScore;
+  const nativeOrder=(a,b)=>(a.storefrontRank??Number.MAX_SAFE_INTEGER)-(b.storefrontRank??Number.MAX_SAFE_INTEGER);
+  // Native relevance breaks ties for the first result; price orders the
+  // broader candidate set. Neither score is a semantic rejection rule.
+  const priority=(a,b)=>relevance(a,b)||a.price-b.price||nativeOrder(a,b);
+  const early=seed.slice().sort((a,b)=>relevance(a,b)||nativeOrder(a,b)||a.price-b.price)[0];
   if(early)await inspect(early);
   const p=seed.filter(x=>matches(query,x.name)).map(x=>x.price).sort((a,b)=>a-b), n=p.length;
   const lower=n>=3?Math.floor((p[Math.floor((n-1)/2)]+p[Math.floor(n/2)])/4):0;
@@ -170,11 +178,15 @@ export async function findOffers({query,alternateQuery,city,maxDays=3,lateRatio=
     for(const x of candidates){const key=typeof x.brand==="string"&&x.brand.trim()?canon(x.brand):"unknown:"+canon(x.name);if(!buckets.has(key))buckets.set(key,[]);buckets.get(key).push(x);}
     candidates=[];while(buckets.size){for(const [k,rows] of buckets){candidates.push(rows.shift());if(!rows.length)buckets.delete(k);}}
   }
-  for(const x of candidates) await inspect(x);
+  for(const x of candidates) {
+    if(!shouldContinue())break;
+    await inspect(x);
+  }
+  skipped=candidates.filter(x=>!inspected.has(x.sku)).length;
   for(const o of offers) {
     const days=o.delivery?.days;
     o.eligibility=days==null||o.total==null?"unknown":days<=maxDays?"timely":best!==null&&o.total<=best*(1-lateRatio)?"late-discount":best===null?"no-timely-reference":"late";
   }
   return {offers:offers.sort((a,b)=>(a.total??a.price)-(b.total??b.price)),observations,location,
-    audit:{source:"ozon_mcp",seconds:(Date.now()-start)/1000,scanned,candidates:candidates.length,checked,skipped,lower,issues,comparisonKind,coverageComplete:false,retrievalQuery,unresolved:observations.length,rejected,budgetReached:Date.now()-started>=budget}};
+    audit:{source:"ozon_mcp",seconds:(Date.now()-start)/1000,scanned,candidates:candidates.length,checked,skipped,lower,issues,comparisonKind,coverageComplete:false,retrievalQuery,unresolved:observations.length,rejected,cancelled:!shouldContinue()}};
 }

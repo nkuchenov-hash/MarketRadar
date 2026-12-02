@@ -565,16 +565,11 @@ async def run_ozon_progressive(job,state,exact_product,legacy):
             capabilities=health.json() if health.is_success else {}
             # A cancelled earlier job can leave its browser call running.
             # Wait for the worker's own readiness signal, never spam /search.
-            deadline=time.monotonic()+20
             while capabilities.get("busy") is True:
                 if job["state"]!="running":return
-                if time.monotonic()>=deadline:
-                    state.update(state="partial",phase="done",coverage_complete=False,
-                                 failure_type="sidecar_busy_timeout",
-                                 message="Ozon занят предыдущим запросом")
-                    return
                 state.update(state="pending",phase="queue",message="Ozon: ожидание свободного сервиса")
                 await asyncio.sleep(2)
+                if job["state"]!="running":return
                 try:
                     health=await probe.get(endpoint+"/health")
                     if not health.is_success:raise RuntimeError("Worker health unavailable")
