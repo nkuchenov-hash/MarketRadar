@@ -1355,3 +1355,33 @@ def reconcile_discovered_listings(job):
             audit["reused_model_listings"]=audit.get("reused_model_listings",0)+reused
 
 
+
+
+def retrieval_acceptance(market):
+    """Evidence of the first price-sorted page, not proof of a minimum."""
+    audit=market.get("audit",{})
+    engines=[audit]
+    for name in ("fast","deep"):
+        if isinstance(audit.get(name),dict):engines.append(audit[name])
+    for engine in engines:
+        html=engine.get("public_html",engine)
+        if isinstance(html,dict) and html.get("source")=="public_html":
+            if html.get("first_page_available") and 1 in html.get("pages_visited",[]) and html.get("sort_requested"):
+                return True
+        if engine.get("sort_ui_confirmed") is True and engine.get("browser_page_path") not in ("/showcaptcha",None) and engine.get("dom_snapshots",0)>0:
+            return True
+    return False
+
+
+def retrieval_gap(market):
+    """Report a known first-page gap even if another page yielded offers."""
+    if retrieval_acceptance(market):return ""
+    audit=market.get("audit",{})
+    engines=[audit]+[audit[k] for k in ("fast","deep") if isinstance(audit.get(k),dict)]
+    for engine in engines:
+        html=engine.get("public_html",engine)
+        if isinstance(html,dict) and html.get("source")=="public_html" and html.get("first_page_available") is False:
+            return "first_price_page_missing"
+    return ""
+
+

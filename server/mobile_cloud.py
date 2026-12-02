@@ -2461,11 +2461,12 @@ def job_status(job_id: str) -> dict | None:
         cards.sort(key=lambda o:(o["delivery_days"] is None or o["delivery_days"]>max_days,
                                  not o["price_in_detail"],-o["_rank"],o["price"]))
         observations.extend({k:v for k,v in o.items() if not k.startswith("_")} for o in cards[:24])
+    from .retail_fast import retrieval_gap
     return {
         "id":job_id, "state":job["state"], "policy":job.get("policy",{}),
         "original_query":job.get("original_query",job.get("query","")), "search_query":corrected or job.get("query",""), "intent_source":job.get("_query_spelling",{}).get("source") if corrected else job.get("intent_source"),
         "comparison_kind":job.get("comparison_kind",comparison_kind(job.get("query",""))),
-        "markets":job["markets"], "offers":offers,
+        "markets":{shop:{**market,"retrieval_gap":retrieval_gap(market)} for shop,market in job["markets"].items()}, "offers":offers,
         "unresolved_candidates":unresolved[:50], "unresolved_count":len(unresolved),
         "observed_candidates":observations,
         "purchase_comparison":purchase_comparison(job,job["offers"],unresolved),

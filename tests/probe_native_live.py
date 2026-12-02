@@ -3,21 +3,7 @@ import asyncio,json,sys,time
 from pathlib import Path
 from server import mobile_cloud as m
 
-def retrieval_acceptance(market):
-    """Smoke usability is not evidence that the cheapest page was read."""
-    audit=market.get("audit",{})
-    engines=[audit]
-    for name in ("fast","deep"):
-        if isinstance(audit.get(name),dict):engines.append(audit[name])
-    observations=[]
-    for engine in engines:
-        html=engine.get("public_html",engine)
-        if isinstance(html,dict) and html.get("source")=="public_html":
-            observations.append(bool(html.get("first_page_available")) and 1 in html.get("pages_visited",[]) and bool(html.get("sort_requested")))
-        if engine.get("sort_ui_confirmed") is True and engine.get("browser_page_path")!="/showcaptcha" and engine.get("dom_snapshots",0)>0:
-            observations.append(True)
-    return any(observations)
-
+from server.retail_fast import retrieval_acceptance
 
 async def main():
     shop=sys.argv[1]

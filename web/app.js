@@ -58,7 +58,7 @@ function initialComparisonSettled(offers,status,shops,p){
 function marketplaceSummary(offers,status,shops,p,isRunning){
  return shops.map(id=>{
   const has=offers.some(o=>shop(o)===id&&o.price>0&&days(o)<=p.maxDays),m=status[id]||{};
-  return {id,label:has?'Есть предложения':m.state==='blocked'?'Доступ ограничен':m.state==='error'?'Ошибка поиска':isRunning&&(!m.state||activeStates.includes(m.state))?'Ищем':m.coverage_complete?'Нет предложений в срок':'Выдача неполная',has};
+  return {id,label:has&&m.retrieval_gap==='first_price_page_missing'?'Выдача неполная':has?'Есть предложения':m.state==='blocked'?'Доступ ограничен':m.state==='error'?'Ошибка поиска':isRunning&&(!m.state||activeStates.includes(m.state))?'Ищем':m.coverage_complete?'Нет предложений в срок':'Выдача неполная',has};
  });
 }
 function improvedOffer(previous,current,p){
@@ -434,7 +434,8 @@ function render(){
  const summary=chooseOffers(all,activePolicy,false);
  const incomplete=activeShops.filter(id=>status[id]?.coverage_complete!==true);
  $('coverageNotice').hidden=running||!incomplete.length;
- $('coverageNotice').textContent=summary.best?'Показаны лучшие найденные предложения. Возможны более низкие цены.':'Полнота поиска не подтверждена; подходящие предложения могут существовать.';
+ const firstPageMissing=activeShops.filter(id=>status[id]?.retrieval_gap==='first_price_page_missing');
+ $('coverageNotice').textContent=firstPageMissing.length?'Недоступна первая страница дешёвых предложений: '+firstPageMissing.map(id=>markets.find(x=>x[0]===id)?.[1]||id).join(', ')+'. Минимальная цена не подтверждена.':summary.best?'Показаны лучшие найденные предложения. Возможны более низкие цены.':'Полнота поиска не подтверждена; подходящие предложения могут существовать.';
  $('retryResults').hidden=running||!missingShops().length;$('retryResults').textContent='Повторить поиск там, где нет предложений';
  $('bestSummary').hidden=false;$('bestSummary').innerHTML='<span class="muted">Лучшая найденная цена · '+esc(deadline(activePolicy,new Date(scanDate)))+'</span><strong>'+ (summary.best?rub(summary.best.price):'Пока не найдено')+'</strong>'+(summary.best?'<span class="muted">'+esc(markets.find(x=>x[0]===shop(summary.best))?.[1]||'')+' · '+esc(deliveryText(summary.best))+' · '+(summary.best.verified_detail?'Цена подтверждена':'Цена из выдачи, требует проверки')+'</span>':'');
  updateHTML($('marketStatuses'),markets.filter(([id])=>activeShops.includes(id)||id in status).map(([id,name])=>{
