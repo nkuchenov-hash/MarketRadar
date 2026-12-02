@@ -626,9 +626,10 @@ async def run_fast(job,state,shop,exact_product):
 async def reuse_public_catalog(job,url):
     """Reuse the active job's identical public search, never another user's data."""
     key=sorted_search_url(url)
-    task=job.get("_public_catalog_tasks",{}).get(key)
+    task=(job.get("_public_catalog_tasks") or {}).get(key)
     if task is not None:
-        return await asyncio.shield(task)
+        from copy import deepcopy
+        return deepcopy(await asyncio.shield(task))
     return await asyncio.to_thread(fetch_public_search_html,key)
 
 
@@ -706,6 +707,8 @@ async def run_public_catalog(job,state,shop,exact_product):
         publish(data.get("links",[]))
         state.update(state="partial" if ledger else "blocked")
         state["audit"]["public_html"]=data.get("audit",{})
+        if data.get("audit",{}).get("rate_limited"):
+            state["failure_type"]="storefront_rate_limit"
     except asyncio.CancelledError:raise
     except Exception as exc:
         state.update(state="partial" if offers else "error",failure_type=type(exc).__name__)

@@ -31,7 +31,9 @@ def test_browser_fallback_joins_same_public_catalog_stream(monkeypatch):
             assert len(calls)==1 and not second.done()
             release.set()
             result=await second
+            result["audit"]["browser_only"]=True
             await first
+            assert "browser_only" not in state["audit"]["public_html"]
             assert len(calls)==1
             assert result["audit"]["first_page_available"]
             assert state["audit"]["public_html"]["first_page_available"]
@@ -55,3 +57,20 @@ def test_different_queries_do_not_share_catalog_results(monkeypatch):
         await task
         assert set(urls)=={a,r.sorted_search_url(b)}
     asyncio.run(scenario())
+
+
+def test_storefront_rate_limit_stops_new_pagination_requests(monkeypatch):
+    from urllib.error import HTTPError
+    import urllib.request
+    from server.public_html import fetch_public_search_html
+    calls=[]
+    def limited(request,**kw):
+        calls.append(request.full_url)
+        raise HTTPError(request.full_url,429,"Too Many Requests",{},None)
+    monkeypatch.setattr(urllib.request,"urlopen",limited)
+    result=fetch_public_search_html("https://market.yandex.ru/search?text=test&how=aprice",max_pages=6)
+    assert len(calls)==1
+    assert result["state"]=="blocked" and not result["links"]
+    assert result["audit"]["rate_limited"]
+    assert result["audit"]["pages_unattempted"]==[2,3,4,5,6]
+    assert not result["coverage_complete"]
