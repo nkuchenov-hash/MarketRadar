@@ -1028,7 +1028,7 @@ async def retail_discovered_listing_search(branch, shop, code, original):
     matching_cache={}
     last_publication=None
     reused_matches=0
-    def card_match(q,c):return discovered_card_match({**branch,"query":original},code,c)
+    def card_match(q,c):return discovered_card_match({**branch,"query":original},code,c,target_query=branch["query"])
     def rows_now():
         nonlocal reused_matches
         rows=[]
@@ -1158,7 +1158,7 @@ async def compare_discovered_model(job, targets=None):
                 "markets":{shop:{**state,"checked":0,"audit":{}}}}
         def publish(offers):
             matched=[{**o,"matched_selection_model":code} for o in offers
-                     if o.get("market_id")==shop and discovered_card_match(job,code,o)]
+                     if o.get("market_id")==shop and discovered_card_match(job,code,o,target_query=query)]
             job["offers"].extend(matched)
             merge_market_offers(job,shop)
         branch["_publish_model_offers"]=publish
@@ -1177,7 +1177,7 @@ async def compare_discovered_model(job, targets=None):
         finally:
             result=branch["markets"][shop]
             matched=[{**o,"matched_selection_model":code} for o in branch["offers"]
-                     if o.get("market_id")==shop and discovered_card_match(job,code,o)
+                     if o.get("market_id")==shop and discovered_card_match(job,code,o,target_query=query)
                      and not _RETAIL_ACCESSORY.search(normalize(str(o.get("title",""))))
                      and not re.search(r"\b(?:аппликаци[яию]|наклейк[аиу]|запчасть)\b",normalize(str(o.get("title",""))))]
             job["offers"].extend(matched)
@@ -1409,14 +1409,15 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True,url_p
                       (selection_late_price_worth_showing(job,c.get("price"),selection_model_reference(job,c,max_days) or reference)
                        if d>max_days else True)]
             # Keep the cheapest local listing for every reliably identified model.
+            from .retail_fast import selection_identity_key
             best_by_model={}
             independent=[]
             for c in selected:
-                code=selection_model_code(c.get("title"))
-                if not code:
+                identity=selection_identity_key(c)
+                if identity is None:
                     independent.append(c)
                     continue
-                key=(code,package_key(c),days(c.get("delivery_hint"))>max_days)
+                key=(identity,days(c.get("delivery_hint"))>max_days)
                 if key not in best_by_model or c["price"]<best_by_model[key]["price"]:best_by_model[key]=c
             selected=independent+list(best_by_model.values())
         else:

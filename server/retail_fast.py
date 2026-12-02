@@ -1191,15 +1191,18 @@ def selection_identity_key(card):
     Without typed manufacturer evidence use the literal normalized title.
     Uncertain variants must not suppress a different manufacturer's offers.
     """
-    from .mobile_cloud import selection_model_code,retail_token_sequence
-    code=selection_model_code(card.get("title"))
+    from .mobile_cloud import selection_model_code,retail_token_sequence,retail_terms,_RETAIL_EDITION
+    title=str(card.get("title") or "")
+    code=selection_model_code(title)
     if not code or card.get("identity_metadata_source")=="conflicting_records":return None
     if card.get("identity_metadata_source")=="product_record":
         brand=tuple(retail_token_sequence(str(card.get("brand") or "")))
         model=tuple(retail_token_sequence(str(card.get("manufacturer_model") or "")))
         category=tuple(retail_token_sequence(str(card.get("category") or "")))
         if brand and category and model==tuple(retail_token_sequence(code)):
-            return ("typed",brand,model,category,package_key(card))
+            measurements=tuple(sorted((k,tuple(sorted(v))) for k,v in {**physical_specs(title),**general_specs(title)}.items()))
+            editions=tuple(sorted(retail_terms(title)&_RETAIL_EDITION))
+            return ("typed",brand,model,category,package_key(card),measurements,tuple(sorted(capacities(title))),editions,tuple(sorted(item_condition_labels(title))))
     return ("literal",tuple(retail_token_sequence(str(card.get("title") or ""))),package_key(card))
 
 
@@ -1208,7 +1211,7 @@ def same_selection_identity(a,b):
     return key is not None and key==selection_identity_key(b)
 
 
-def discovered_card_match(job,code,card):
+def discovered_card_match(job,code,card,*,target_query=None):
     """Reuse a model's established features only on the same typed sold item.
 
     A seller code, similar title, or another manufacturer's identical model
@@ -1221,6 +1224,11 @@ def discovered_card_match(job,code,card):
     query=job["query"]
     title=str(card.get("title",""))
     if typed_identity_conflict(query,card):return False
+    if target_query:
+        requested_brand=retail_terms(target_query,query=True)-retail_terms(code,query=True)
+        if requested_brand and card.get("identity_metadata_source")=="product_record" and card.get("brand"):
+            if requested_brand!=retail_terms(str(card["brand"]),query=True):return False
+        elif requested_brand and lexical_missing(requested_brand,retail_terms(title)):return False
     if exact_discovered_listing(query,code,title) and retail_card_match(query,card):return True
     if card.get("identity_metadata_source")!="product_record":return False
     if selection_model_code(title)!=code or retail_identity_evidence(query,title)=="conflict":return False
@@ -1271,7 +1279,7 @@ def reconcile_discovered_listings(job):
         seen.add((shop,query,code))
         def matches(q,title):return exact_discovered_listing(job["query"],code,title)
         rows=candidates(cards,query,SHOP_IDS[shop],matches,
-            card_matches=lambda q,c:discovered_card_match(job,code,c))
+            card_matches=lambda q,c:discovered_card_match(job,code,c,target_query=query))
         timely=[c for c in rows if (d:=days(c.get("delivery_hint"))) is not None and 0<=d<=max_days]
         late=[c for c in rows if (d:=days(c.get("delivery_hint"))) is not None and d>max_days]
         picks=timely[:1]+late[:1]
@@ -1290,7 +1298,7 @@ def reconcile_discovered_listings(job):
             if isinstance(page,dict) and page.get("state")=="ok":
                 heading=page.get("heading") or page.get("title") or ""
                 checked_card={**page,"title":heading,"context":page.get("detail_text") or page.get("text","")}
-                if not discovered_card_match(job,code,checked_card):continue
+                if not discovered_card_match(job,code,checked_card,target_query=query):continue
                 verified=trusted_detail_price(shop,page) and days(page.get("detail_delivery")) is not None
                 row=offer(shop,c,verified,page)
             else:row=offer(shop,c)
