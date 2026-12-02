@@ -691,8 +691,11 @@ async def run_parallel_retail(job,shop_id,endpoint,deep_runner=None):
     state=job["markets"][shop_id]
     initial=dict(state)
     shared_cards={}
+    # Keep public HTML available even when a separate specialist is configured.
+    # Each source owns its offers; a failed provider cannot erase public results.
+    engine_names=("fast","deep","public") if endpoint else ("fast","deep")
     engines={name:{**job,"markets":{shop_id:{**initial,"checked":0,"audit":{}}},"offers":[],"errors":[],
-                   "_shared_offers":job["offers"],"_fast_catalog_cards":shared_cards} for name in ("fast","deep")}
+                   "_shared_offers":job["offers"],"_fast_catalog_cards":shared_cards} for name in engine_names}
     policy=job.get("policy",{})
     max_days=policy.get("max_days",3)
     discount=policy.get("discount_percent",20)
@@ -721,7 +724,7 @@ async def run_parallel_retail(job,shop_id,endpoint,deep_runner=None):
         job["offers"][:]=[o for o in job["offers"] if o.get("market_id")!=shop_id]+eligible
         snapshots={k:v["markets"][shop_id] for k,v in engines.items()}
         both_failed=all(x.get("state") in ("error","blocked") for x in snapshots.values())
-        queued=not finished and not eligible and snapshots["deep"].get("state")=="pending" and snapshots["fast"].get("state") in ("partial","error","blocked")
+        queued=not finished and not eligible and snapshots["deep"].get("state")=="pending" and all(x.get("state") in ("partial","complete","error","blocked") for k,x in snapshots.items() if k!="deep")
         state.update(phase="done" if finished else "queue" if queued else "parallel",state=("partial" if eligible or not both_failed else "blocked") if finished else "pending" if queued else "searching",
                      candidates=sum(x.get("candidates",0) or 0 for x in snapshots.values()),
                      checked=sum(x.get("checked",0) or 0 for x in snapshots.values()),
@@ -729,6 +732,7 @@ async def run_parallel_retail(job,shop_id,endpoint,deep_runner=None):
                      best_verified=min((o["price"] for o in eligible if o.get("verified_detail")),default=0),
                      coverage_complete=False,
                      audit={"source":"parallel_retail","browser_passes":1,"fast":snapshots["fast"].get("audit",{}),"deep":snapshots["deep"].get("audit",{}),
+                            **({"public":snapshots["public"].get("audit",{})} if "public" in snapshots else {}),
                             "engine_states":{k:x.get("state") for k,x in snapshots.items()},
                             "engine_phases":{k:x.get("phase") for k,x in snapshots.items()},
                             "engine_failures":{k:x.get("failure_type") for k,x in snapshots.items() if x.get("failure_type")},
@@ -738,7 +742,9 @@ async def run_parallel_retail(job,shop_id,endpoint,deep_runner=None):
     async def execute(name):
         branch=engines[name]; st=branch["markets"][shop_id]
         try:
-            if name=="fast":
+            if name=="public":
+                await run_public_catalog(branch,st,shop_id,retail_exact_product)
+            elif name=="fast":
                 if endpoint:
                     await run_specialist(branch,st,shop_id,retail_exact_product,endpoint)
                 else:
