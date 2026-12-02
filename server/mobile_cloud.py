@@ -560,7 +560,7 @@ def retail_card_match(query,card):
     title=str(card.get("title",""))
     context=str(card.get("context",""))
     from .retail_fast import explicit_substitute
-    if explicit_substitute(query,card) or retail_category_conflict(query,title) or semantic_identity._explicit_conflict(query,context):return False
+    if card.get("identity_metadata_source")=="conflicting_records" or explicit_substitute(query,card) or retail_category_conflict(query,title) or semantic_identity._explicit_conflict(query,context):return False
     q=retail_terms(query,query=True)
     combined=normalize(title+" "+context)
     # Apply negative relation evidence to requested tokens, independent
@@ -1034,7 +1034,7 @@ async def retail_discovered_listing_search(branch, shop, code, original):
         rows=[]
         for u,c in ledger.items():
             if u in rejected:continue
-            signature=tuple(c.get(k) for k in ("title","context","price","delivery_hint","source","brand","model","manufacturer_model","category","identity_metadata_source","price_condition"))
+            signature=tuple(c.get(k) for k in ("title","context","price","delivery_hint","source","brand","model","manufacturer_model","category","identity_metadata_source","pack_count","net_mass_g","net_volume_ml","compatible_models","price_condition"))
             prior=matching_cache.get(u)
             if prior is None or prior[0]!=signature:
                 prior=(signature,bool(candidates([c],branch["query"],market,matches,card_matches=card_match)))
@@ -1414,7 +1414,7 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True,url_p
         rows=[]
         for c in cards:
             u=c.get("url","")
-            sig=tuple(c.get(k) for k in ("title","context","price","delivery_hint","source","brand","model","manufacturer_model","category","identity_metadata_source","price_condition"))
+            sig=tuple(c.get(k) for k in ("title","context","price","delivery_hint","source","brand","model","manufacturer_model","category","identity_metadata_source","pack_count","net_mass_g","net_volume_ml","compatible_models","price_condition"))
             prior=identity_cache.get(u)
             if prior is None or prior[0]!=sig:
                 observe_catalog_card(job,shop_id,c)
@@ -1422,7 +1422,12 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True,url_p
                               and strong_retail_listing_identity(effective,c))
                 prior=(sig,accepted)
                 identity_cache[u]=prior
-                if not accepted:retain_comparison_candidate(job,shop_id,c,effective)
+                if not accepted:
+                    retain_comparison_candidate(job,shop_id,c,effective)
+                    old=provisional.get(u)
+                    if old and not old.get("verified_detail"):
+                        provisional.pop(u,None)
+                        if old in job["offers"]:job["offers"].remove(old)
             if prior[1]:rows.append(c)
         rows.sort(key=lambda c:c["price"])
         timely=publishable(rows,max_days,False)

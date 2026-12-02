@@ -12,7 +12,7 @@ import time
 from urllib.parse import quote, urlsplit, urlunsplit, parse_qsl, urlencode
 from zoneinfo import ZoneInfo
 from .core import MARKETS, is_product_link, normalize, canonical
-from .cloud_browser import CloudBrowser, sorted_search_url
+from .cloud_browser import CloudBrowser, sorted_search_url, merge_identity_observation, merge_purchase_observation
 from .public_html import fetch_public_search_html
 
 MONTHS = ("января","февраля","марта","апреля","мая","июня","июля","августа","сентября","октября","ноября","декабря")
@@ -71,7 +71,7 @@ def explicit_substitute(query,card):
 def retain_comparison_candidate(job,shop,card,query,*,verified_detail=False):
     from .mobile_cloud import retail_identity_evidence
     title=str(card.get("title") or card.get("name") or "")
-    if retail_identity_evidence(query,title)=="unknown" or explicit_substitute(query,card):
+    if card.get("identity_metadata_source")=="conflicting_records" or retail_identity_evidence(query,title)=="unknown" or explicit_substitute(query,card):
         retain_unresolved(job,shop,card,verified_detail=verified_detail)
 
 
@@ -166,6 +166,7 @@ def candidates(rows, query, market, matches, *, card_matches=None):
     found={}
     for x in rows:
         u=x.get("url","")
+        if x.get("identity_metadata_source")=="conflicting_records":continue
         if not is_product_link(market,u) or not (card_matches(query,x) if card_matches else matches(query,x.get("title",""))) or not amount(x.get("price")):
             continue
         if x.get("source") not in ("dom","network","public_ssr"):continue
@@ -451,8 +452,11 @@ async def run_public_catalog(job,state,shop,exact_product):
             if not isinstance(card,dict) or not card.get("url"):continue
             observe_catalog_card(job,shop,card)
             prior=ledger.get(card["url"])
-            if prior is None or (card.get("price",0) and (not prior.get("price") or card["price"]<prior["price"])):
-                ledger[card["url"]]=card
+            if prior is None:ledger[card["url"]]=dict(card)
+            else:
+                merge_purchase_observation(prior,card)
+                merge_identity_observation(prior,card)
+                if card.get("context") and not prior.get("context"):prior["context"]=card["context"]
         shared=job.get("_fast_catalog_cards")
         if shared is not None:shared.update(ledger)
         actual_url=next((str(c.get("storefront_search_url")) for c in cards if isinstance(c,dict) and c.get("storefront_search_url")),"")

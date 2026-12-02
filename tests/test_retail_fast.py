@@ -1107,7 +1107,7 @@ def test_targeted_market_search_uses_cached_detail_and_no_full_pipeline(monkeypa
             return {"state":"ok","links":[card],"audit":{}}
     monkeypatch.setattr(m,"CloudBrowser",Browser)
     branch={"query":"Polaris PWK 1725CGLD","markets":{"ym":{}},"offers":[],"policy":{"max_days":3},
-            "_detail_cache":{"ym":{url:{"state":"ok","heading":title,"primary_price":4403,"detail_delivery":"завтра"}}}}
+            "_detail_cache":{"ym":{url:{"state":"ok","heading":title,"primary_price":4403,"detail_price_source":"ym_visible_buybox","detail_delivery":"завтра"}}}}
     asyncio.run(m.retail_discovered_listing_search(branch,"ym","PWK 1725CGLD","Чайник Wifi Алиса"))
     assert len(opened)==1
     assert branch["offers"][0]["verified_detail"]

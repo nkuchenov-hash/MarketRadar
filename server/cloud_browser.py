@@ -643,6 +643,44 @@ def browser_cdp_url(market: str | None) -> str:
     return dedicated or os.getenv("MARKETRADAR_CHROMIUM_CDP_URL", "").strip()
 
 
+def merge_purchase_observation(old, new):
+    """Keep price, delivery and payment condition from the same observation."""
+    a,b=_amount(old.get("price")),_amount(new.get("price"))
+    old_date,new_date=old.get("delivery_hint"),new.get("delivery_hint")
+    # Prefer a complete observation. A cheaper price with no date is not
+    # evidence of the other observation's delivery estimate.
+    replace=bool(b and (not a or (bool(new_date),-b)>(bool(old_date),-a)))
+    if replace:
+        for field in ("price","delivery_hint","price_condition","source"):
+            old[field]=new.get(field,"")
+    elif a and a==b:
+        if not old_date and new_date:old["delivery_hint"]=new_date
+        if new.get("price_condition") and not old.get("price_condition"):
+            old["price_condition"]=new["price_condition"]
+    return old
+
+
+def merge_identity_observation(old,new):
+    """Merge only corroborating fields of the same linked product record."""
+    prior=old.get("identity_metadata_source")
+    incoming=new.get("identity_metadata_source")
+    if prior=="conflicting_records" or incoming=="conflicting_records":
+        old["identity_metadata_source"]="conflicting_records"
+        return old
+    if incoming!="product_record":return old
+    names=("brand","manufacturer_model","category","pack_count","net_mass_g","net_volume_ml","compatible_models")
+    def comparable(k,v):
+        if k=="compatible_models":return sorted({str(s).strip().casefold() for s in v})
+        return v.strip().casefold() if isinstance(v,str) else v
+    if prior=="product_record" and any(old.get(k) and new.get(k) and comparable(k,old[k])!=comparable(k,new[k]) for k in names):
+        old["identity_metadata_source"]="conflicting_records"
+        return old
+    for k in names:
+        if new.get(k):old[k]=new[k]
+    old["identity_metadata_source"]="product_record"
+    return old
+
+
 def merge_browser_and_public_evidence(fallback: dict, browser_records: dict) -> dict:
     """Retain observed Chromium cards when public HTML is used after a denial.
 
@@ -665,14 +703,12 @@ def merge_browser_and_public_evidence(fallback: dict, browser_records: dict) -> 
         if previous is None:
             combined[key] = dict(item)
             continue
-        for field in ("title", "context", "image_url", "delivery_hint"):
+        for field in ("title", "context", "image_url"):
             if not previous.get(field) and item.get(field):
                 previous[field] = item[field]
-        price = _amount(item.get("price"))
-        old_price = _amount(previous.get("price"))
-        if price and (not old_price or price < old_price):
-            previous["price"] = price
-            previous["source"] = item.get("source", "network")
+        merge_purchase_observation(previous,item)
+        merge_identity_observation(previous,item)
+        if item.get("native_rank") is not None:previous["native_rank"]=item["native_rank"]
     records = sorted(combined.values(), key=lambda x: (
         not bool(x.get("price")), x.get("price") or 10**12, x["url"]))
     fallback["links"] = records
@@ -956,7 +992,7 @@ class CloudBrowser:
             if not is_product_link(market_of(target), raw_url):
                 return
             key = canonical(raw_url)
-            signature=tuple(str(item.get(k,"")) for k in ("source","title","context","brand","model","manufacturer_model","category","identity_metadata_source","price","delivery_hint","price_condition","image_url"))
+            signature=tuple(str(item.get(k,"")) for k in ("source","title","context","brand","model","manufacturer_model","category","identity_metadata_source","pack_count","compatible_models","net_mass_g","net_volume_ml","price","delivery_hint","price_condition","image_url"))
             observation_key=(key,item.get("source","unknown"))
             if observation_signatures.get(observation_key)==signature:
                 unchanged_observations+=1
@@ -973,6 +1009,7 @@ class CloudBrowser:
                                "identity_metadata_source": item.get("identity_metadata_source",""),
                                "pack_count": item.get("pack_count"),
                                "compatible_models": item.get("compatible_models",[]),
+                               "net_mass_g":item.get("net_mass_g"),"net_volume_ml":item.get("net_volume_ml"),
                                "price": amount, "source": item.get("source","unknown"),
                                "price_condition": str(item.get("price_condition",""))[:100],
                                "image_url": str(item.get("image_url",""))[:900],
@@ -980,21 +1017,7 @@ class CloudBrowser:
             else:
                 for field in ("brand","model"):
                     if not existing.get(field) and item.get(field):existing[field]=str(item[field])[:120]
-                if item.get("identity_metadata_source")=="product_record":
-                    # Conflicting structured records must not create one
-                    # synthesized identity from different observations.
-                    fields=("brand","manufacturer_model","category")
-                    if existing.get("identity_metadata_source")=="product_record" and any(
-                        existing.get(k) and item.get(k) and existing[k]!=item[k] for k in fields):
-                        existing["identity_metadata_source"]="conflicting_records"
-                    elif existing.get("identity_metadata_source")!="conflicting_records":
-                        for k in fields:
-                            if item.get(k):existing[k]=str(item[k])[:160]
-                        existing["identity_metadata_source"]="product_record"
-                        if item.get("pack_count") is not None:
-                            existing["pack_count"]=item["pack_count"]
-                        if item.get("compatible_models"):
-                            existing["compatible_models"]=item["compatible_models"]
+                merge_identity_observation(existing,item)
                 new_title=str(item.get("title",""))[:300]
                 def quality(s):
                     if not s.strip():
@@ -1009,14 +1032,7 @@ class CloudBrowser:
                     existing["context"] = str(item["context"])[:1800]
                 if not existing.get("image_url") and item.get("image_url"):
                     existing["image_url"] = str(item["image_url"])[:900]
-                if not existing.get("delivery_hint") and item.get("delivery_hint"):
-                    existing["delivery_hint"] = str(item["delivery_hint"])[:100]
-                if amount and (not existing["price"] or amount < existing["price"]):
-                    existing["price"] = amount
-                    existing["source"] = item.get("source", existing["source"])
-                    existing["price_condition"] = str(item.get("price_condition",""))[:100]
-                elif amount and amount==existing["price"] and item.get("price_condition"):
-                    existing["price_condition"] = str(item["price_condition"])[:100]
+                merge_purchase_observation(existing,{**item,"price":amount})
 
         network_truncated = [0]
         network_parse_errors = [0]
