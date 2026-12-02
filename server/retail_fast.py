@@ -1185,6 +1185,29 @@ def reconcile_typed_model(job):
 
 
 
+def selection_identity_key(card):
+    """Model code alone is not a globally unique product identifier.
+
+    Without typed manufacturer evidence use the literal normalized title.
+    Uncertain variants must not suppress a different manufacturer's offers.
+    """
+    from .mobile_cloud import selection_model_code,retail_token_sequence
+    code=selection_model_code(card.get("title"))
+    if not code or card.get("identity_metadata_source")=="conflicting_records":return None
+    if card.get("identity_metadata_source")=="product_record":
+        brand=tuple(retail_token_sequence(str(card.get("brand") or "")))
+        model=tuple(retail_token_sequence(str(card.get("manufacturer_model") or "")))
+        category=tuple(retail_token_sequence(str(card.get("category") or "")))
+        if brand and category and model==tuple(retail_token_sequence(code)):
+            return ("typed",brand,model,category,package_key(card))
+    return ("literal",tuple(retail_token_sequence(str(card.get("title") or ""))),package_key(card))
+
+
+def same_selection_identity(a,b):
+    key=selection_identity_key(a)
+    return key is not None and key==selection_identity_key(b)
+
+
 def discovered_card_match(job,code,card):
     """Reuse a model's established features only on the same typed sold item.
 
@@ -1244,8 +1267,8 @@ def reconcile_discovered_listings(job):
     max_days=job.get("policy",{}).get("max_days",3)
     for shop,query,code in selection_model_targets(job):
         cards=ledgers.get(shop)
-        if not cards or (shop,code) in seen:continue
-        seen.add((shop,code))
+        if not cards or (shop,query,code) in seen:continue
+        seen.add((shop,query,code))
         def matches(q,title):return exact_discovered_listing(job["query"],code,title)
         rows=candidates(cards,query,SHOP_IDS[shop],matches,
             card_matches=lambda q,c:discovered_card_match(job,code,c))

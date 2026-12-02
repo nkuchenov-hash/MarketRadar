@@ -952,7 +952,8 @@ def selection_model_code(title):
 
 
 def selection_model_brand(seed, code, offers):
-    for o in [seed]+[o for o in offers if selection_model_code(o.get("title"))==code]:
+    from .retail_fast import same_selection_identity
+    for o in [seed]+[o for o in offers if same_selection_identity(seed,o)]:
         brand=str(o.get("brand") or "").strip()
         if brand and not re.search(r"бренд|verified|unknown",brand,re.I):return brand
         title=str(o.get("title",""))
@@ -1132,16 +1133,18 @@ def selection_model_targets(job):
     seen=set()
     for seed in candidates:
         code=selection_model_code(seed.get("title"))
-        if not code or code in seen:continue
-        seen.add(code)
+        from .retail_fast import selection_identity_key,same_selection_identity
+        identity=selection_identity_key(seed)
+        if not code or not identity or identity in seen:continue
+        seen.add(identity)
         query=observed_model_retrieval_phrase(seed,code,job["offers"])
-        existing={o["market_id"] for o in job["offers"] if selection_model_code(o.get("title"))==code
+        existing={o["market_id"] for o in job["offers"] if same_selection_identity(seed,o)
                   and type(o.get("delivery_days")) is int and 0<=o["delivery_days"]<=max_days}
         targets.extend((shop,query,code) for shop in job["shops"]
                        if shop not in existing)
     # First restore wholly missing marketplaces; then compare other models.
     populated={o.get("market_id") for o in candidates}
-    return sorted(targets,key=lambda t:t[0] in populated)
+    return sorted(set(targets),key=lambda t:(t[0] in populated,targets.index(t)))
 
 
 async def compare_discovered_model(job, targets=None):
@@ -1233,8 +1236,9 @@ def selection_late_price_worth_showing(job, price, reference):
 def selection_model_reference(job, card, max_days, shop_id=None):
     code=selection_model_code(card.get("title"))
     if not code:return 0
+    from .retail_fast import same_selection_identity
     return min((o["price"] for o in job.get("offers",[])+job.get("_shared_offers",[])
-                if selection_model_code(o.get("title"))==code and package_key(o)==package_key(card)
+                if same_selection_identity(o,card)
                 and (shop_id is None or o.get("market_id")==shop_id)
                 and type(o.get("delivery_days")) is int and 0<=o["delivery_days"]<=max_days
                 and type(o.get("price")) in (int,float) and o["price"]>0),default=0)
@@ -1261,15 +1265,16 @@ def selection_detail_dominated(job, card, shop_id):
     price=card.get("price") or 0
     d=days(card.get("delivery_hint"))
     if not code or not price or d is None:return False
+    from .retail_fast import same_selection_identity
     return any(o.get("market_id")==shop_id and o.get("url")!=card.get("url")
-               and selection_model_code(o.get("title"))==code
-               and package_key(o)==package_key(card)
+               and same_selection_identity(o,card)
                and type(o.get("delivery_days")) is int and o["delivery_days"]<=d
                and o.get("price",0)>0 and price>o["price"]*1.05
                for o in job.get("offers",[]))
 
 
 def selection_visible_offers(job, offers):
+    from .retail_fast import same_selection_identity
     policy=job.get("policy",{})
     max_days=policy.get("max_days",3)
     reference=selection_price_reference(job,max_days)
@@ -1283,15 +1288,19 @@ def selection_visible_offers(job, offers):
         if not code:
             keep.append(o)
             continue
-        key=(code,package_key(o),o.get("market_id"))
+        from .retail_fast import selection_identity_key
+        identity=selection_identity_key(o)
+        if identity is None:
+            keep.append(o)
+            continue
+        key=(identity,o.get("market_id"))
         comparison.setdefault(key,[]).append(o)
     for group in comparison.values():
         cheapest=min(group,key=lambda o:(o["price"],o["delivery_days"]))
         fastest=min(group,key=lambda o:(o["delivery_days"],o["price"]))
         keep.append(cheapest)
         if fastest["delivery_days"]<cheapest["delivery_days"] and not any(
-                o is not fastest and selection_model_code(o.get("title"))==selection_model_code(fastest.get("title"))
-                and package_key(o)==package_key(fastest)
+                o is not fastest and same_selection_identity(o,fastest)
                 and o["price"]<=fastest["price"] and o["delivery_days"]<=fastest["delivery_days"]
                 and (o["price"]<fastest["price"] or o["delivery_days"]<fastest["delivery_days"])
                 for o in timely):
@@ -2318,15 +2327,15 @@ async def coordinate_market_searches(job, initial_search, corrected_search=None)
                     if (scanned and "ozon" in initial and initial["ozon"].done()
                             and not ("ozon" in followups and not followups["ozon"].done())):
                         chosen=[target for target in targets if target[0]=="ozon"
-                                and (target[0],target[2]) not in attempted][:1]
+                                and target not in attempted][:1]
                     job.setdefault("timings",{})["model_lookups_deferred"]=sum(
-                        (target[0],target[2]) not in attempted and target not in chosen for target in targets)
+                        target not in attempted and target not in chosen for target in targets)
                     targets=chosen
                 for target in targets:
                     shop,query,code=target
-                    if not initial[shop].done() or (shop in followups and not followups[shop].done()) or (shop,code) in attempted:
+                    if not initial[shop].done() or (shop in followups and not followups[shop].done()) or target in attempted:
                         continue
-                    attempted.add((shop,code))
+                    attempted.add(target)
                     queued.setdefault(shop,[]).append(target)
                 for shop,targets in queued.items():
                     followups[shop]=asyncio.create_task(compare(targets))
