@@ -74,17 +74,21 @@ def _amount(value):
     if isinstance(value, bool):
         return 0
     if isinstance(value, (int, float)):
-        n = int(value)
-        return n if 1 <= n <= 50_000_000 else 0
+        # Bounds before conversion also reject non-finite numeric values.
+        return int(value) if 1 <= value <= 50_000_000 else 0
     if isinstance(value, str):
-        # Decimal JSON amounts are rubles, not integer strings of kopecks.
+        # Accept a monetary amount, not a string containing unrelated digits,
+        # a negative value, a range, or a monthly-payment label.
         raw = value.strip()
-        decimal = re.fullmatch(r"([0-9\s.,]+)[.,]([0-9]{2})", raw)
-        if decimal:
-            digits = re.sub(r"[^0-9]", "", decimal.group(1))
-        else:
-            digits = re.sub(r"[^0-9]", "", raw)
-        n = int(digits) if digits else 0
+        match = re.fullmatch(
+            r"(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+)(?:[.,]\d{2})?\s*(?:₽|руб\.?|RUB)?",
+            raw, re.I)
+        if not match:
+            return 0
+        digits = re.sub(r"[^0-9]", "", match.group(1))
+        if len(digits) > 8:
+            return 0
+        n = int(digits)
         return n if 1 <= n <= 50_000_000 else 0
     return 0
 
