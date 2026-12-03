@@ -11,4 +11,5 @@ def test_decimal_ruble_strings_are_not_multiplied():
 def test_integer_ruble_strings_remain_unchanged():
     assert _amount("3 590") == 3590
     assert _amount(3590) == 3590
-    assert _amount("99") == 0
+    assert _amount("99") == 99
+    assert _amount("0") == 0
