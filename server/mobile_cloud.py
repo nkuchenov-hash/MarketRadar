@@ -307,8 +307,13 @@ def effective_catalog_query(job,shop,cards,actual_url=""):
     if len(cards)<3 or (previous and len(cards)-previous<24):return original
     counts[shop]=len(cards)
     correction,support=spelling_from_cards(original,cards)
+    source="observed_spelling"
+    if not correction:
+        from .observed_transliteration import propose_from_cards
+        correction,support=propose_from_cards(original,cards,ignored=_RETAIL_FILLER)
+        source="observed_transliteration"
     if correction:
-        shared.update(query=correction,source="observed_spelling",shop=shop,support=support)
+        shared.update(query=correction,source=source,shop=shop,support=support)
         return correction
     return original
 
