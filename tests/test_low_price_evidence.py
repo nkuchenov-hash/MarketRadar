@@ -39,5 +39,6 @@ def test_low_price_html_keeps_price_and_delivery():
 def test_wb_kopecks_below_one_hundred_rubles():
     payload = {"products": [{"id": 123456789, "name": "Блокнот бумажный",
                             "salePriceU": 4900}]}
-    result = browser.network_products(payload, "https://www.wildberries.ru/")
+    result, visited = browser.network_products(payload, "https://www.wildberries.ru/")
+    assert visited > 0
     assert any(card["price"] == 49 for card in result)
