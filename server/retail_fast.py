@@ -50,7 +50,7 @@ def observe_catalog_card(job,shop,card,*,detail=False):
     title=str(card.get("title") or card.get("name") or "").strip()
     p=amount(card.get("price"))
     if not market or not is_product_link(market,url) or not title or not p:return
-    if not detail and card.get("source") not in ("dom","network","public_ssr"):return
+    if not detail and card.get("source") not in ("dom","network","public_ssr","catalog_provider"):return
     d=card.get("delivery")
     if not isinstance(d,dict):d={}
     n=d.get("days",card.get("delivery_days"))
@@ -72,7 +72,7 @@ def observe_catalog_card(job,shop,card,*,detail=False):
           "delivery_days":n,"delivery":label,
           "image_url":str(card.get("image_url") or card.get("image") or "")[:900],
           "condition":condition,"price_in_detail":bool(detail),
-          "identity_status":"unresolved","verified_detail":False,"_rank":score}
+          "identity_status":"unresolved","verified_detail":False,"source":str(card.get("source") or ""),"_rank":score}
     ledger[key]=item
     same=[k for k in ledger if k[0]==shop]
     if len(same)>160:
