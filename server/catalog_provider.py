@@ -141,11 +141,15 @@ async def run_catalog_provider(job, state, shop):
     token = os.environ["MARKETRADAR_PARSERDATA_TOKEN"].strip()
     ledger = {}
     regional_rows = []
+    config = delivery_lookup_config()
     policy = job.get("policy", {})
     max_days = policy.get("max_days", 3)
     def publish():
         valid = [x for x in ledger.values() if strong_retail_listing_identity(job["query"], x)]
-        priced = [x for x in valid if not any(r["url"] == x["url"] for r in regional_rows)] + [r for r in regional_rows if strong_retail_listing_identity(job["query"], r)]
+        # A configured region is a hard evidence boundary: never fall back to
+        # dates from an unspecified region or restore out-of-stock products.
+        priced = ([r for r in regional_rows if strong_retail_listing_identity(job["query"], r)]
+                  if config else valid)
         timely = [x for x in priced if x["delivery_days"] is not None and x["delivery_days"] <= max_days]
         best = min((x["price"] for x in timely), default=0)
         late = [x for x in priced if x["delivery_days"] is not None and x["delivery_days"] > max_days
@@ -199,7 +203,6 @@ async def run_catalog_provider(job, state, shop):
                 if not payload.get("next"):
                     break
                 page += 1
-            config = delivery_lookup_config()
             if config and job.get("state") == "running":
                 region, limit = config
                 candidates = sorted((x for x in ledger.values() if strong_retail_listing_identity(job["query"], x)), key=lambda x: x["price"])
