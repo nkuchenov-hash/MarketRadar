@@ -125,3 +125,28 @@ def test_offer_api_pages_and_one_submission():
     asyncio.run(run())
     assert calls == [("POST", "/api/v2/offers/", None), ("GET", "/api/v2/offers/8", "1"),
                      ("GET", "/api/v2/offers/8", "2")]
+
+
+def test_merge_keeps_regional_timely_offer_when_late_seller_cheaper():
+    from server.mobile_cloud import merge_market_offers
+    common = {"market_id": "wb", "url": "https://www.wildberries.ru/catalog/123456/detail.aspx",
+              "provider_region": 213, "source": "catalog_provider", "verified_detail": False}
+    timely = {**common, "seller": "A", "price": 89, "delivery_days": 2}
+    other = {**common, "seller": "B", "price": 100, "delivery_days": 1}
+    late = {**common, "seller": "C", "price": 49, "delivery_days": 7}
+    job = {"offers": [timely, other, late], "policy": {"max_days": 3}}
+    merge_market_offers(job, "wb")
+    assert {(x["seller"], x["price"], x["delivery_days"]) for x in job["offers"]} == {
+        ("A", 89, 2), ("C", 49, 7)}
+
+
+def test_merge_does_not_replace_regional_evidence_with_unscoped_listing():
+    from server.mobile_cloud import merge_market_offers
+    common = {"market_id": "ym", "url": "https://market.yandex.ru/product--a/123456",
+              "price": 100, "delivery_days": 2}
+    job = {"offers": [{**common, "provider_region": 213, "seller": "A"},
+                      {**common, "verified_detail": True}],
+           "policy": {"max_days": 3}}
+    merge_market_offers(job, "ym")
+    assert len(job["offers"]) == 2
+    assert any(o.get("provider_region") == 213 for o in job["offers"])
