@@ -6,8 +6,9 @@ import pytest
 from server.mobile_cloud import snapshot_with_recovery
 
 
-def test_transient_snapshot_recovers():
-    first = {"state": "error", "links": [], "audit": {
+@pytest.mark.parametrize("failure_state", ["error", "timeout"])
+def test_transient_snapshot_recovers(failure_state):
+    first = {"state": failure_state, "links": [], "audit": {
         "failure_stage": "browser_snapshot", "failure_type": "TimeoutError",
         "blocked_statuses": []}}
     second = {"state": "ok", "links": [{"url": "https://example.test/item"}],
@@ -36,3 +37,14 @@ def test_no_retry_when_not_transient_empty_snapshot(state, links, blocked, stage
     result = asyncio.run(snapshot_with_recovery(engine, "test-url", {"state": job_state}))
     assert result == first
     assert engine.snapshot.await_count == 1
+
+
+def test_live_workflow_python_script_compiles():
+    import ast
+    from pathlib import Path
+    from textwrap import dedent
+
+    workflow = (Path(__file__).resolve().parents[1] /
+                ".github/workflows/wb-live-semantic.yml").read_text(encoding="utf-8")
+    script = workflow.split("<<'PY'", 1)[1].split("\n          PY", 1)[0]
+    ast.parse(dedent(script))
