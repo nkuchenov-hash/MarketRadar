@@ -842,7 +842,9 @@ def merge_market_offers(job,shop_id):
         prior=unique.get(key)
         # Prefer an independently verified observation, then a known date;
         # do not replace a complete fast observation with an unknown date.
-        score=lambda x:(x.get("delivery_days") is not None,bool(x.get("verified_detail")),-x.get("price",0))
+        score=lambda x:(x.get("delivery_days") is not None,bool(x.get("verified_detail")),
+                        -x.get("price",0),bool(x.get("identity_verified_ai")),
+                        x.get("identity_evidence") in ("exact_title_model_and_specs","explicit_card_features","local_nli_and_card_evidence","local_nli_and_detail_evidence"))
         if prior is None or score(o)>score(prior):unique[key]=o
     job["offers"][:]=[o for o in job["offers"] if o.get("market_id")!=shop_id]+list(unique.values())
 
