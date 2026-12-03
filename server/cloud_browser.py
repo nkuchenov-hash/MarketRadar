@@ -997,7 +997,8 @@ class CloudBrowser:
                 # For product pages, the response can arrive long before all
                 # deferred scripts complete. The subsequent bounded hydration
                 # loop still requires visible product identity and buybox.
-                response = await page.goto(target, wait_until="domcontentloaded" if search else "commit", timeout=35000 if search else 15000)
+                retail_detail = wb_detail or (not search and market_of(target)=="Яндекс Маркет" and is_product_link("Яндекс Маркет",target))
+                response = await page.goto(target, wait_until="commit" if retail_detail else "domcontentloaded", timeout=15000 if retail_detail else 35000)
             if (search and response
                     and response.status in (403,429,498,503)):
                 # Try the ordinary public search in Chromium BEFORE SSR.
