@@ -78,6 +78,9 @@ def normalize_offer_group(shop, group, region, original, today=None):
     for offer in group.get("offers") or []:
         if not isinstance(offer, dict) or not amount(offer.get("price")):
             continue
+        quantity = offer.get("quantity")
+        if type(quantity) in (int,float) and quantity <= 0:
+            continue
         card = normalize_card(shop, {
             "link": original["url"], "title": data.get("title") or original["title"],
             "brand": data.get("brand") or original["brand"],
@@ -93,7 +96,7 @@ def normalize_offer_group(shop, group, region, original, today=None):
     return results
 
 
-async def provider_delivery_rows(client, job, shop, cards, region, audit):
+async def provider_delivery_rows(client, job, shop, cards, region, audit, on_page=None):
     """Submit one paid batch, paginate results without repeating the submission."""
     if not cards or job.get("state") != "running":
         return []
@@ -117,13 +120,17 @@ async def provider_delivery_rows(client, job, shop, cards, region, audit):
             continue
         if status != "OK" or not isinstance(payload.get("results"), list):
             raise ValueError("provider offer result unavailable")
+        page_rows = []
         for group in payload["results"]:
             if not isinstance(group, dict):
                 continue
             original = originals.get(group.get("link"))
             if original:
-                rows.extend(normalize_offer_group(shop, group, region, original))
+                page_rows.extend(normalize_offer_group(shop, group, region, original))
+        rows.extend(page_rows)
         audit["offer_pages"] = page
+        if on_page is not None:
+            on_page(page_rows)
         if not payload.get("next"):
             break
         page += 1
@@ -208,8 +215,13 @@ async def run_catalog_provider(job, state, shop):
                 candidates = sorted((x for x in ledger.values() if strong_retail_listing_identity(job["query"], x)), key=lambda x: x["price"])
                 state["audit"].update(offer_region=region, offer_links_requested=min(limit, len(candidates)),
                                       offer_links_omitted=max(0, len(candidates)-limit))
-                regional_rows.extend(await provider_delivery_rows(client, job, shop, candidates[:limit], region, state["audit"]))
-                publish()
+                def accept_offer_page(rows):
+                    if job.get("state") != "running":return
+                    regional_rows.extend(rows)
+                    publish()
+                    if job["offers"]:
+                        state["audit"].setdefault("first_offer_page",state["audit"].get("offer_pages"))
+                await provider_delivery_rows(client, job, shop, candidates[:limit], region, state["audit"], on_page=accept_offer_page)
         state.update(state="partial" if ledger else "error", phase="done",
                      message="Каталог внешнего источника: " + str(len(ledger)))
     except asyncio.CancelledError:
