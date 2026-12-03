@@ -1,0 +1,36 @@
+name: Deployed VPS public baseline
+on:
+  push:
+    branches:
+      - diagnostics/vps-public-baseline
+    paths:
+      - .github/workflows/vps-public-baseline.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  public-health:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Read public health from actual VPS
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, ssl, urllib.request, urllib.error, socket, time
+          host="45-147-178-109.sslip.io"
+          result={"host":host}
+          try:
+              result["dns_addresses"]=sorted({x[4][0] for x in socket.getaddrinfo(host,443)})
+              started=time.monotonic()
+              with urllib.request.urlopen("https://"+host+"/health", timeout=15, context=ssl.create_default_context()) as response:
+                  result["status"]=response.status
+                  result["latency_ms"]=round((time.monotonic()-started)*1000)
+                  data=json.loads(response.read(16384))
+                  result["health"]={key:data.get(key) for key in ("ok","version","cloud_available","revision") if key in data}
+          except Exception as e:
+              result["error_type"]=type(e).__name__
+          print(json.dumps(result,ensure_ascii=False))
+          assert result.get("status")==200 and result.get("health",{}).get("ok") is True
+          PY
