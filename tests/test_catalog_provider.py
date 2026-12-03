@@ -65,3 +65,63 @@ def test_provider_results_do_not_invent_delivery_or_detail_confirmation(monkeypa
     assert job["offers"][0]["price"] == 49
     assert job["offers"][0]["verified_detail"] is False
     assert job["offers"][0]["identity_verified_ai"] is False
+
+
+def test_offer_lookup_requires_explicit_budget_and_region(monkeypatch):
+    monkeypatch.setenv("MARKETRADAR_PARSERDATA_OFFERS", "true")
+    monkeypatch.delenv("MARKETRADAR_PARSERDATA_REGION", raising=False)
+    monkeypatch.delenv("MARKETRADAR_PARSERDATA_MAX_OFFER_LINKS", raising=False)
+    assert provider.delivery_lookup_config() is None
+    monkeypatch.setenv("MARKETRADAR_PARSERDATA_REGION", "213")
+    monkeypatch.setenv("MARKETRADAR_PARSERDATA_MAX_OFFER_LINKS", "12")
+    assert provider.delivery_lookup_config() == (213, 12)
+    monkeypatch.setenv("MARKETRADAR_PARSERDATA_OFFERS", "false")
+    assert provider.delivery_lookup_config() is None
+
+
+def test_regional_offer_price_and_date_remain_paired():
+    original = provider.normalize_card("wb", {
+        "link": "https://www.wildberries.ru/catalog/123456/detail.aspx",
+        "title": "Acme AX1", "price": 60})
+    group = {"domain": "wildberries.ru", "region": 213,
+             "link": original["url"], "status": "OK", "data": {"title": "Acme AX1"},
+             "offers": [{"shop": "A", "price": 49, "card_price": 39, "delivery_date": "2026-12-10"},
+                        {"shop": "B", "price": 89, "delivery_date": "2026-12-05"},
+                        {"shop": "C", "price": 29}]}
+    rows = provider.normalize_offer_group("wb", group, 213, original, date(2026, 12, 3))
+    assert [(r["seller"], r["price"], r["delivery_days"]) for r in rows] == [
+        ("A", 49, 7), ("B", 89, 2)]
+    assert rows[0]["card_price"] == 39
+    assert rows[0]["listing_price"] == 60
+    assert provider.normalize_offer_group("wb", group, 2, original) == []
+    assert provider.normalize_offer_group("wb", {**group, "data": {"out_of_stock": True}},
+                                          213, original) == []
+
+
+def test_offer_api_pages_and_one_submission():
+    original = provider.normalize_card("wb", {
+        "link": "https://www.wildberries.ru/catalog/123456/detail.aspx",
+        "title": "Acme AX1", "price": 49})
+    calls = []
+    def handler(request):
+        calls.append((request.method, request.url.path, request.url.params.get("page")))
+        if request.method == "POST":
+            import json
+            assert json.loads(request.content) == {
+                "products": [{"link": original["url"]}], "regions": [213]}
+            return httpx.Response(200, json={"task_id": 8})
+        page = request.url.params.get("page")
+        return httpx.Response(200, json={"status": "OK", "next": "page2" if page == "1" else None,
+            "results": [{"domain": "wildberries.ru", "region": 213, "link": original["url"],
+                         "status": "OK", "data": {"title": "Acme AX1"},
+                         "offers": [{"price": 49 if page == "1" else 45, "delivery_date": "завтра"}]}]})
+    async def run():
+        audit = {}
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            rows = await provider.provider_delivery_rows(client, {"state": "running"}, "wb",
+                                                         [original], 213, audit)
+        assert [x["price"] for x in rows] == [49, 45]
+        assert audit["offer_pages"] == 2
+    asyncio.run(run())
+    assert calls == [("POST", "/api/v2/offers/", None), ("GET", "/api/v2/offers/8", "1"),
+                     ("GET", "/api/v2/offers/8", "2")]
