@@ -8,11 +8,18 @@ on:
       - 'server/cloud_browser.py'
       - 'server/human_navigation.py'
       - '.github/workflows/wb-live-semantic.yml'
+  pull_request:
+    paths:
+      - 'server/semantic_identity.py'
+      - 'server/mobile_cloud.py'
+      - 'server/cloud_browser.py'
+      - 'server/human_navigation.py'
+      - '.github/workflows/wb-live-semantic.yml'
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: wb-live-semantic
+  group: wb-live-semantic-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   actual-wb-search:
@@ -61,7 +68,7 @@ jobs:
                   "ai_unclear":market.get("identity_ai_unclear"),
                   "offers":len(offers), "detail_verified":sum(bool(o.get("verified_detail")) for o in offers),
                   "ui_search":nav.get("search_ui_submitted"),"ui_sort":nav.get("sort_ui_selected"),
-                  "cheapest":offers[:12]},ensure_ascii=False),flush=True)
+                  "failure_audit":{k:v for k,v in audit.items() if k in ("failure_stage","failure_type","initial_snapshot_failure")},\n                  "cheapest":offers[:12]},ensure_ascii=False),flush=True)
               # Preserve first-party public listing context for the actual cheapest
               # card IDs. This does NOT establish price parity or permit invented data.
               browser=CloudBrowser(market="Wildberries")
