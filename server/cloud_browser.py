@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import time
+import traceback
 from urllib.parse import urljoin, urlparse, parse_qsl, urlencode, urlunparse
 from .core import host_allowed, market_of, is_product_link, canonical, BLOCK_WORDS
 
@@ -1291,6 +1292,8 @@ class CloudBrowser:
                 "audit": {
                     "failure_stage": "browser_snapshot",
                     "failure_type": type(exc).__name__,
+                    "failure_origin": [{"function": frame.name, "line": frame.lineno}
+                                       for frame in traceback.extract_tb(exc.__traceback__)[-5:]],
                     "raw_seen": raw_count,
                     "unique_products": len(ledger),
                     "network_products": network_count,
