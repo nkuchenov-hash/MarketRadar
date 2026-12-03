@@ -187,3 +187,52 @@ def test_first_regional_offer_survives_later_page_failure(monkeypatch):
     assert job["offers"] == published
     assert state["state"] == "partial"
     assert state["failure_type"] == "HTTPStatusError"
+
+
+def test_parallel_provider_survives_blocked_browser_and_public_catalog(monkeypatch):
+    from server import mobile_cloud as m, retail_fast as r
+    monkeypatch.setenv("MARKETRADAR_CATALOG_PROVIDER", "parserdata")
+    monkeypatch.setenv("MARKETRADAR_PARSERDATA_TOKEN", "test-only")
+    monkeypatch.setenv("MARKETRADAR_PARSERDATA_OFFERS", "true")
+    monkeypatch.setenv("MARKETRADAR_PARSERDATA_REGION", "213")
+    monkeypatch.setenv("MARKETRADAR_PARSERDATA_MAX_OFFER_LINKS", "3")
+    attempted = set()
+    url = "https://www.wildberries.ru/catalog/123456/detail.aspx"
+    def handler(request):
+        if request.method == "POST":
+            return httpx.Response(200, json={"task_id": 8})
+        if "/cards/" in request.url.path:
+            attempted.add("provider_cards")
+            return httpx.Response(200, json={"status": "OK", "results": [
+                {"domain": "wildberries.ru", "status": "OK", "cards": [
+                    {"link": url, "title": "Acme AX1", "price": 60}]}]})
+        attempted.add("provider_offers")
+        return httpx.Response(200, json={"status": "OK", "results": [
+            {"domain": "wildberries.ru", "region": 213, "link": url,
+             "status": "OK", "data": {"title": "Acme AX1"},
+             "offers": [{"shop": "A", "price": 89, "delivery_date": "завтра"},
+                        {"shop": "B", "price": 49, "delivery_date": "через 7 дней"}]}]})
+    client = httpx.AsyncClient
+    monkeypatch.setattr(provider.httpx, "AsyncClient",
+                        lambda **kwargs: client(transport=httpx.MockTransport(handler), **kwargs))
+    async def public(job, state, shop, exact_product):
+        attempted.add("public")
+        state.update(state="blocked")
+    async def browser(job, shop):
+        attempted.add("browser")
+        job["markets"][shop].update(state="blocked")
+    monkeypatch.setattr(r, "run_public_catalog", public)
+    monkeypatch.setattr(m, "run_deep_market", browser)
+    monkeypatch.setattr(m, "selection_search", lambda job: False)
+    job = {"state": "running", "query": "Acme AX1", "offers": [], "errors": [],
+           "markets": {"wb": {"state": "pending"}}, "_observed_catalog": {},
+           "policy": {"max_days": 3, "allow_late": True, "discount_percent": 20}}
+    asyncio.run(m.run_parallel_retail(job, "wb", None))
+    assert attempted == {"provider_cards", "provider_offers", "public", "browser"}
+    assert {(o["price"], o["delivery_days"]) for o in job["offers"]} == {(89, 1), (49, 7)}
+    assert all(not o["verified_detail"] for o in job["offers"])
+    state = job["markets"]["wb"]
+    assert state["state"] == "partial"
+    assert state["audit"]["engine_states"] == {
+        "fast": "blocked", "deep": "blocked", "provider": "partial"}
+    assert not state["coverage_complete"]
