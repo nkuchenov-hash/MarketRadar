@@ -691,8 +691,11 @@ async def run_parallel_retail(job,shop_id,endpoint,deep_runner=None):
     state=job["markets"][shop_id]
     initial=dict(state)
     shared_cards={}
+    # Keep public HTML available even when a separate specialist is configured.
+    # Each source owns its offers; a failed provider cannot erase public results.
+    engine_names=("fast","deep","public") if endpoint else ("fast","deep")
     engines={name:{**job,"markets":{shop_id:{**initial,"checked":0,"audit":{}}},"offers":[],"errors":[],
-                   "_shared_offers":job["offers"],"_fast_catalog_cards":shared_cards} for name in ("fast","deep")}
+                   "_shared_offers":job["offers"],"_fast_catalog_cards":shared_cards} for name in engine_names}
     policy=job.get("policy",{})
     max_days=policy.get("max_days",3)
     discount=policy.get("discount_percent",20)
@@ -721,7 +724,7 @@ async def run_parallel_retail(job,shop_id,endpoint,deep_runner=None):
         job["offers"][:]=[o for o in job["offers"] if o.get("market_id")!=shop_id]+eligible
         snapshots={k:v["markets"][shop_id] for k,v in engines.items()}
         both_failed=all(x.get("state") in ("error","blocked") for x in snapshots.values())
-        queued=not finished and not eligible and snapshots["deep"].get("state")=="pending" and snapshots["fast"].get("state") in ("partial","error","blocked")
+        queued=not finished and not eligible and snapshots["deep"].get("state")=="pending" and all(x.get("state") in ("partial","complete","error","blocked") for k,x in snapshots.items() if k!="deep")
         state.update(phase="done" if finished else "queue" if queued else "parallel",state=("partial" if eligible or not both_failed else "blocked") if finished else "pending" if queued else "searching",
                      candidates=sum(x.get("candidates",0) or 0 for x in snapshots.values()),
                      checked=sum(x.get("checked",0) or 0 for x in snapshots.values()),
@@ -729,6 +732,7 @@ async def run_parallel_retail(job,shop_id,endpoint,deep_runner=None):
                      best_verified=min((o["price"] for o in eligible if o.get("verified_detail")),default=0),
                      coverage_complete=False,
                      audit={"source":"parallel_retail","browser_passes":1,"fast":snapshots["fast"].get("audit",{}),"deep":snapshots["deep"].get("audit",{}),
+                            **({"public":snapshots["public"].get("audit",{})} if "public" in snapshots else {}),
                             "engine_states":{k:x.get("state") for k,x in snapshots.items()},
                             "engine_phases":{k:x.get("phase") for k,x in snapshots.items()},
                             "engine_failures":{k:x.get("failure_type") for k,x in snapshots.items() if x.get("failure_type")},
@@ -738,7 +742,9 @@ async def run_parallel_retail(job,shop_id,endpoint,deep_runner=None):
     async def execute(name):
         branch=engines[name]; st=branch["markets"][shop_id]
         try:
-            if name=="fast":
+            if name=="public":
+                await run_public_catalog(branch,st,shop_id,retail_exact_product)
+            elif name=="fast":
                 if endpoint:
                     await run_specialist(branch,st,shop_id,retail_exact_product,endpoint)
                 else:
@@ -2090,9 +2096,6 @@ async def coordinate_market_searches(job, initial_search, corrected_search=None)
     followups={}
     attempted=set()
     correction_attempted=set()
-    automatic_started=time.monotonic()
-    automatic_budget=float(job.get("timings",{}).get("automatic_budget_seconds",60))
-    automatic_lookup_seconds=6.0
     async def retry_spelling(shop,corrected):
         before=dict(job["markets"][shop])
         started=time.monotonic()
@@ -2124,8 +2127,6 @@ async def coordinate_market_searches(job, initial_search, corrected_search=None)
             timings.setdefault("spelling_retries",{})[shop]=elapsed
             if shop=="ozon":timings["spelling_retry_seconds"]=elapsed
     async def compare(targets):
-        nonlocal automatic_lookup_seconds
-        started=time.monotonic()
         try:
             corrected=job.get("_query_spelling",{}).get("query",job["query"])
             await compare_discovered_model({**job,"query":corrected},targets)
@@ -2135,9 +2136,6 @@ async def coordinate_market_searches(job, initial_search, corrected_search=None)
             state=job["markets"][targets[0][0]]
             state.update(state="partial",phase="done",coverage_complete=False,
                          message="Дополнительное сравнение не завершено")
-        finally:
-            if len(targets)==1 and targets[0][0]=="ozon":
-                automatic_lookup_seconds=max(2.0,round(time.monotonic()-started,3))
     try:
         while job["state"]=="running":
             corrected=job.get("_query_spelling",{}).get("query")
@@ -2162,18 +2160,15 @@ async def coordinate_market_searches(job, initial_search, corrected_search=None)
                 queued={}
                 targets=selection_model_targets(comparison_job)
                 if job.get("policy",{}).get("search_mode")=="auto":
-                    # Spend available time on distinct, observed compatible
-                    # models, not an arbitrary one-model limit. Launch one
-                    # lookup at a time; update cost estimate on completion.
+                    # Process distinct observed compatible models once each.
+                    # Launch one lookup at a time without a wall-clock budget.
                     # Never start extra Chromium crawls for WB/Market.
                     ozon_state=job["markets"].get("ozon",{})
                     audit=ozon_state.get("audit",{})
                     scanned=audit.get("deep",{}).get("scanned",0)
-                    remaining=automatic_budget-(time.monotonic()-automatic_started)
                     chosen=[]
                     if (scanned and "ozon" in initial and initial["ozon"].done()
-                            and not ("ozon" in followups and not followups["ozon"].done())
-                            and remaining>=automatic_lookup_seconds+3):
+                            and not ("ozon" in followups and not followups["ozon"].done())):
                         chosen=[target for target in targets if target[0]=="ozon"
                                 and (target[0],target[2]) not in attempted][:1]
                     job.setdefault("timings",{})["model_lookups_deferred"]=sum(
@@ -2265,19 +2260,10 @@ async def run_job(job: dict):
                     await run_public_catalog(branch,branch["markets"][shop],shop,retail_exact_product)
                 else:
                     await safe_market(shop,branch)
-            if job["policy"].get("search_mode")=="auto":
-                budget=max(15,min(120,int(os.getenv("MARKETRADAR_AUTO_BUDGET_SECONDS","60"))))
-                timings["automatic_budget_seconds"]=budget
-                try:
-                    await asyncio.wait_for(coordinate_market_searches(job,safe_market,corrected_search=corrected_market),timeout=max(.1,budget-elapsed()))
-                except asyncio.TimeoutError:
-                    timings["automatic_budget_reached"]=True
-                    for state in job["markets"].values():
-                        if state.get("state") in ("pending","searching","checking"):
-                            state.update(state="partial",phase="done",coverage_complete=False,
-                                         message="Быстрый поиск не завершён; сохранены найденные предложения")
-            else:
-                await coordinate_market_searches(job,safe_market,corrected_search=corrected_market)
+            # Publish incrementally; finish by exhaustion or explicit cancellation,
+            # not by a global wall-clock deadline. Individual network operations
+            # retain their own failure timeouts.
+            await coordinate_market_searches(job,safe_market,corrected_search=corrected_market)
         if job["state"] == "running":
             job["state"] = "finished"
     except asyncio.CancelledError:
