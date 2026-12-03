@@ -155,6 +155,9 @@ def exact_product(query: str, title: str) -> bool:
     """Conservative deterministic match; only actual product pages may pass."""
     if not query or not title:
         return False
+    # The same sold-object relation gate applies before lexical or NLI matching.
+    if sold_object_relation_conflict(query,title):
+        return False
     if not capacities(query).issubset(capacities(title)):
         return False
     required={**physical_specs(query),**general_specs(query)}
