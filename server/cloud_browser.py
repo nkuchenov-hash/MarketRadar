@@ -994,7 +994,10 @@ class CloudBrowser:
                     page,market_of(target),target,
                     on_search_start=lambda:capturing_search.__setitem__(0,True))
             else:
-                response = await page.goto(target, wait_until="domcontentloaded", timeout=35000)
+                # For product pages, the response can arrive long before all
+                # deferred scripts complete. The subsequent bounded hydration
+                # loop still requires visible product identity and buybox.
+                response = await page.goto(target, wait_until="domcontentloaded" if search else "commit", timeout=35000 if search else 15000)
             if (search and response
                     and response.status in (403,429,498,503)):
                 # Try the ordinary public search in Chromium BEFORE SSR.
