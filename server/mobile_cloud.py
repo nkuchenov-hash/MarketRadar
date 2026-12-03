@@ -1381,6 +1381,21 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True,url_p
     return observe
 
 
+async def snapshot_with_recovery(engine,url,job):
+    listing=await engine.snapshot(url)
+    audit=listing.get("audit",{})
+    # Retry a transient browser exception once on a fresh page in the same
+    # context. Explicit denials or useful captured cards are not retried.
+    if (listing.get("state")=="error" and not listing.get("links")
+            and audit.get("failure_stage")=="browser_snapshot"
+            and not audit.get("blocked_statuses")
+            and job.get("state")=="running"):
+        first=dict(audit)
+        listing=await engine.snapshot(url)
+        listing.setdefault("audit",{})["initial_snapshot_failure"]=first
+    return listing
+
+
 async def run_deep_market(job:dict,shop_id:str):
     market=SHOP_IDS[shop_id]
     identity_match=retail_exact_product if shop_id in ("wb","ym") else exact_product
@@ -1463,26 +1478,13 @@ async def run_deep_market(job:dict,shop_id:str):
             schedule_early(list(job.get("_fast_catalog_cards",{}).values()),job["query"],"public_catalog")
         failure_stage="listing"
         scan_started=time.monotonic()
-        listing = await engine.snapshot(url)
-        first_snapshot_failure=None
-        # A browser exception before any cards is not an empty catalog.
-        # Retry an ordinary search once on a fresh page in the same context.
-        # Do not retry an explicit storefront denial or an already useful ledger.
-        first_audit=listing.get("audit",{})
-        if (listing.get("state")=="error" and not listing.get("links")
-                and first_audit.get("failure_stage")=="browser_snapshot"
-                and not first_audit.get("blocked_statuses")
-                and job.get("state")=="running"):
-            first_snapshot_failure=dict(first_audit)
-            listing=await engine.snapshot(url)
+        listing = await snapshot_with_recovery(engine,url,job)
         scan_seconds=round(time.monotonic()-scan_started,3)
         if early_task is not None:
             await asyncio.gather(early_task,return_exceptions=True)
         if discovery_event is not None:discovery_event.set()
         failure_stage="classification_and_verification"
         audit = listing.get("audit", {})
-        if first_snapshot_failure is not None:
-            audit["initial_snapshot_failure"]=first_snapshot_failure
         audit["listing_seconds"]=scan_seconds
         audit["browser_open_seconds"]=open_seconds
         audit["browser_reused"]=not owned and bool(job.get("_model_comparison"))
