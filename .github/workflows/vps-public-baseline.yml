@@ -34,3 +34,66 @@ jobs:
           print(json.dumps(result,ensure_ascii=False))
           assert result.get("status")==200 and result.get("health",{}).get("ok") is True
           PY
+
+  production-search:
+    needs: public-health
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Check three marketplaces through deployed API if authorized key is configured
+        env:
+          RADAR_KEY: ${{ secrets.MARKETRADAR_MOBILE_ACCESS_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, os, time, urllib.request, urllib.error
+          key=os.environ.get("RADAR_KEY","")
+          if not key:
+              print("LIVE_BASELINE_NOT_RUN: repository access secret is not configured")
+              raise SystemExit(2)
+          base="https://45-147-178-109.sslip.io"
+          headers={"X-MarketRadar-Key":key,"Content-Type":"application/json"}
+          def call(path, body=None):
+              req=urllib.request.Request(base+path,headers=headers,
+                  data=json.dumps(body).encode() if body is not None else None)
+              with urllib.request.urlopen(req,timeout=20) as r:
+                  return json.loads(r.read())
+          started=time.monotonic()
+          try:
+              result=call("/api/mobile/browser/start",{"query":"Яндекс Станция Мини 3 Про",
+                    "shops":["ym","wb","ozon"]})
+              job=result["id"]
+              first={}
+              while True:
+                  d=call("/api/mobile/browser/jobs/"+job)
+                  elapsed=round(time.monotonic()-started,1)
+                  for shop in ("ym","wb","ozon"):
+                      if shop not in first and any(o.get("market_id")==shop and o.get("price",0)>0 for o in d.get("offers",[])):
+                          first[shop]=elapsed
+                  if d.get("state") not in ("running","queued","pending","starting"):
+                      break
+                  if elapsed>=600:
+                      print("LIVE_BASELINE_OBSERVATION_LIMIT: job may still be running; no cancellation sent")
+                      break
+                  time.sleep(4)
+              summary={}
+              for shop in ("ym","wb","ozon"):
+                  market=d.get("markets",{}).get(shop,{})
+                  rows=[o for o in d.get("offers",[]) if o.get("market_id")==shop
+                        and isinstance(o.get("price"),(int,float)) and o["price"]>0]
+                  timely=[o for o in rows if type(o.get("delivery_days")) is int and 0<=o["delivery_days"]<=3]
+                  best=min(timely,key=lambda o:o["price"],default=None)
+                  summary[shop]={"state":market.get("state"),"candidates":market.get("candidates"),
+                    "offers":len(rows),"timely_offers":len(timely),"first_offer_seconds":first.get(shop),
+                    "detail_verified":sum(o.get("verified_detail") is True for o in rows),
+                    "best_timely":{k:best.get(k) for k in ("title","price","delivery","url","verified_detail")} if best else None}
+              print("PRODUCTION_BASELINE",json.dumps({"elapsed":elapsed,"state":d.get("state"),"shops":summary},ensure_ascii=False))
+              assert d.get("state")=="finished" and all(x["timely_offers"] for x in summary.values())
+          except urllib.error.HTTPError as e:
+              print("LIVE_BASELINE_HTTP_ERROR",e.code)
+              raise SystemExit(3)
+          except (OSError,ValueError,KeyError) as e:
+              print("LIVE_BASELINE_ERROR_TYPE",type(e).__name__)
+              raise SystemExit(4)
+          PY
