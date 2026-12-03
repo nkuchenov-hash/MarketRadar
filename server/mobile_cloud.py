@@ -1624,8 +1624,12 @@ async def run_deep_market(job:dict,shop_id:str):
         def publish_listing(card):
             link=card["url"]
             verdict=decisions.get(link)
-            structural=(shop_id in ("wb","ym") and verdict!="match" and strong_retail_listing_identity(job["query"],card))
-            if link in provisional or (verdict!="match" and not structural):
+            structural=(shop_id in ("wb","ym") and selection_search(job) and verdict not in ("match","reject") and strong_retail_listing_identity(job["query"],card))
+            if verdict=="reject":
+                old=provisional.pop(link,None)
+                if old in job["offers"]:job["offers"].remove(old)
+                return
+            if verdict!="match" and not structural:
                 return
             price=int(card.get("price") or 0)
             if price<=0 or card.get("source") not in ("dom","network","public_ssr"):
@@ -1644,8 +1648,15 @@ async def run_deep_market(job:dict,shop_id:str):
                    "detail_price":None,"detail_price_source":"",
                    "condition":str(card.get("price_condition",""))[:100],
                    "note":"Цена из карточки поисковой выдачи; подтверждения на странице товара нет"}
-            provisional[link]=offer
-            job["offers"].append(offer)
+            old=provisional.get(link)
+            if old is None:
+                provisional[link]=offer
+                job["offers"].append(offer)
+            elif not old.get("verified_detail"):
+                old.update(offer)
+            elif verdict=="match":
+                old["identity_verified_ai"]=True
+                old["identity_evidence"]="local_nli_and_card_evidence"
             state["coverage_complete"]=False
             state["listing_only"]=len(provisional)
         identity_started=time.monotonic()
@@ -1706,6 +1717,11 @@ async def run_deep_market(job:dict,shop_id:str):
                         for card in batch:
                             publish_listing(card)
                         state["message"]=f"ИИ проверил {len(decisions)}; найдено {len(provisional)} предложений"
+                if fast_wb and not selection_search(job):
+                    for link,old in list(provisional.items()):
+                        if decisions.get(link)!="match" and not old.get("identity_verified_ai"):
+                            if old in job["offers"]:job["offers"].remove(old)
+                            provisional.pop(link,None)
                 state["identity_ai_state"] = "ready"
                 state["identity_ai_rejected"] = sum(v=="reject" for v in decisions.values())
                 state["identity_ai_unclear"] = sum(v=="unclear" for v in decisions.values())
@@ -1844,7 +1860,7 @@ async def run_deep_market(job:dict,shop_id:str):
                         reused_details+=1
                         return detail_cache[url]
                     try:
-                        page=await asyncio.wait_for(engine.snapshot(url),timeout=10 if auto_retail else 30)
+                        page=await asyncio.wait_for(engine.snapshot(url),timeout=30 if auto_retail else 50)
                     except asyncio.TimeoutError:
                         return {"state":"error","diagnostic":"detail_timeout"}
                     if isinstance(page,dict):detail_cache[url]=page
@@ -1913,7 +1929,7 @@ async def run_deep_market(job:dict,shop_id:str):
                             detail_verdicts = await semantic_identity.assess(
                                 job["query"], [detail_card])
                             verdict = detail_verdicts[0] if detail_verdicts else "unclear"
-                    structural_listing=(shop_id in ("wb","ym") and verdict!="match" and strong_retail_listing_identity(job["query"],detail_card if detail_identity_seen else candidate))
+                    structural_listing=(shop_id in ("wb","ym") and selection_search(job) and verdict not in ("match","reject") and strong_retail_listing_identity(job["query"],detail_card if detail_identity_seen else candidate))
                     if verdict != "match" and not structural_listing:
                         # Explicitly contradictory detail evidence must retract
                         # the provisional offer; mere missing detail must not.
@@ -2035,13 +2051,15 @@ async def run_deep_market(job:dict,shop_id:str):
                    and (dd:=days(c.get("delivery_hint"))) is not None and dd>max_days
                    and not semantic_identity._explicit_conflict(job["query"],str(c.get("context","")))
                    and (not semantic or decisions.get(c["url"])=="match" or
-                        strong_retail_listing_identity(job["query"],c))]
+                        (selection_search(job) and decisions.get(c["url"])!="reject" and strong_retail_listing_identity(job["query"],c)))]
             if selection_search(job):
                 reference=selection_price_reference(job,max_days)
                 later=[c for c in later if selection_late_price_worth_showing(job,c.get("price"),selection_model_reference(job,c,max_days) or reference)]
             else:later=later[:1]
             for card in later:
                 observed=listing_offer(shop_id,card)
+                if semantic and decisions.get(card["url"])=="match":
+                    observed.update(identity_verified_ai=True,identity_evidence="local_nli_and_card_evidence")
                 observed["note"]="Цена из выдачи; доставка позже заданного срока, карточка товара не проверена"
                 job["offers"].append(observed)
                 state["coverage_complete"]=False
