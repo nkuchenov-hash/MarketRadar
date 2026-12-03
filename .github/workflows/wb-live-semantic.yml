@@ -93,7 +93,13 @@ jobs:
                   "human_parity_verified":False
               },ensure_ascii=False,indent=2),encoding="utf-8")
               assert market.get("identity_ai_state")=="ready", "Real semantic assessment did not run"
-              assert offers and all(o.get("identity_verified_ai") for o in offers), "No AI-confirmed real offers"
+              assert offers and any(o.get("identity_verified_ai") for o in offers), "No AI-confirmed real offers"
+              assert all(o.get("identity_verified_ai") or (
+                  o.get("identity_evidence") in ("exact_title_model_and_specs","explicit_card_features")
+                  and mobile_cloud.strong_retail_listing_identity(query,{"title":o["title"]})
+              ) for o in offers), "Published offer lacks corroborated identity"
+              assert all(not mobile_cloud.sold_object_relation_conflict(query,o["title"])
+                         for o in offers), "Accessory or different sold object published"
               assert nav.get("search_query_typed") and nav.get("search_ui_submitted") and nav.get("sort_ui_selected"), "Live shopper UI not confirmed"
               assert any(o.get("verified_detail") and o.get("image_url") for o in offers), "No detail-confirmed price with image"
           asyncio.run(main())
