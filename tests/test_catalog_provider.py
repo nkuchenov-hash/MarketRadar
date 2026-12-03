@@ -150,3 +150,40 @@ def test_merge_does_not_replace_regional_evidence_with_unscoped_listing():
     merge_market_offers(job, "ym")
     assert len(job["offers"]) == 2
     assert any(o.get("provider_region") == 213 for o in job["offers"])
+
+
+def test_first_regional_offer_survives_later_page_failure(monkeypatch):
+    monkeypatch.setenv("MARKETRADAR_CATALOG_PROVIDER", "parserdata")
+    monkeypatch.setenv("MARKETRADAR_PARSERDATA_TOKEN", "test-only")
+    monkeypatch.setenv("MARKETRADAR_PARSERDATA_OFFERS", "true")
+    monkeypatch.setenv("MARKETRADAR_PARSERDATA_REGION", "213")
+    monkeypatch.setenv("MARKETRADAR_PARSERDATA_MAX_OFFER_LINKS", "3")
+    url = "https://www.wildberries.ru/catalog/123456/detail.aspx"
+    published = []
+    job = {"state": "running", "query": "Acme AX1", "offers": [], "_observed_catalog": {},
+           "policy": {"max_days": 3}}
+    def handler(request):
+        if request.method == "POST":
+            return httpx.Response(200, json={"task_id": 8})
+        if "/cards/" in request.url.path:
+            return httpx.Response(200, json={"status": "OK", "results": [
+                {"domain": "wildberries.ru", "status": "OK", "cards": [
+                    {"link": url, "title": "Acme AX1", "price": 60}]}]})
+        if request.url.params.get("page") == "1":
+            return httpx.Response(200, json={"status": "OK", "next": "page2", "results": [
+                {"domain": "wildberries.ru", "region": 213, "link": url,
+                 "status": "OK", "data": {"title": "Acme AX1"},
+                 "offers": [{"price": 49, "delivery_date": "завтра", "quantity": 1},
+                            {"price": 1, "delivery_date": "завтра", "quantity": 0}]}]})
+        published.extend(job["offers"])
+        return httpx.Response(500)
+    client = httpx.AsyncClient
+    monkeypatch.setattr(provider.httpx, "AsyncClient",
+                        lambda **kwargs: client(transport=httpx.MockTransport(handler), **kwargs))
+    state = {}
+    asyncio.run(provider.run_catalog_provider(job, state, "wb"))
+    assert len(published) == 1
+    assert published[0]["price"] == 49
+    assert job["offers"] == published
+    assert state["state"] == "partial"
+    assert state["failure_type"] == "HTTPStatusError"
