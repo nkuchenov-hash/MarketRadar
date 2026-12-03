@@ -2306,14 +2306,9 @@ def job_status(job_id: str) -> dict | None:
     if selection_search(job):
         offers=selection_visible_offers({**job,"query":job.get("_query_spelling",{}).get("query",job["query"])},offers)
     corrected=job.get("_query_spelling",{}).get("query")
-    known={(o.get("market_id"),o.get("url")) for o in job["offers"]}
-    max_days=job.get("policy",{}).get("max_days",3)
+    # Raw storefront observations are diagnostic evidence, not search results.
+    # Do not expose rejected or unresolved catalog rows to customer clients.
     observations=[]
-    for shop in job.get("shops",SHOP_IDS):
-        cards=[v for k,v in job.get("_observed_catalog",{}).items() if k[0]==shop and k not in known]
-        cards.sort(key=lambda o:(o["delivery_days"] is None or o["delivery_days"]>max_days,
-                                 not o["price_in_detail"],-o["_rank"],o["price"]))
-        observations.extend({k:v for k,v in o.items() if not k.startswith("_")} for o in cards[:24])
     return {
         "id":job_id, "state":job["state"], "policy":job.get("policy",{}),
         "original_query":job.get("original_query",job.get("query","")), "search_query":corrected or job.get("query",""), "intent_source":job.get("_query_spelling",{}).get("source") if corrected else job.get("intent_source"),
