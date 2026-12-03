@@ -1464,12 +1464,25 @@ async def run_deep_market(job:dict,shop_id:str):
         failure_stage="listing"
         scan_started=time.monotonic()
         listing = await engine.snapshot(url)
+        first_snapshot_failure=None
+        # A browser exception before any cards is not an empty catalog.
+        # Retry an ordinary search once on a fresh page in the same context.
+        # Do not retry an explicit storefront denial or an already useful ledger.
+        first_audit=listing.get("audit",{})
+        if (listing.get("state")=="error" and not listing.get("links")
+                and first_audit.get("failure_stage")=="browser_snapshot"
+                and not first_audit.get("blocked_statuses")
+                and job.get("state")=="running"):
+            first_snapshot_failure=dict(first_audit)
+            listing=await engine.snapshot(url)
         scan_seconds=round(time.monotonic()-scan_started,3)
         if early_task is not None:
             await asyncio.gather(early_task,return_exceptions=True)
         if discovery_event is not None:discovery_event.set()
         failure_stage="classification_and_verification"
         audit = listing.get("audit", {})
+        if first_snapshot_failure is not None:
+            audit["initial_snapshot_failure"]=first_snapshot_failure
         audit["listing_seconds"]=scan_seconds
         audit["browser_open_seconds"]=open_seconds
         audit["browser_reused"]=not owned and bool(job.get("_model_comparison"))
