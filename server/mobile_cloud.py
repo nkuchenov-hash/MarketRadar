@@ -1447,8 +1447,8 @@ async def run_deep_market(job:dict,shop_id:str):
         early_urls.add(card["url"])
         early_stats.update(requests=1,source=source)
         early_task=asyncio.create_task(early_detail(card,effective))
+    failure_stage="browser_start"
     try:
-        state["failure_stage"]="browser_start"
         opening=time.monotonic()
         engine,owned=await acquire_retail_browser(job,market)
         open_seconds=round(time.monotonic()-opening,3)
@@ -1461,14 +1461,14 @@ async def run_deep_market(job:dict,shop_id:str):
                     url_provider=lambda:getattr(engine,"listing_effective_url",""),probe=schedule_early) if stream_retail else None
         if auto_retail:
             schedule_early(list(job.get("_fast_catalog_cards",{}).values()),job["query"],"public_catalog")
-        state["failure_stage"]="listing"
+        failure_stage="listing"
         scan_started=time.monotonic()
         listing = await engine.snapshot(url)
         scan_seconds=round(time.monotonic()-scan_started,3)
         if early_task is not None:
             await asyncio.gather(early_task,return_exceptions=True)
         if discovery_event is not None:discovery_event.set()
-        state["failure_stage"]="classification_and_verification"
+        failure_stage="classification_and_verification"
         audit = listing.get("audit", {})
         audit["listing_seconds"]=scan_seconds
         audit["browser_open_seconds"]=open_seconds
@@ -2083,14 +2083,14 @@ async def run_deep_market(job:dict,shop_id:str):
         state["message"] = ("Поиск прерван; сохранены найденные предложения"
                             if surviving else type(exc).__name__)
         state["failure_type"] = type(exc).__name__
-        logger.exception("Retail search failed: market=%s stage=%s", shop_id, state.get("failure_stage", "initialization"))
+        state["failure_stage"] = failure_stage
+        logger.exception("Retail search failed: market=%s stage=%s", shop_id, failure_stage)
         job["errors"].append(f"{market}: {type(exc).__name__}")
     finally:
         if early_task is not None and not early_task.done():
             early_task.cancel()
             await asyncio.gather(early_task,return_exceptions=True)
         if discovery_event is not None:discovery_event.set()
-        if not state.get("failure_type"):state.pop("failure_stage",None)
         if engine is not None:
             engine.listing_observer=None
             if owned:await engine.close()
