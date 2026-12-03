@@ -25,8 +25,8 @@ def phonetic_key(value):
     text = re.sub(r"g(?=[eiy])", "j", text)
     text = re.sub(r"c(?=[eiy])", "s", text)
     text = text.replace("qu", "k").replace("c", "k").replace("x", "ks")
-    text = re.sub(r"[^a-z]|[aeiouy]", "", text)
-    return re.sub(r"(.)\1+", r"\1", text)
+    text = re.sub(r"(.)\1+", r"\1", text)
+    return re.sub(r"[^a-z]|[aeiouy]", "", text)
 
 
 def _anchor(word, title_words):
