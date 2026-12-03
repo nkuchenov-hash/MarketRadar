@@ -366,29 +366,8 @@ function renderSelection(all,status){
  $('retryResults').hidden=running||!missingShops().length;
  renderShops();
 }
-function observedRows(j,p){
- const confirmed=new Set(offersOf(j).map(o=>shop(o)+'|'+link(o.url)));
- const found=new Map();
- for(const o of j.observed_candidates||[]){
-  const u=link(o.url),id=shop(o)+'|'+u;
-  if(!u||!markets.some(([id])=>id===shop(o))||confirmed.has(id)||o.identity_status!=='unresolved'||!Number.isFinite(o.price)||o.price<=0||!String(o.title||'').trim())continue;
-  const old=found.get(id);
-  if(!old||(!old.price_in_detail&&o.price_in_detail))found.set(id,o);
- }
- return [...found.values()].sort((a,b)=>Number(days(a)>p.maxDays)-Number(days(b)>p.maxDays)||a.price-b.price);
-}
-function observedMarkup(j,p){
- return observedRows(j,p).map(o=>'<article class="offer">'+(img(o,'product-image')||'<div class="product-image blank">Фото</div>')+'<div class="offer-main"><div class="offer-meta">'+esc(markets.find(x=>x[0]===shop(o))?.[1]||'Магазин')+'</div><h3>'+esc(o.title)+'</h3><div class="offer-meta">'+esc(deliveryText(o))+' · Соответствие не подтверждено</div></div><div class="offer-price"><strong>'+rub(o.price)+'</strong><small>'+esc((o.price_in_detail?'Цена из карточки':'Цена из выдачи')+(o.condition?' · '+o.condition:''))+'</small><a href="'+esc(link(o.url))+'" target="_blank" rel="noopener noreferrer">Проверить ↗</a></div></article>').join('');
-}
-function renderObserved(){
- const rows=observedRows(job,activePolicy);
- $('observedSection').hidden=!rows.length;
- $('observedCount').textContent=String(rows.length);
- updateHTML($('observedOffers'),observedMarkup(job,activePolicy));
-}
 function render(){
  if(!job)return;
- renderObserved();
  if(previewJob!==jobId||!previewReady)updatePreview();
  renderProgress();renderImprovement();
  $('interpretedQuery').hidden=!job.search_query||job.search_query===job.query;
