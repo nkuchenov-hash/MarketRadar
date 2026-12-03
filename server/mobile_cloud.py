@@ -658,7 +658,8 @@ async def run_market(job: dict, shop_id: str):
             state.setdefault("audit",{})["original_query_audit"]=first_audit
             state["audit"]["alternate_query"]=alternate
         return
-    if shop_id in ("wb", "ym") and (mode=="fast" or (mode=="auto" and (os.getenv("MARKETRADAR_RETAIL_FAST", "").lower() in ("1", "true", "yes") or os.getenv("MARKETRADAR_"+shop_id.upper()+"_SPECIALIST_URL","").strip()))):
+    from .catalog_provider import enabled as catalog_provider_enabled
+    if shop_id in ("wb", "ym") and (mode=="fast" or (mode=="auto" and (catalog_provider_enabled(shop_id) or os.getenv("MARKETRADAR_RETAIL_FAST", "").lower() in ("1", "true", "yes") or os.getenv("MARKETRADAR_"+shop_id.upper()+"_SPECIALIST_URL","").strip()))):
         from .retail_fast import run_fast, run_specialist
         endpoint=os.getenv("MARKETRADAR_"+shop_id.upper()+"_SPECIALIST_URL","").strip()
         if mode=="auto":
@@ -699,7 +700,9 @@ async def run_parallel_retail(job,shop_id,endpoint,deep_runner=None):
     shared_cards={}
     # Keep public HTML available even when a separate specialist is configured.
     # Each source owns its offers; a failed provider cannot erase public results.
+    from .catalog_provider import enabled as catalog_provider_enabled, run_catalog_provider
     engine_names=("fast","deep","public") if endpoint else ("fast","deep")
+    if catalog_provider_enabled(shop_id):engine_names+=("provider",)
     engines={name:{**job,"markets":{shop_id:{**initial,"checked":0,"audit":{}}},"offers":[],"errors":[],
                    "_shared_offers":job["offers"],"_fast_catalog_cards":shared_cards} for name in engine_names}
     policy=job.get("policy",{})
@@ -739,6 +742,7 @@ async def run_parallel_retail(job,shop_id,endpoint,deep_runner=None):
                      coverage_complete=False,
                      audit={"source":"parallel_retail","browser_passes":1,"fast":snapshots["fast"].get("audit",{}),"deep":snapshots["deep"].get("audit",{}),
                             **({"public":snapshots["public"].get("audit",{})} if "public" in snapshots else {}),
+                            **({"provider":snapshots["provider"].get("audit",{})} if "provider" in snapshots else {}),
                             "engine_states":{k:x.get("state") for k,x in snapshots.items()},
                             "engine_phases":{k:x.get("phase") for k,x in snapshots.items()},
                             "engine_failures":{k:x.get("failure_type") for k,x in snapshots.items() if x.get("failure_type")},
@@ -749,7 +753,9 @@ async def run_parallel_retail(job,shop_id,endpoint,deep_runner=None):
     async def execute(name):
         branch=engines[name]; st=branch["markets"][shop_id]
         try:
-            if name=="public":
+            if name=="provider":
+                await run_catalog_provider(branch,st,shop_id)
+            elif name=="public":
                 await run_public_catalog(branch,st,shop_id,retail_exact_product)
             elif name=="fast":
                 if endpoint:
@@ -839,6 +845,17 @@ def merge_market_offers(job,shop_id):
         key=o.get("url")
         if not key:continue
         key=canonical(key)
+        # A regional API may return distinct seller offers at the same product
+        # URL. Preserve separate timely and late price/date observations; a
+        # cheap late seller must not erase the cheapest timely seller.
+        # Keep unscoped storefront observations separate from regional ones.
+        region=o.get("provider_region")
+        if type(region) is int and region>0:
+            delivery=o.get("delivery_days")
+            max_days=job.get("policy",{}).get("max_days",3)
+            bucket=("unknown" if type(delivery) is not int or delivery<0
+                    else "timely" if delivery<=max_days else "late")
+            key=(key,region,bucket)
         prior=unique.get(key)
         # Prefer an independently verified observation, then a known date;
         # do not replace a complete fast observation with an unknown date.
