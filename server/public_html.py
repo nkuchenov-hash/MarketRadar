@@ -15,7 +15,7 @@ from .core import market_of, is_product_link, canonical
 import re
 
 PRICE = re.compile(
-    r"(?<!\d)(\d{1,3}(?:[\s\u00a0\u202f]\d{3})+|\d{3,7})"
+    r"(?<![\d.,])(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d{1,8})(?:[.,]\d{2})?"
     r"\s*(?:₽|руб(?:лей|\.)?)", re.IGNORECASE)
 DATE = re.compile(
     r"сегодня|завтра|послезавтра|через\s*\d{1,2}\s*дн(?:я|ей|ь)?"
@@ -405,7 +405,7 @@ def extract_public_html(html: str, origin: str) -> dict:
                 if installment or multiplied or after_installment:
                     continue
                 amount = int(re.sub(r"\D", "", match.group(1)))
-                if 100 <= amount <= 50_000_000:
+                if 1 <= amount <= 50_000_000:
                     amounts.append(amount)
             if amounts:
                 context = text[:1200]
