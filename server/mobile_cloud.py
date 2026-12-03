@@ -809,6 +809,26 @@ async def run_browser_fallback(job,shop_id):
         state["best_verified"]=min((o["price"] for o in survivors if o.get("verified_detail")),default=0)
         if survivors:state["state"]="partial"
 
+def reconcile_listing_offer(offers, provisional, link, verdict, offer=None):
+    """Update an earlier observation when actual identity evidence arrives."""
+    old=provisional.get(link)
+    if verdict=="reject":
+        provisional.pop(link,None)
+        if old is not None and old in offers:
+            offers.remove(old)
+        return
+    if offer is None:return
+    if old is None:
+        provisional[link]=offer
+        offers.append(offer)
+    elif not old.get("verified_detail"):
+        old.update(offer)
+    elif verdict=="match":
+        old["identity_verified_ai"]=True
+        if not old.get("identity_evidence"):
+            old["identity_evidence"]="local_nli_and_card_evidence"
+
+
 def merge_market_offers(job,shop_id):
     from .retail_fast import days
     unique={}
@@ -1626,8 +1646,7 @@ async def run_deep_market(job:dict,shop_id:str):
             verdict=decisions.get(link)
             structural=(shop_id in ("wb","ym") and selection_search(job) and verdict not in ("match","reject") and strong_retail_listing_identity(job["query"],card))
             if verdict=="reject":
-                old=provisional.pop(link,None)
-                if old in job["offers"]:job["offers"].remove(old)
+                reconcile_listing_offer(job["offers"],provisional,link,verdict)
                 return
             if verdict!="match" and not structural:
                 return
@@ -1648,15 +1667,7 @@ async def run_deep_market(job:dict,shop_id:str):
                    "detail_price":None,"detail_price_source":"",
                    "condition":str(card.get("price_condition",""))[:100],
                    "note":"Цена из карточки поисковой выдачи; подтверждения на странице товара нет"}
-            old=provisional.get(link)
-            if old is None:
-                provisional[link]=offer
-                job["offers"].append(offer)
-            elif not old.get("verified_detail"):
-                old.update(offer)
-            elif verdict=="match":
-                old["identity_verified_ai"]=True
-                old["identity_evidence"]="local_nli_and_card_evidence"
+            reconcile_listing_offer(job["offers"],provisional,link,verdict,offer)
             state["coverage_complete"]=False
             state["listing_only"]=len(provisional)
         identity_started=time.monotonic()
@@ -1749,7 +1760,7 @@ async def run_deep_market(job:dict,shop_id:str):
         discount=policy.get("discount_percent",20)
         # Keep the timely-first priority through actual detail requests.
         # Unknown-date candidates are still inspected; late ones stay last.
-        candidates.sort(key=priority if shop_id in ("wb","ym") else
+        candidates.sort(key=(lambda c:(decisions.get(c["url"])=="reject",priority(c))) if shop_id in ("wb","ym") else
                         lambda c:(not bool(c.get("price")),c.get("price") or 10**12,c["url"]))
         state["detail_total"]=len(candidates)
         verified_timely=0
