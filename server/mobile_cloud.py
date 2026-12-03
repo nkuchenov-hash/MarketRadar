@@ -6,6 +6,7 @@ No credentials or marketplace cookies are taken from an Android device.
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import re
 import secrets
@@ -16,6 +17,8 @@ from pydantic import BaseModel, ConfigDict
 from .core import MARKETS, model_match, normalize, canonical, market_of
 from .cloud_browser import CloudBrowser
 from . import semantic_identity
+
+logger = logging.getLogger(__name__)
 
 SHOP_IDS = {"ozon": "Ozon", "wb": "Wildberries", "ym": "Яндекс Маркет"}
 MARKET_IDS = {v: k for k, v in SHOP_IDS.items()}
@@ -736,6 +739,7 @@ async def run_parallel_retail(job,shop_id,endpoint,deep_runner=None):
                             "engine_states":{k:x.get("state") for k,x in snapshots.items()},
                             "engine_phases":{k:x.get("phase") for k,x in snapshots.items()},
                             "engine_failures":{k:x.get("failure_type") for k,x in snapshots.items() if x.get("failure_type")},
+                            "engine_failure_stages":{k:x.get("failure_stage") for k,x in snapshots.items() if x.get("failure_stage")},
                             "engine_listing_counts":{k:{field:x[field] for field in ("matching_cards","listing_identity_matches","listing_timely_matches","listing_late_matches","listing_unknown_delivery_matches","auto_discovery_seconds","identity_ai_checked","detail_total") if field in x} for k,x in snapshots.items()},
                             "coverageComplete":False},
                      message=f"Найдено предложений: {len(eligible)}" if finished else "Быстрый и расширенный поиск")
@@ -754,6 +758,7 @@ async def run_parallel_retail(job,shop_id,endpoint,deep_runner=None):
                 else:await deep_runner(branch)
         except asyncio.CancelledError:raise
         except Exception as exc:
+            logger.exception("Retail source failed: market=%s source=%s", shop_id, name)
             st.update(state="error",phase="done",failure_type=type(exc).__name__)
     tasks=[asyncio.create_task(execute(name)) for name in engines]
     try:
@@ -1442,6 +1447,7 @@ async def run_deep_market(job:dict,shop_id:str):
         early_urls.add(card["url"])
         early_stats.update(requests=1,source=source)
         early_task=asyncio.create_task(early_detail(card,effective))
+    failure_stage="browser_start"
     try:
         opening=time.monotonic()
         engine,owned=await acquire_retail_browser(job,market)
@@ -1455,12 +1461,14 @@ async def run_deep_market(job:dict,shop_id:str):
                     url_provider=lambda:getattr(engine,"listing_effective_url",""),probe=schedule_early) if stream_retail else None
         if auto_retail:
             schedule_early(list(job.get("_fast_catalog_cards",{}).values()),job["query"],"public_catalog")
+        failure_stage="listing"
         scan_started=time.monotonic()
         listing = await engine.snapshot(url)
         scan_seconds=round(time.monotonic()-scan_started,3)
         if early_task is not None:
             await asyncio.gather(early_task,return_exceptions=True)
         if discovery_event is not None:discovery_event.set()
+        failure_stage="classification_and_verification"
         audit = listing.get("audit", {})
         audit["listing_seconds"]=scan_seconds
         audit["browser_open_seconds"]=open_seconds
@@ -2075,6 +2083,8 @@ async def run_deep_market(job:dict,shop_id:str):
         state["message"] = ("Поиск прерван; сохранены найденные предложения"
                             if surviving else type(exc).__name__)
         state["failure_type"] = type(exc).__name__
+        state["failure_stage"] = failure_stage
+        logger.exception("Retail search failed: market=%s stage=%s", shop_id, failure_stage)
         job["errors"].append(f"{market}: {type(exc).__name__}")
     finally:
         if early_task is not None and not early_task.done():
@@ -2230,7 +2240,8 @@ async def run_job(job: dict):
                         state.setdefault("audit",{})["first_attempt"]=first_failure
                 except asyncio.CancelledError:raise
                 except Exception as exc:
-                    target["markets"][shop].update(state="error",message="Не удалось проверить площадку",coverage_complete=False)
+                    logger.exception("Market job failed: market=%s",shop)
+                    target["markets"][shop].update(state="error",message="Не удалось проверить площадку",coverage_complete=False,failure_type=type(exc).__name__,failure_stage="market_dispatch")
                     target["errors"].append(shop+":"+type(exc).__name__)
                 finally:
                     market_timing["finish_seconds"]=elapsed()
@@ -2270,6 +2281,7 @@ async def run_job(job: dict):
         job["state"] = "cancelled"
         raise
     except Exception as exc:
+        logger.exception("Search coordinator failed")
         job["state"] = "error"
         job["errors"].append(type(exc).__name__)
     finally:
