@@ -61,7 +61,7 @@ jobs:
                   return json.loads(r.read())
           started=time.monotonic()
           try:
-              result=call("/api/mobile/browser/start",{"query":"Яндекс Станция Мини 3 Про",
+              result=call("/api/mobile/browser/start",{"query":"Лезвия жилет про глайд",
                     "shops":["ym","wb","ozon"]})
               job=result["id"]
               first={}
@@ -88,7 +88,7 @@ jobs:
                     "offers":len(rows),"timely_offers":len(timely),"first_offer_seconds":first.get(shop),
                     "detail_verified":sum(o.get("verified_detail") is True for o in rows),
                     "best_timely":{k:best.get(k) for k in ("title","price","delivery","url","verified_detail")} if best else None}
-              print("PRODUCTION_BASELINE",json.dumps({"elapsed":elapsed,"state":d.get("state"),"shops":summary},ensure_ascii=False))
+              print("PRODUCTION_BASELINE",json.dumps({"elapsed":elapsed,"state":d.get("state"),"shops":summary,"search_query":d.get("search_query"),"intent_source":d.get("intent_source"),"comparison_kind":d.get("comparison_kind"),"markets":{k:{"message":m.get("message"),"offer_rejections":m.get("offer_rejections"),"identity_ai_checked":m.get("identity_ai_checked"),"matching_cards":m.get("matching_cards"),"audit":{a:v for a,v in m.get("audit",{}).items() if a in ("source","original_query_audit","alternate_query","engine_states","engine_listing_counts","cheapest_matching_listings","http_status","offer_rejections")}} for k,m in d.get("markets",{}).items()},"observations":[{"market_id":o.get("market_id"),"title":o.get("title"),"price":o.get("price"),"delivery_days":o.get("delivery_days")} for o in d.get("observed_candidates",[])]},ensure_ascii=False))
               assert d.get("state")=="finished" and all(x["timely_offers"] for x in summary.values())
           except urllib.error.HTTPError as e:
               print("LIVE_BASELINE_HTTP_ERROR",e.code)
