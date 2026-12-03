@@ -845,6 +845,17 @@ def merge_market_offers(job,shop_id):
         key=o.get("url")
         if not key:continue
         key=canonical(key)
+        # A regional API may return distinct seller offers at the same product
+        # URL. Preserve separate timely and late price/date observations; a
+        # cheap late seller must not erase the cheapest timely seller.
+        # Keep unscoped storefront observations separate from regional ones.
+        region=o.get("provider_region")
+        if type(region) is int and region>0:
+            delivery=o.get("delivery_days")
+            max_days=job.get("policy",{}).get("max_days",3)
+            bucket=("unknown" if type(delivery) is not int or delivery<0
+                    else "timely" if delivery<=max_days else "late")
+            key=(key,region,bucket)
         prior=unique.get(key)
         # Prefer an independently verified observation, then a known date;
         # do not replace a complete fast observation with an unknown date.
