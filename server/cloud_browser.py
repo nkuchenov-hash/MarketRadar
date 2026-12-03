@@ -1290,6 +1290,7 @@ class CloudBrowser:
                 "coverage_complete": False,
                 "audit": {
                     "failure_stage": "browser_snapshot",
+                    "failure_type": type(exc).__name__,
                     "raw_seen": raw_count,
                     "unique_products": len(ledger),
                     "network_products": network_count,
