@@ -1386,7 +1386,7 @@ async def snapshot_with_recovery(engine,url,job):
     audit=listing.get("audit",{})
     # Retry a transient browser exception once on a fresh page in the same
     # context. Explicit denials or useful captured cards are not retried.
-    if (listing.get("state")=="error" and not listing.get("links")
+    if (listing.get("state") in ("error","timeout") and not listing.get("links")
             and audit.get("failure_stage")=="browser_snapshot"
             and not audit.get("blocked_statuses")
             and job.get("state")=="running"):
