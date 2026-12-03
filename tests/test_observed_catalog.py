@@ -17,10 +17,11 @@ def test_observed_card_is_not_an_offer_or_frontier(monkeypatch):
     assert m.shared_verified_frontier(job,"wb",3)==(3000,"ozon")
     status=m.job_status(job["id"])
     assert status["offers"]==[item]
-    assert len(status["observed_candidates"])==3
-    assert all(o["identity_status"]=="unresolved" and not o["verified_detail"] for o in status["observed_candidates"])
+    assert status["observed_candidates"]==[]
+    assert len(job["_observed_catalog"])==3
+    assert all(o["identity_status"]=="unresolved" and not o["verified_detail"] for o in job["_observed_catalog"].values())
     r.observe_catalog_card(job,"ozon",item,detail=True)
-    assert len(m.job_status(job["id"])["observed_candidates"])==3
+    assert m.job_status(job["id"])["observed_candidates"]==[]
 
 def test_observed_card_requires_store_url_and_price_provenance():
     job={"query":"Acme ZX-602","_observed_catalog":{}}

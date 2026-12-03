@@ -1,0 +1,28 @@
+name: Offline sold-object benchmark
+on:
+  pull_request:
+    paths:
+      - server/probe_sold_object.py
+      - .github/workflows/sold-object-benchmark.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install 'onnxruntime==1.31.1' 'tokenizers==0.22.1' 'numpy<3'
+      - name: Fetch pinned bundled model
+        run: |
+          mkdir -p identity-model
+          curl -fsSL 'https://huggingface.co/onnx-community/multilingual-MiniLMv2-L6-mnli-xnli-ONNX/resolve/ca5daf3/onnx/model_quantized.onnx' -o identity-model/model.onnx
+          curl -fsSL 'https://huggingface.co/onnx-community/multilingual-MiniLMv2-L6-mnli-xnli-ONNX/resolve/ca5daf3/tokenizer.json' -o identity-model/tokenizer.json
+      - name: Measure category classification on positive and negative fixtures
+        env:
+          CLOUD_SEMANTIC_MODEL_DIR: identity-model
+        run: python -m server.probe_sold_object
