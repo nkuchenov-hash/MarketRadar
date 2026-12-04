@@ -1,0 +1,33 @@
+name: UI Inspector
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/ui-inspector.yml'
+      - 'ui-inspector.json'
+      - 'AGENTS.md'
+      - 'DESIGN.md'
+      - 'docs/**'
+      - '.agents/skills/**'
+      - '**/*.html'
+      - '**/*.css'
+      - '**/*.js'
+      - '**/*.jsx'
+      - '**/*.ts'
+      - '**/*.tsx'
+      - '**/*.dart'
+      - '**/*.vue'
+      - '**/*.svelte'
+      - '**/*.kt'
+      - '**/*.swift'
+      - '**/*.py'
+permissions:
+  contents: read
+jobs:
+  audit:
+    uses: nkuchenov-hash/ui-inspector/.github/workflows/audit.yml@f3d9017175443586ab7774ab8654eb3eb0c4b3ab
+    with:
+      engine-ref: f3d9017175443586ab7774ab8654eb3eb0c4b3ab
+      staging-url: ${{ vars.UI_STAGING_URL }}
+      enforce: false
+      upload-public-evidence: false
