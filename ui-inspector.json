@@ -1,0 +1,22 @@
+{
+  "platform": "web",
+  "routes": [
+    "/"
+  ],
+  "widths": [
+    320,
+    390,
+    1280
+  ],
+  "browser_profiles": [
+    "mobile-landscape",
+    "mobile-dark",
+    "mobile-reduced-motion"
+  ],
+  "release_gate": {
+    "required_rules": [
+      "A11Y.AXE",
+      "MOB-002"
+    ]
+  }
+}
