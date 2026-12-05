@@ -74,18 +74,22 @@ def _amount(value):
     if isinstance(value, bool):
         return 0
     if isinstance(value, (int, float)):
-        n = int(value)
-        return n if 100 <= n <= 50_000_000 else 0
+        # Bounds before conversion also reject non-finite numeric values.
+        return int(value) if 1 <= value <= 50_000_000 else 0
     if isinstance(value, str):
-        # Decimal JSON amounts are rubles, not integer strings of kopecks.
+        # Accept a monetary amount, not a string containing unrelated digits,
+        # a negative value, a range, or a monthly-payment label.
         raw = value.strip()
-        decimal = re.fullmatch(r"([0-9\s.,]+)[.,]([0-9]{2})", raw)
-        if decimal:
-            digits = re.sub(r"[^0-9]", "", decimal.group(1))
-        else:
-            digits = re.sub(r"[^0-9]", "", raw)
-        n = int(digits) if digits else 0
-        return n if 100 <= n <= 50_000_000 else 0
+        match = re.fullmatch(
+            r"(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+)(?:[.,]\d{2})?\s*(?:₽|руб\.?|RUB)?",
+            raw, re.I)
+        if not match:
+            return 0
+        digits = re.sub(r"[^0-9]", "", match.group(1))
+        if len(digits) > 8:
+            return 0
+        n = int(digits)
+        return n if 1 <= n <= 50_000_000 else 0
     return 0
 
 
@@ -130,7 +134,7 @@ def network_products(payload, origin: str, max_nodes=60000, market: str | None =
             # are provided in kopecks, unlike storefront ruble prices.
             for key in ("salePriceU", "priceU"):
                 value = node.get(key)
-                if isinstance(value, (int, float)) and value >= 10000:
+                if isinstance(value, (int, float)) and value >= 100:
                     amount = _amount(round(value / 100))
                     if amount:break
             if not amount:
@@ -140,7 +144,7 @@ def network_products(payload, origin: str, max_nodes=60000, market: str | None =
                     price_data = size.get("price",{})
                     if not isinstance(price_data,dict):continue
                     value = price_data.get("total") or price_data.get("product")
-                    if isinstance(value,(int,float)) and value >= 10000:
+                    if isinstance(value,(int,float)) and value >= 100:
                         amount = _amount(round(value / 100))
                         if amount:break
         if not amount:
@@ -208,7 +212,7 @@ _DOM_SNAPSHOT = r"""(mode = false) => {
     }
     let unchangedAnchors=0;
     const path = /\/(?:product\/|product--|card\/|offer\/|catalog\/\d+\/detail)/i;
-    const price = /(\d{1,3}(?:[\s\u00a0\u202f]\d{3})+|\d{3,6})\s*(?:₽|руб)/gi;
+    const price = /(?<![\d.,])(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d{1,8})(?:[.,]\d{2})?\s*(?:₽|руб)/gi;
     // Index product cardinality bottom-up once, instead of repeatedly
     // traversing the entire growing grid for each anchor and ancestor.
     const counts=new WeakMap(), keys=new WeakMap(), productLinks=[];
@@ -315,7 +319,7 @@ _DOM_SNAPSHOT = r"""(mode = false) => {
             return !business && !multiplied && !partAfter && (!partBefore || fullPriceCue);
         });
         const prices = upfront.map(m => Number(m[1].replace(/\D/g,'')))
-            .filter(n => n >= 100 && n <= 50000000);
+            .filter(n => n >= 1 && n <= 50000000);
         // Product images may be lazy-loaded, protocol-relative or stored
         // in <picture> source/srcset rather than a populated <img src>.
         // Only inspect a node containing at most this one product, never
@@ -390,7 +394,7 @@ _DOM_SNAPSHOT = r"""(mode = false) => {
     const body = (document.body?.innerText || '').slice(0,120000);
     price.lastIndex = 0;
     const prices = [...body.matchAll(price)].map(m => Number(m[1].replace(/\D/g,'')))
-        .filter(n => n >= 100 && n <= 50000000);
+        .filter(n => n >= 1 && n <= 50000000);
     const scroll = document.scrollingElement || document.documentElement;
     const controls=[];
     const nextLabel=/^(?:показать ещё|показать еще|загрузить ещё|загрузить еще|следующая(?: страница)?|далее|next|›|→)$/i;
@@ -418,7 +422,7 @@ _DOM_SNAPSHOT = r"""(mode = false) => {
     for(const node of document.querySelectorAll(
         '[itemprop="price"][content],meta[property="product:price:amount"],meta[property="og:price:amount"]')){
         const n=Number((node.content||'').replace(',', '.'));
-        if(n>=100&&n<=50000000){primaryPrice=primaryPrice?Math.min(primaryPrice,n):n;}
+        if(n>=1&&n<=50000000){primaryPrice=primaryPrice?Math.min(primaryPrice,n):n;}
     }
     for(const node of document.querySelectorAll('script[type="application/ld+json"]')){
         try{
@@ -432,7 +436,7 @@ _DOM_SNAPSHOT = r"""(mode = false) => {
                 const type=String(item['@type']||'').toLowerCase();
                 if(type==='offer'||type==='aggregateoffer'){
                     const n=Number(item.price||item.lowPrice);
-                    if(n>=100&&n<=50000000)
+                    if(n>=1&&n<=50000000)
                         primaryPrice=primaryPrice?Math.min(primaryPrice,n):n;
                 }
                 if(item['@graph'])todo.push(item['@graph']);
@@ -456,7 +460,7 @@ _DOM_SNAPSHOT = r"""(mode = false) => {
             if(/частями|рассроч|платеж|платёж|\/\s*мес|в\s+мес|×/i.test(t))return 0;
             if(!/^\d[\d\s\u00a0\u202f]*\s*(?:₽|руб\.?)?$/i.test(t))return 0;
             const n=Number(t.replace(/\D/g,''));
-            return n>=100&&n<=50000000?n:0;
+            return n>=1&&n<=50000000?n:0;
         };
         const roots=[...document.querySelectorAll(
             '.product-page__aside,.product-page__price-block,.product-page__buy-block,.product-page__order-block,.product-page__price,.product-page__right')].filter(visible);
