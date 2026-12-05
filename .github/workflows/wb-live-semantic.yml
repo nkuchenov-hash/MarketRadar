@@ -8,11 +8,18 @@ on:
       - 'server/cloud_browser.py'
       - 'server/human_navigation.py'
       - '.github/workflows/wb-live-semantic.yml'
+  pull_request:
+    paths:
+      - 'server/semantic_identity.py'
+      - 'server/mobile_cloud.py'
+      - 'server/cloud_browser.py'
+      - 'server/human_navigation.py'
+      - '.github/workflows/wb-live-semantic.yml'
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: wb-live-semantic
+  group: wb-live-semantic-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   actual-wb-search:
@@ -61,6 +68,7 @@ jobs:
                   "ai_unclear":market.get("identity_ai_unclear"),
                   "offers":len(offers), "detail_verified":sum(bool(o.get("verified_detail")) for o in offers),
                   "ui_search":nav.get("search_ui_submitted"),"ui_sort":nav.get("sort_ui_selected"),
+                  "failure_audit":{k:v for k,v in audit.items() if k in ("failure_stage","failure_type","initial_snapshot_failure")},
                   "cheapest":offers[:12]},ensure_ascii=False),flush=True)
               # Preserve first-party public listing context for the actual cheapest
               # card IDs. This does NOT establish price parity or permit invented data.
@@ -85,7 +93,13 @@ jobs:
                   "human_parity_verified":False
               },ensure_ascii=False,indent=2),encoding="utf-8")
               assert market.get("identity_ai_state")=="ready", "Real semantic assessment did not run"
-              assert offers and all(o.get("identity_verified_ai") for o in offers), "No AI-confirmed real offers"
+              assert offers and any(o.get("identity_verified_ai") for o in offers), "No AI-confirmed real offers"
+              assert all(o.get("identity_verified_ai") or (
+                  o.get("identity_evidence") in ("exact_title_model_and_specs","explicit_card_features")
+                  and mobile_cloud.strong_retail_listing_identity(query,{"title":o["title"]})
+              ) for o in offers), "Published offer lacks corroborated identity"
+              assert all(not mobile_cloud.sold_object_relation_conflict(query,o["title"])
+                         for o in offers), "Accessory or different sold object published"
               assert nav.get("search_query_typed") and nav.get("search_ui_submitted") and nav.get("sort_ui_selected"), "Live shopper UI not confirmed"
               assert any(o.get("verified_detail") and o.get("image_url") for o in offers), "No detail-confirmed price with image"
           asyncio.run(main())

@@ -158,6 +158,9 @@ def exact_product(query: str, title: str) -> bool:
     """Conservative deterministic match; only actual product pages may pass."""
     if not query or not title:
         return False
+    # The same sold-object relation gate applies before lexical or NLI matching.
+    if sold_object_relation_conflict(query,title):
+        return False
     if not capacities(query).issubset(capacities(title)):
         return False
     required={**physical_specs(query),**general_specs(query)}
@@ -806,6 +809,26 @@ async def run_browser_fallback(job,shop_id):
         state["best_verified"]=min((o["price"] for o in survivors if o.get("verified_detail")),default=0)
         if survivors:state["state"]="partial"
 
+def reconcile_listing_offer(offers, provisional, link, verdict, offer=None):
+    """Update an earlier observation when actual identity evidence arrives."""
+    old=provisional.get(link)
+    if verdict=="reject":
+        provisional.pop(link,None)
+        if old is not None and old in offers:
+            offers.remove(old)
+        return
+    if offer is None:return
+    if old is None:
+        provisional[link]=offer
+        offers.append(offer)
+    elif not old.get("verified_detail"):
+        old.update(offer)
+    elif verdict=="match":
+        old["identity_verified_ai"]=True
+        if not old.get("identity_evidence"):
+            old["identity_evidence"]="local_nli_and_card_evidence"
+
+
 def merge_market_offers(job,shop_id):
     from .retail_fast import days
     unique={}
@@ -819,7 +842,9 @@ def merge_market_offers(job,shop_id):
         prior=unique.get(key)
         # Prefer an independently verified observation, then a known date;
         # do not replace a complete fast observation with an unknown date.
-        score=lambda x:(x.get("delivery_days") is not None,bool(x.get("verified_detail")),-x.get("price",0))
+        score=lambda x:(x.get("delivery_days") is not None,bool(x.get("verified_detail")),
+                        -x.get("price",0),bool(x.get("identity_verified_ai")),
+                        x.get("identity_evidence") in ("exact_title_model_and_specs","explicit_card_features","local_nli_and_card_evidence","local_nli_and_detail_evidence"))
         if prior is None or score(o)>score(prior):unique[key]=o
     job["offers"][:]=[o for o in job["offers"] if o.get("market_id")!=shop_id]+list(unique.values())
 
@@ -1381,6 +1406,21 @@ def retail_listing_observer(job,shop_id,state,provisional, *, bounded=True,url_p
     return observe
 
 
+async def snapshot_with_recovery(engine,url,job):
+    listing=await engine.snapshot(url)
+    audit=listing.get("audit",{})
+    # Retry a transient browser exception once on a fresh page in the same
+    # context. Explicit denials or useful captured cards are not retried.
+    if (listing.get("state") in ("error","timeout") and not listing.get("links")
+            and audit.get("failure_stage")=="browser_snapshot"
+            and not audit.get("blocked_statuses")
+            and job.get("state")=="running"):
+        first=dict(audit)
+        listing=await engine.snapshot(url)
+        listing.setdefault("audit",{})["initial_snapshot_failure"]=first
+    return listing
+
+
 async def run_deep_market(job:dict,shop_id:str):
     market=SHOP_IDS[shop_id]
     identity_match=retail_exact_product if shop_id in ("wb","ym") else exact_product
@@ -1463,7 +1503,7 @@ async def run_deep_market(job:dict,shop_id:str):
             schedule_early(list(job.get("_fast_catalog_cards",{}).values()),job["query"],"public_catalog")
         failure_stage="listing"
         scan_started=time.monotonic()
-        listing = await engine.snapshot(url)
+        listing = await snapshot_with_recovery(engine,url,job)
         scan_seconds=round(time.monotonic()-scan_started,3)
         if early_task is not None:
             await asyncio.gather(early_task,return_exceptions=True)
@@ -1607,7 +1647,10 @@ async def run_deep_market(job:dict,shop_id:str):
             link=card["url"]
             verdict=decisions.get(link)
             structural=(shop_id in ("wb","ym") and verdict!="match" and strong_retail_listing_identity(job["query"],card))
-            if link in provisional or (verdict!="match" and not structural):
+            if verdict=="reject" and not structural:
+                reconcile_listing_offer(job["offers"],provisional,link,verdict)
+                return
+            if verdict!="match" and not structural:
                 return
             price=int(card.get("price") or 0)
             if price<=0 or card.get("source") not in ("dom","network","public_ssr"):
@@ -1626,8 +1669,7 @@ async def run_deep_market(job:dict,shop_id:str):
                    "detail_price":None,"detail_price_source":"",
                    "condition":str(card.get("price_condition",""))[:100],
                    "note":"Цена из карточки поисковой выдачи; подтверждения на странице товара нет"}
-            provisional[link]=offer
-            job["offers"].append(offer)
+            reconcile_listing_offer(job["offers"],provisional,link,"structural" if structural else verdict,offer)
             state["coverage_complete"]=False
             state["listing_only"]=len(provisional)
         identity_started=time.monotonic()
@@ -1688,6 +1730,11 @@ async def run_deep_market(job:dict,shop_id:str):
                         for card in batch:
                             publish_listing(card)
                         state["message"]=f"ИИ проверил {len(decisions)}; найдено {len(provisional)} предложений"
+                if fast_wb:
+                    for link,old in list(provisional.items()):
+                        if link not in decisions and not old.get("identity_verified_ai"):
+                            if old in job["offers"]:job["offers"].remove(old)
+                            provisional.pop(link,None)
                 state["identity_ai_state"] = "ready"
                 state["identity_ai_rejected"] = sum(v=="reject" for v in decisions.values())
                 state["identity_ai_unclear"] = sum(v=="unclear" for v in decisions.values())
@@ -1715,7 +1762,7 @@ async def run_deep_market(job:dict,shop_id:str):
         discount=policy.get("discount_percent",20)
         # Keep the timely-first priority through actual detail requests.
         # Unknown-date candidates are still inspected; late ones stay last.
-        candidates.sort(key=priority if shop_id in ("wb","ym") else
+        candidates.sort(key=(lambda c:(decisions.get(c["url"])=="reject",priority(c))) if shop_id in ("wb","ym") else
                         lambda c:(not bool(c.get("price")),c.get("price") or 10**12,c["url"]))
         state["detail_total"]=len(candidates)
         verified_timely=0
@@ -1826,7 +1873,7 @@ async def run_deep_market(job:dict,shop_id:str):
                         reused_details+=1
                         return detail_cache[url]
                     try:
-                        page=await asyncio.wait_for(engine.snapshot(url),timeout=10 if auto_retail else 30)
+                        page=await asyncio.wait_for(engine.snapshot(url),timeout=30 if auto_retail else 50)
                     except asyncio.TimeoutError:
                         return {"state":"error","diagnostic":"detail_timeout"}
                     if isinstance(page,dict):detail_cache[url]=page
@@ -2017,13 +2064,17 @@ async def run_deep_market(job:dict,shop_id:str):
                    and (dd:=days(c.get("delivery_hint"))) is not None and dd>max_days
                    and not semantic_identity._explicit_conflict(job["query"],str(c.get("context","")))
                    and (not semantic or decisions.get(c["url"])=="match" or
-                        strong_retail_listing_identity(job["query"],c))]
+                        (decisions.get(c["url"]) is not None and strong_retail_listing_identity(job["query"],c)))]
             if selection_search(job):
                 reference=selection_price_reference(job,max_days)
                 later=[c for c in later if selection_late_price_worth_showing(job,c.get("price"),selection_model_reference(job,c,max_days) or reference)]
             else:later=later[:1]
             for card in later:
                 observed=listing_offer(shop_id,card)
+                if semantic and decisions.get(card["url"])=="match":
+                    observed.update(identity_verified_ai=True,identity_evidence="local_nli_and_card_evidence")
+                elif semantic and strong_retail_listing_identity(job["query"],card):
+                    observed.update(identity_verified_ai=False,identity_evidence="exact_title_model_and_specs")
                 observed["note"]="Цена из выдачи; доставка позже заданного срока, карточка товара не проверена"
                 job["offers"].append(observed)
                 state["coverage_complete"]=False
