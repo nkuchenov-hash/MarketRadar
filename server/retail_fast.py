@@ -461,6 +461,8 @@ async def run_ozon_progressive(job,state,exact_product,legacy):
     import json
     import httpx
     endpoint=os.environ.get("MARKETRADAR_OZON_MCP_URL","").rstrip("/")
+    state.pop("failure_stage",None)
+    state.pop("failure_type",None)
     requested_kind=job.get("comparison_kind","model")
     supported=False
     try:
@@ -578,6 +580,9 @@ async def run_ozon_progressive(job,state,exact_product,legacy):
         state["audit"]["offers_accepted"]=len(ledger)
         state["audit"]["offer_rejections"]=dict(rejected)
         state["message"]="Найдено предложений: "+str(len(ledger)) if ledger else "Ozon не вернул предложений с подтверждённой датой и идентичностью"
+    worker_phases=("location_read","location_set","location_confirm","listing","detail")
+    worker_phase=None
+    stream_failure=None
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(125,connect=5),trust_env=False) as client:
             async with client.stream("POST",endpoint+"/search",headers={"Accept":"application/x-ndjson"},
@@ -595,7 +600,9 @@ async def run_ozon_progressive(job,state,exact_product,legacy):
                     if len(line)>2_000_000:raise ValueError("Oversized worker event")
                     event=json.loads(line)
                     kind=event.get("event")
-                    if kind=="scan":
+                    if kind=="progress" and event.get("phase") in worker_phases:
+                        worker_phase=event["phase"]
+                    elif kind=="scan":
                         state["candidates"]=state.get("candidates",0)+int(event.get("matches",0))
                     elif kind=="offer":
                         accept(event.get("offer"))
@@ -604,13 +611,20 @@ async def run_ozon_progressive(job,state,exact_product,legacy):
                         done=True
                         break
                     elif kind=="error":
+                        if event.get("phase") in worker_phases:
+                            worker_phase=event["phase"]
+                        stream_failure="worker_error"
                         raise RuntimeError("Ozon worker stream failed")
-                if not done:raise RuntimeError("Incomplete Ozon worker stream")
+                if not done:
+                    stream_failure="missing_completion"
+                    raise RuntimeError("Incomplete Ozon worker stream")
     except asyncio.CancelledError:raise
     except Exception as exc:
         state.update(state="partial" if ledger else "error",phase="done",
                      failure_type=type(exc).__name__,coverage_complete=False,
+                     failure_stage="ozon_"+(worker_phase or "stream"),
                      message="Поток Ozon прерван; сохранены найденные предложения" if ledger else "Ozon временно недоступен")
+        state["audit"]["stream_failure"]=stream_failure or type(exc).__name__
         job["errors"].append("Ozon stream: "+type(exc).__name__)
     finally:
         state["sidecar_response_seconds"]=round(time.monotonic()-start,3)

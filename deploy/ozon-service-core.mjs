@@ -94,9 +94,17 @@ export async function findOffers({query,alternateQuery,city,maxDays=3,lateRatio=
   // The storefront's own semantic ranking is useful. Keep the requested
   // features in its query; only the internal discovery gate is relaxed.
   const retrievalQuery=query;
+  emit({event:"progress",phase:"location_read"});
   let location=await api.getLocation();
-  if(city && canon(location?.city)!==canon(city)) {await api.setCity(city);location=await api.getLocation();}
-  if(city && canon(location?.city)!==canon(city)) throw new Error('Requested delivery city not confirmed');
+  if(city && canon(location?.city)!==canon(city)) {
+    emit({event:"progress",phase:"location_set"});
+    await api.setCity(city);
+    emit({event:"progress",phase:"location_confirm"});
+    location=await api.getLocation();
+    // The browser can return its old location while the store applies a change.
+    if(canon(location?.city)!==canon(city)) location=await api.getLocation();
+    if(canon(location?.city)!==canon(city)) throw new Error('Requested delivery city not confirmed');
+  }
   async function scan(label,opts) {
     try {
       emit({event:"progress",phase:"listing",label});
