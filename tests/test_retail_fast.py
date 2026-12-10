@@ -1,5 +1,8 @@
 import asyncio
 from datetime import date
+
+import pytest
+
 from server import retail_fast as r
 from server.mobile_cloud import exact_product
 from server.web_cloud import web_snapshot
@@ -424,7 +427,7 @@ def test_deep_delivery_priority_survives_identity_stage(monkeypatch):
         assert not any(x["verified_detail"] for x in job["offers"])
 
 
-def test_configured_auto_runs_two_independent_engines(monkeypatch):
+def test_configured_auto_streams_specialist_and_browser_offers(monkeypatch):
     from server import mobile_cloud
     monkeypatch.setenv("MARKETRADAR_WB_SPECIALIST_URL","http://test")
     url="https://www.wildberries.ru/catalog/100001/detail.aspx"
@@ -450,6 +453,9 @@ def test_configured_auto_runs_two_independent_engines(monkeypatch):
                 {"market_id":shop,"url":cheap,"price":11700,"delivery_days":2,"verified_detail":True},
             ]
             job["markets"][shop].update(state="partial",checked=2,audit={"source":"chromium"})
+        async def public(job,state,shop,match):
+            state.update(state="empty", audit={"source":"public_html"})
+        monkeypatch.setattr(r,"run_public_catalog",public)
         monkeypatch.setattr(r,"run_specialist",fast)
         monkeypatch.setattr(mobile_cloud,"run_deep_market",deep)
         job={"query":Q,"state":"running","offers":[other],"markets":{"wb":{}},"policy":{"search_mode":"auto","max_days":3},"errors":[]}
@@ -755,6 +761,127 @@ def test_ozon_progressive_offer_visible_before_final_event(monkeypatch):
             release.set()
             await asyncio.gather(task,return_exceptions=True)
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("upstream_status", [None, 403])
+def test_ozon_stream_failure_identifies_phase_without_leaking_worker_error(monkeypatch, upstream_status):
+    import json
+    import httpx
+    from server import mobile_cloud
+
+    monkeypatch.setenv("MARKETRADAR_OZON_MCP_URL", "http://worker")
+    monkeypatch.setattr(mobile_cloud, "query_model_available", lambda: False)
+    original = httpx.AsyncClient
+    attempts = []
+
+    def handler(request):
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"streaming": True})
+        attempts.append(request.url.path)
+        events = [{"event": "progress", "phase": "location_confirm"}]
+        if len(attempts) == 1:
+            event = {"event": "error", "phase": "location_confirm", "error": "private upstream details"}
+            if upstream_status is not None:
+                event["upstream_status"] = upstream_status
+            events.append(event)
+        return httpx.Response(200, headers={"content-type": "application/x-ndjson"},
+                              text="\n".join(json.dumps(event) for event in events))
+
+    async def blocked_catalog(job, state, shop, match):
+        state.update(state="blocked")
+
+    async def check():
+        job = {"id": "ozon-stream-retry", "query": Q, "state": "running",
+               "shops": ["ozon"], "markets": {"ozon": {}}, "offers": [], "errors": [], "policy": {}}
+        await mobile_cloud.run_job(job)
+        result = job["markets"]["ozon"]
+        assert job["state"] == "finished"
+        assert "private upstream details" not in json.dumps(job)
+        detail = result["audit"]["deep"]
+        if upstream_status == 403:
+            assert attempts == ["/search"]
+            assert result["state"] == "blocked"
+            assert result["audit"]["engine_states"] == {"fast": "blocked", "deep": "blocked"}
+            assert detail["upstream_http_status"] == 403
+            assert "first_attempt" not in detail
+            return
+        assert attempts == ["/search", "/search"]
+        assert result["state"] == "error"
+        assert result["audit"]["engine_states"] == {"fast": "blocked", "deep": "error"}
+        assert result["audit"]["engine_failure_stages"] == {"deep": "ozon_location_confirm"}
+        assert detail["stream_failure"] == "missing_completion"
+        assert detail["first_attempt"]["audit"]["stream_failure"] == "worker_error"
+        assert detail["first_attempt"]["sidecar_http_status"] == 200
+
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: original(transport=httpx.MockTransport(handler), **kw))
+    monkeypatch.setattr(r, "run_public_catalog", blocked_catalog)
+    asyncio.run(check())
+
+
+def test_equivalent_retail_title_preserves_identity_and_sold_object():
+    from server.mobile_cloud import equivalent_retail_title
+
+    cases = [
+        ("Лезвия Gillette ProGlide", "Кассеты Gillette ProGlide", "Кассеты Gillette Fusion ProGlide, 2 шт", True),
+        ("Лезвия Gillette ProGlide", "Кассеты Gillette ProGlide", "Станок Gillette Fusion ProGlide, в комплекте: кассеты", False),
+        ("Лезвия Gillette ProGlide", "Кассеты Gillette", "Кассеты Gillette Fusion5, 2 шт", False),
+        ("Лезвия Gillette ProGlide", "Gillette ProGlide", "Бритва Gillette ProGlide", False),
+        ("Лезвия Gillette ProGlide 4 шт", "Кассеты Gillette ProGlide 4 шт", "Кассеты Gillette Fusion ProGlide, 8 шт", False),
+        ("Чашка Villeroy NewWave 300 мл", "Кружка Villeroy NewWave 300 мл", "Кружка Villeroy NewWave 300 мл", True),
+        ("Чашка Villeroy NewWave 300 мл", "Кружка Villeroy NewWave 300 мл", "Кружка Villeroy NewWave 250 мл", False),
+        ("Картридж Epson T6641", "Кассета Epson T6641", "Принтер Epson T6641, в комплекте: кассета", False),
+        ("Пины для кроксов", "Пины для обуви", "Пины для обуви", False),
+    ]
+    for query, equivalent, title, expected in cases:
+        assert equivalent_retail_title(query, equivalent, title) == expected, (query, equivalent, title)
+
+
+def test_ozon_model_rewrite_recovers_requested_item_in_product_offer(monkeypatch):
+    import json
+    import httpx
+    from server import mobile_cloud
+
+    query = "Лезвия Gillette ProGlide"
+    equivalent = "Кассеты Gillette ProGlide"
+    monkeypatch.setenv("MARKETRADAR_OZON_MCP_URL", "http://worker")
+    original = httpx.AsyncClient
+    queries = []
+
+    async def equivalent_phrases(original_query):
+        assert original_query == query
+        return [equivalent]
+
+    def handler(request):
+        if request.url.path == "/health":
+            return httpx.Response(200, json={"streaming": True, "comparisonKinds": ["selection"]})
+        phrase = json.loads(request.content)["query"]
+        queries.append(phrase)
+        offers = []
+        if phrase == equivalent:
+            delivery = {"days": 1, "fee": 0, "date": "завтра"}
+            offers = [
+                {"name": "Cменные кассеты Gillette Fusion ProGlide для мужской бритвы, 2 шт, с 5 лезвиями, с точным триммером",
+                 "url": "https://www.ozon.ru/product/760895055/",
+                 "price": 1925, "delivery": delivery},
+                {"name": "Бритва Gillette Fusion ProGlide, в комплекте: кассеты", "url": "https://www.ozon.ru/product/667138316/",
+                 "price": 989, "delivery": delivery},
+            ]
+        events = [{"event": "offer", "offer": offer} for offer in offers]
+        events.append({"event": "done", "result": {"offers": offers, "audit": {"comparisonKind": "selection"}}})
+        return httpx.Response(200, headers={"content-type": "application/x-ndjson"},
+                              text="\n".join(json.dumps(event) for event in events))
+
+    monkeypatch.setattr(mobile_cloud, "alternate_search_phrases", equivalent_phrases)
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: original(transport=httpx.MockTransport(handler), **kw))
+    state = {}
+    job = {"query": query, "state": "running", "markets": {"ozon": state}, "offers": [], "errors": [],
+           "comparison_kind": "selection", "policy": {"max_days": 3}}
+    asyncio.run(mobile_cloud.run_market(job, "ozon"))
+
+    assert queries == [query, equivalent]
+    assert [offer["price"] for offer in job["offers"]] == [1925]
+    assert state["audit"]["identity_query"] == query
+    assert state["audit"]["offer_rejections"] == {"identity": 1}
 
 
 def test_product_category_required_before_global_price_cutoff():

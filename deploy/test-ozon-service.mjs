@@ -13,6 +13,20 @@ assert.equal(deliveryDays("1 декабря","2026-11-25"),6);
 assert.equal(deliveryDays("С 26 ноября","2026-11-25"),null);
 assert.equal(deliveryDays("2 января","2026-12-30"),3);
 const listing=(sku,price,name=q)=>({sku,price,name});
+const locations=["Москва","Москва","Санкт-Петербург"];
+const locationEvents=[];
+const resolveLocation={
+  getLocation:async()=>({city:locations.shift()}),
+  setCity:async city=>{assert.equal(city,"Санкт-Петербург")},
+  search:async()=>{assert.equal(locations.length,0);return {items:[]}}
+};
+await findOffers({query:q,city:"Санкт-Петербург"},resolveLocation,event=>locationEvents.push(event));
+assert.deepEqual(locationEvents.slice(0,3).map(event=>event.phase),["location_read","location_set","location_confirm"]);
+await assert.rejects(findOffers({query:q,city:"Санкт-Петербург"},{
+  ...resolveLocation,
+  getLocation:async()=>({city:"Москва"}),
+  search:async()=>assert.fail("The worker must confirm the requested city before searching")
+}),{message:"Requested delivery city not confirmed"});
 const call=[];
 const api={
   getLocation:async()=>({city:"Санкт-Петербург"}),
