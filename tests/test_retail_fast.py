@@ -1,5 +1,8 @@
 import asyncio
 from datetime import date
+
+import pytest
+
 from server import retail_fast as r
 from server.mobile_cloud import exact_product
 from server.web_cloud import web_snapshot
@@ -760,7 +763,8 @@ def test_ozon_progressive_offer_visible_before_final_event(monkeypatch):
     asyncio.run(check())
 
 
-def test_ozon_stream_failure_identifies_phase_without_leaking_worker_error(monkeypatch):
+@pytest.mark.parametrize("upstream_status", [None, 403])
+def test_ozon_stream_failure_identifies_phase_without_leaking_worker_error(monkeypatch, upstream_status):
     import json
     import httpx
     from server import mobile_cloud
@@ -776,7 +780,10 @@ def test_ozon_stream_failure_identifies_phase_without_leaking_worker_error(monke
         attempts.append(request.url.path)
         events = [{"event": "progress", "phase": "location_confirm"}]
         if len(attempts) == 1:
-            events.append({"event": "error", "phase": "location_confirm", "error": "private upstream details"})
+            event = {"event": "error", "phase": "location_confirm", "error": "private upstream details"}
+            if upstream_status is not None:
+                event["upstream_status"] = upstream_status
+            events.append(event)
         return httpx.Response(200, headers={"content-type": "application/x-ndjson"},
                               text="\n".join(json.dumps(event) for event in events))
 
@@ -788,16 +795,23 @@ def test_ozon_stream_failure_identifies_phase_without_leaking_worker_error(monke
                "shops": ["ozon"], "markets": {"ozon": {}}, "offers": [], "errors": [], "policy": {}}
         await mobile_cloud.run_job(job)
         result = job["markets"]["ozon"]
-        assert attempts == ["/search", "/search"]
         assert job["state"] == "finished"
+        assert "private upstream details" not in json.dumps(job)
+        detail = result["audit"]["deep"]
+        if upstream_status == 403:
+            assert attempts == ["/search"]
+            assert result["state"] == "blocked"
+            assert result["audit"]["engine_states"] == {"fast": "blocked", "deep": "blocked"}
+            assert detail["upstream_http_status"] == 403
+            assert "first_attempt" not in detail
+            return
+        assert attempts == ["/search", "/search"]
         assert result["state"] == "error"
         assert result["audit"]["engine_states"] == {"fast": "blocked", "deep": "error"}
         assert result["audit"]["engine_failure_stages"] == {"deep": "ozon_location_confirm"}
-        detail = result["audit"]["deep"]
         assert detail["stream_failure"] == "missing_completion"
         assert detail["first_attempt"]["audit"]["stream_failure"] == "worker_error"
         assert detail["first_attempt"]["sidecar_http_status"] == 200
-        assert "private upstream details" not in json.dumps(job)
 
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: original(transport=httpx.MockTransport(handler), **kw))
     monkeypatch.setattr(r, "run_public_catalog", blocked_catalog)

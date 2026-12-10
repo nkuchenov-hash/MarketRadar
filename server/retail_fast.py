@@ -613,6 +613,13 @@ async def run_ozon_progressive(job,state,exact_product,legacy):
                     elif kind=="error":
                         if event.get("phase") in worker_phases:
                             worker_phase=event["phase"]
+                        if event.get("upstream_status")==403:
+                            state.update(state="partial" if ledger else "blocked",phase="done",
+                                         failure_type="upstream_access_denied",coverage_complete=False,
+                                         failure_stage="ozon_"+(worker_phase or "stream"),
+                                         message="Ozon ограничил дальнейшую проверку" if ledger else "Ozon ограничил доступ к выдаче")
+                            state["audit"]["upstream_http_status"]=403
+                            return
                         stream_failure="worker_error"
                         raise RuntimeError("Ozon worker stream failed")
                 if not done:

@@ -40,6 +40,10 @@ const server=http.createServer(async(req,res)=>{
   }catch(e){
     console.error("Ozon search failed during",phase,e);
     const error={error:"upstream search failed",phase};
+    // Preserve an explicit storefront refusal without publishing upstream text.
+    if(e?.status===403 || e?.statusCode===403 || /^Ozon returned HTTP 403\b/.test(e?.message??"")) {
+      error.upstream_status=403;
+    }
     if(res.headersSent){if(!res.destroyed)res.end(JSON.stringify({event:"error",...error})+"\n");}
     else reply(502,error);
   }
