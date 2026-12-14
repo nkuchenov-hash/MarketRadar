@@ -76,3 +76,23 @@ def test_identity_opt_in_dispatches_without_local_model(monkeypatch):
     monkeypatch.setattr(gi,"assess",cloud)
     monkeypatch.setattr(semantic_identity,"_scores",lambda *a:pytest.fail("Local fallback used"))
     assert asyncio.run(semantic_identity.assess("test",[{},{}]))==["reject","unclear"]
+
+
+@pytest.mark.parametrize("returned,accepted",[
+    ("GigaChat-4-37B-A4B:4.0.20.11",True),
+    ("GigaChat-4-708B-A41B:4.0.20.11",False),
+    ("GigaChat-4-37B-A4B:unverified",False),
+])
+def test_versioned_model_identity(returned,accepted):
+    def handler(req):
+        body=response(req).json()
+        body["model"]=returned
+        return httpx.Response(200,json=body)
+    async def run():
+        model=gi.PersonalIdentity("secret",transport=httpx.MockTransport(handler))
+        if accepted:
+            assert await model.assess("test",[{"title":"a"}])==["match"]
+        else:
+            with pytest.raises(gi.IdentityUnavailable,match="Unexpected response model"):
+                await model.assess("test",[{"title":"a"}])
+    asyncio.run(run())
