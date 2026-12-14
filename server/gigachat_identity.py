@@ -156,8 +156,11 @@ class PersonalIdentity:
                             if len(r.content)>2_000_000:
                                 raise IdentityUnavailable("Unexpected response size")
                             obj=r.json()
-                            if obj.get("model")!=self.model:
-                                returned=obj.get("model")
+                            returned=obj.get("model")
+                            # AI Studio appends a numeric release suffix, e.g.
+                            # GigaChat-4-37B-A4B:4.0.20.11. Only the exact
+                            # requested family or its versioned ID is allowed.
+                            if not isinstance(returned,str) or not re.fullmatch(re.escape(self.model)+r"(?::[0-9]+(?:\.[0-9]+){1,6})?",returned):
                                 label=returned if isinstance(returned,str) and re.fullmatch(r"[a-zA-Z0-9._:/-]{1,100}",returned) else "missing or invalid"
                                 raise IdentityUnavailable("Unexpected response model: "+label)
                             usage=obj.get("usage") or {}
