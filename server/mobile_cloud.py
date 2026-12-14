@@ -1900,7 +1900,20 @@ async def run_deep_market(job:dict,shop_id:str):
                             detail_verdicts = await semantic_identity.assess(
                                 job["query"], [detail_card])
                             verdict = detail_verdicts[0] if detail_verdicts else "unclear"
-                    structural_listing=(shop_id in ("wb","ym") and verdict not in ("match","reject") and strong_retail_listing_identity(job["query"],detail_card if detail_identity_seen else candidate))
+                    # A previously incomplete listing can gain independent,
+                    # complete identity evidence from a real product heading.
+                    # Without descriptive text, NLI cannot independently veto
+                    # that newly observed structure. Never use this recovery
+                    # for a matching listing with contradictory descriptions.
+                    recovered_identity = (
+                        verdict=="reject" and detail_identity_seen and detail_match
+                        and not listing_match and not str(candidate.get("context") or "").strip()
+                        and not detail_card["context"].strip()
+                        and bool(page.get("primary_price"))
+                        and strong_retail_listing_identity(job["query"],detail_card))
+                    structural_listing=(shop_id in ("wb","ym") and
+                        (recovered_identity or (verdict not in ("match","reject") and
+                        strong_retail_listing_identity(job["query"],detail_card if detail_identity_seen else candidate))))
                     if verdict != "match" and not structural_listing:
                         # Explicitly contradictory detail evidence must retract
                         # the provisional offer; mere missing detail must not.
