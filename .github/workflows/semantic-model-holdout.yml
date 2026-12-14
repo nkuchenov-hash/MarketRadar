@@ -1,0 +1,74 @@
+name: Semantic model cross-category holdout
+on:
+  pull_request:
+    paths:
+      - server/semantic_identity.py
+      - .github/workflows/semantic-model-holdout.yml
+permissions:
+  contents: read
+jobs:
+  actual-model:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt 'onnxruntime==1.31.1' 'tokenizers==0.22.1' 'numpy<3'
+      - name: Fetch pinned production model and compare real decisions
+        env:
+          CLOUD_SEMANTIC_MODEL_DIR: /tmp/identity-model
+        run: |
+          set -euo pipefail
+          mkdir -p "$CLOUD_SEMANTIC_MODEL_DIR"
+          model=https://huggingface.co/onnx-community/multilingual-MiniLMv2-L6-mnli-xnli-ONNX/resolve/ca5daf3
+          curl --fail --location --retry 2 --max-time 180 "$model/onnx/model_quantized.onnx" -o "$CLOUD_SEMANTIC_MODEL_DIR/model.onnx"
+          curl --fail --location --retry 2 --max-time 60 "$model/tokenizer.json" -o "$CLOUD_SEMANTIC_MODEL_DIR/tokenizer.json"
+          git show HEAD^1:server/semantic_identity.py > server/_baseline_semantic_probe.py
+          python - <<'PY'
+          import json, time
+          from server import semantic_identity as candidate
+          from server import _baseline_semantic_probe as baseline
+          # Fixed synthetic examples, not retailer listings. Neither search
+          # transport, price parity nor real marketplace coverage is tested.
+          cases = [
+              ("Bosch GSB 13 RE", "Дрель Bosch GSB 13 RE", "Ударная электрическая дрель с патроном.", True),
+              ("Bosch GSB 13 RE", "Bosch GSB 13 RE", "Продаётся только патрон для дрели, без самой дрели.", False),
+              ("Canon LP-E17", "Аккумулятор Canon LP-E17", "Оригинальный литий-ионный аккумулятор.", True),
+              ("Canon LP-E17", "Canon LP-E17", "Зарядное устройство; аккумулятор не входит в комплект.", False),
+              ("Samsung SSD 990 Pro 2TB", "Samsung SSD 990 Pro 2TB", "Внутренний твердотельный накопитель 2 ТБ.", True),
+              ("Samsung SSD 990 Pro 2TB", "Samsung SSD 990 Pro 1TB", "Твердотельный накопитель 1 ТБ.", False),
+              ("Brita Maxtra Pro", "Фильтр Brita Maxtra Pro", "Сменный картридж для фильтрации воды.", True),
+              ("Brita Maxtra Pro", "Brita Maxtra Pro", "Пустая упаковка, без фильтрующего элемента.", False),
+              ("Philips HD9350", "Электрочайник Philips HD9350", "Чайник из нержавеющей стали, 1,7 л.", True),
+              ("Philips HD9350", "Philips HD9350", "Только подставка с проводом, чайник не продаётся.", False),
+              ("Kingston Fury 16GB", "Kingston Fury 16GB", "Модуль оперативной памяти 16 ГБ.", True),
+              ("Kingston Fury 16GB", "Kingston Fury 8GB", "Модуль оперативной памяти 8 ГБ.", False),
+          ]
+          counts = {name: {"tp": 0, "fp": 0, "fn": 0, "tn": 0, "unclear": 0}
+                    for name in ("baseline", "candidate")}
+          for query, title, context, expected in cases:
+              card = {"title": title, "context": context}
+              t = time.monotonic()
+              scores = candidate._scores(query, [card])[0]
+              row = {"query": query, "title": title, "context": context,
+                     "expected_match": expected, "scores": scores,
+                     "inference_seconds": round(time.monotonic() - t, 3)}
+              for name, module in (("baseline", baseline), ("candidate", candidate)):
+                  verdict = module._decide(query, card, scores)
+                  row[name] = verdict
+                  result = verdict == "match"
+                  counts[name]["tp" if expected and result else "fn" if expected
+                               else "fp" if result else "tn"] += 1
+                  counts[name]["unclear"] += verdict == "unclear"
+              print(json.dumps(row, ensure_ascii=False), flush=True)
+          print("HOLDOUT RESULTS", json.dumps(counts), flush=True)
+          # An unclear verdict must not silently count as a recovered true
+          # positive. A model change needs positive coverage as well as precision.
+          assert counts["candidate"]["fp"] == 0, "Candidate accepted a negative holdout"
+          assert counts["candidate"]["tp"] == sum(x[3] for x in cases), "Candidate missed a positive holdout"
+          PY
