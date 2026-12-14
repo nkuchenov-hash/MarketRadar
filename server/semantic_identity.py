@@ -162,6 +162,11 @@ async def assess(query: str, cards: list[dict]) -> list[str]:
     """
     if not cards:
         return []
+    from . import gigachat_identity
+    if gigachat_identity.requested():
+        # Experimental personal-test mode: never silently promote weak local
+        # evidence on cloud failure. The caller must report incomplete results.
+        return await gigachat_identity.assess(query, cards)
     scores = await asyncio.to_thread(_scores, query, cards)
     if len(scores) != len(cards):
         raise RuntimeError("Missing semantic decisions")
