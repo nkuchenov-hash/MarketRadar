@@ -2,7 +2,7 @@ name: GigaChat production adapter holdout
 on:
   push:
     branches: [feature/gigachat-identity]
-    paths: [.github/workflows/gigachat-adapter-holdout.yml]
+    paths: [.github/workflows/gigachat-adapter-holdout.yml, server/gigachat_identity.py]
 permissions:
   contents: read
 jobs:
