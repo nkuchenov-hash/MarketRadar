@@ -1,0 +1,40 @@
+name: Budget-capped Cloud.ru product model test
+on:
+  pull_request:
+    types: [labeled]
+permissions:
+  contents: read
+jobs:
+  cloud:
+    if: github.event.label.name == 'authorized-cloud-budget-test' && github.event.pull_request.head.ref == 'research/product-relevance-benchmark' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.number == 21
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    concurrency:
+      group: authorized-cloud-budget-test
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install httpx
+      - name: Explicitly approved capped-key test (no retries)
+        env:
+          CLOUD_RU_BENCHMARK_KEY: ${{ secrets.CLOUD_RU_BENCHMARK_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$CLOUD_RU_BENCHMARK_KEY" ]]; then
+            echo "Missing separately budget-capped benchmark key. No model request sent."
+            exit 1
+          fi
+          # Each model receives at most one ruble in conservatively reserved
+          # cost. Both rates below are ceilings, not actual billed prices.
+          # Reconcile the provider billing separately; never retry a failure.
+          for model in openai/gpt-oss-20b openai/gpt-oss-120b; do
+            python -m research.cloud_budget_probe --model "$model" \
+              --input-rub-per-million 20 --output-rub-per-million 80 \
+              --budget-rub 1 --allow-paid --confirm-provider-key-budget
+          done
