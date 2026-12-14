@@ -1607,6 +1607,11 @@ async def run_deep_market(job:dict,shop_id:str):
             link=card["url"]
             verdict=decisions.get(link)
             structural=(shop_id in ("wb","ym") and verdict!="match" and strong_retail_listing_identity(job["query"],card))
+            if verdict=="reject":
+                old=provisional.pop(link,None)
+                if old in job["offers"]:job["offers"].remove(old)
+                state["listing_only"]=len(provisional)
+                return
             if link in provisional or (verdict!="match" and not structural):
                 return
             price=int(card.get("price") or 0)
@@ -1895,12 +1900,24 @@ async def run_deep_market(job:dict,shop_id:str):
                             detail_verdicts = await semantic_identity.assess(
                                 job["query"], [detail_card])
                             verdict = detail_verdicts[0] if detail_verdicts else "unclear"
-                    structural_listing=(shop_id in ("wb","ym") and verdict!="match" and strong_retail_listing_identity(job["query"],detail_card if detail_identity_seen else candidate))
+                    # A previously incomplete listing can gain independent,
+                    # complete identity evidence from a real product heading.
+                    # Without descriptive text, NLI cannot independently veto
+                    # that newly observed structure. Never use this recovery
+                    # for a matching listing with contradictory descriptions.
+                    recovered_identity = (
+                        verdict=="reject" and detail_identity_seen and detail_match
+                        and not listing_match and not str(candidate.get("context") or "").strip()
+                        and not detail_card["context"].strip()
+                        and bool(page.get("primary_price"))
+                        and strong_retail_listing_identity(job["query"],detail_card))
+                    structural_listing=(shop_id in ("wb","ym") and
+                        (recovered_identity or (verdict not in ("match","reject") and
+                        strong_retail_listing_identity(job["query"],detail_card if detail_identity_seen else candidate))))
                     if verdict != "match" and not structural_listing:
                         # Explicitly contradictory detail evidence must retract
                         # the provisional offer; mere missing detail must not.
-                        if (fast_wb or stream_retail) and detail_identity_seen and verdict=="reject" and (
-                            shop_id!="wb" or retail_identity_evidence(job["query"],detail_title)=="conflict"):
+                        if verdict=="reject":
                             old=provisional.pop(candidate["url"],None)
                             if old in job["offers"]:job["offers"].remove(old)
                         state["coverage_complete"] = False
@@ -2016,8 +2033,8 @@ async def run_deep_market(job:dict,shop_id:str):
                    if c["url"] not in attempted_urls and c["url"] not in existing
                    and (dd:=days(c.get("delivery_hint"))) is not None and dd>max_days
                    and not semantic_identity._explicit_conflict(job["query"],str(c.get("context","")))
-                   and (not semantic or decisions.get(c["url"])=="match" or
-                        strong_retail_listing_identity(job["query"],c))]
+                   and (not semantic or (decisions.get(c["url"])!="reject" and
+                        (decisions.get(c["url"])=="match" or strong_retail_listing_identity(job["query"],c))))]
             if selection_search(job):
                 reference=selection_price_reference(job,max_days)
                 later=[c for c in later if selection_late_price_worth_showing(job,c.get("price"),selection_model_reference(job,c,max_days) or reference)]
