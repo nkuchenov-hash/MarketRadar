@@ -157,7 +157,9 @@ class PersonalIdentity:
                                 raise IdentityUnavailable("Unexpected response size")
                             obj=r.json()
                             if obj.get("model")!=self.model:
-                                raise IdentityUnavailable("Unexpected response model")
+                                returned=obj.get("model")
+                                label=returned if isinstance(returned,str) and re.fullmatch(r"[a-zA-Z0-9._:/-]{1,100}",returned) else "missing or invalid"
+                                raise IdentityUnavailable("Unexpected response model: "+label)
                             usage=obj.get("usage") or {}
                             n=usage.get("total_tokens")
                             if type(n) is not int or n<0 or n>reserved:
