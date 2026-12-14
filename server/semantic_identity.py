@@ -78,78 +78,48 @@ def _scores(query: str, cards: list[dict]):
     return out
 
 
-# NLI is a small general-language classifier, not an authority on SKU identity.
-# Explicit descriptions of what is (or is not) sold outrank its probabilities.
-# Scope these patterns to negative sale/contents statements, not incidental
-# mentions of compatible accessories or accessories included with a product.
-_ACCESSORY = (
-    r"чех[оа]л[а-я]*|климатическ[а-я]*\s+модул[а-яь]*|"
-    r"кронштейн[а-я]*|держател[а-яь]*|креплен[а-я]*|подставк[а-я]*|"
-    r"накладк[а-я]*|кабел[а-яь]*|адаптер[а-я]*|корпус[а-я]*|"
-    r"блок[а-я]*\s+питания|запчаст[а-яь]*|аксессуар[а-я]*"
-)
-
-
+# The classifier is not an authority on SKU identity. A literal heading is
+# structural evidence, but can also name an item the seller does not include.
+# Explicit exclusion grammar applies to the actual query, never a named SKU.
 def _explicit_conflict(query: str, context: str) -> bool:
     from .core import normalize
-    q = normalize(query)
-    s = normalize(context)
-    if re.search(_ACCESSORY, q):
-        return False  # user is looking for the accessory itself
-    if re.search(r"(?:только|прода[её]тся|в комплекте только)\s+(?:" + _ACCESSORY + r")\b", s):
-        return True
-    if re.search(
-        r"(?:без\s+(?:умной\s+)?колонки|колонка\s+не\s+входит\s+в\s+комплект|"
-        r"без\s+(?:самого\s+)?устройства|устройство\s+не\s+входит\s+в\s+комплект|"
-        r"не\s+является\s+(?:умной\s+)?колонкой|"
-        r"макет\s+колонки|муляж\s+колонки)", s
-    ):
-        # Don't apply speaker-specific text to unrelated searches.
-        return bool(re.search(r"станци[яию]|колонк[аиу]|speaker|устройств[оа]",q))
-    return False
-
-
-def _direct_identity(query: str, title: str, context: str) -> bool:
-    from .core import normalize
-    from .mobile_cloud import exact_product
-    q, t, c = map(normalize, (query, title, context))
-    if not exact_product(query,title):
+    target = normalize(query)
+    if not target:
         return False
-    # An explicit full requested model in the actual heading is independent
-    # structural evidence, unlike matching a fraction of query words.
-    literal = f" {q} " in f" {t} "
-    # The manufacturer can be omitted in a complete WB heading. A station
-    # with the correct edition AND explicitly stated speaker product type
-    # is a corroborated identity, not a generic similarity score.
-    speaker = ("яндекс станция мини 3 про" in q and
-               bool(re.search(r"(?:станция\s+мини\s+3\s+про|yndx\s*00059)",t)) and
-               bool(re.search(r"умная\s+колонка|умной\s+колонки|smart\s+speaker",
-                              t+" "+c)))
-    return literal or speaker
+    s = normalize(context)
+    target = r"\b" + re.escape(target) + r"\b"
+    return bool(re.search(
+        r"(?:\bбез\s+" + target + r"|" +
+        target + r"\s+не\s+(?:входит|включен[ао]?|поставляется)|" +
+        r"\bне\s+является\s+" + target + r")", s))
+
+
+def _positive(same: float, accessory: float, different: float) -> bool:
+    return same >= .20 and same - accessory >= .12 and same - different >= .10
+
+
+def _conflicting(same: float, accessory: float, different: float) -> bool:
+    return max(accessory, different) >= same + .12
 
 
 def _decide(query: str, card: dict, scores: tuple[float, ...]) -> str:
+    from .core import normalize
     from .mobile_cloud import exact_product
-    title, context = str(card.get("title","")), str(card.get("context",""))
-    if not exact_product(query,title):
+    title, context = str(card.get("title", "")), str(card.get("context", ""))
+    if not exact_product(query, title):
         return "reject"
-    if _explicit_conflict(query,context):
+    if _explicit_conflict(query, context):
         return "reject"
     ts, ta, td, cs, ca, cd = scores
-    # NLI may be wrong even on a full literal model name. Preserve direct
-    # identity evidence, unless the description explicitly contradicts it.
-    # If contextual NLI signals a different product with no positive
-    # corroboration beyond the title, require more information instead.
-    if _direct_identity(query,title,context):
-        if ca >= cs + .12 or cd >= cs + .12:
-            from .core import normalize
-            c=normalize(context)
-            if not re.search(r"умная\s+колонка|умной\s+колонки|smart\s+speaker",c):
-                if not (ts >= .20 and ts-ta >= .12 and ts-td >= .10):
-                    return "unclear"
-        return "match"
-    if (ts >= .20 and ts-ta >= .12 and ts-td >= .10 and
-        ca < cs + .12 and cd < cs + .12):
+    q, t = normalize(query), normalize(title)
+    literal = bool(q and f" {q} " in f" {t} ")
+    title_positive = _positive(ts, ta, td)
+    context_positive = _positive(cs, ca, cd)
+    # Disagreement requires better evidence. Neither a literal name nor a
+    # product-specific phrase may override contradictory classifier evidence.
+    if _conflicting(ts, ta, td) or _conflicting(cs, ca, cd):
+        return "unclear"
+    if title_positive or (literal and context_positive):
         return "match"
     return "unclear"
 
