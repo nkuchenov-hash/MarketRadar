@@ -57,7 +57,7 @@ mapping={f:"/app/server/"+f for f in ("retail_fast.py","web_cloud.py","public_ht
 mapping.update({f:"/app/web/"+f for f in ("index.html","app.js","style.css")})
 lines=s.splitlines()
 idx=[i for i,line in enumerate(lines) if any(line.strip().endswith(":"+target+":ro") for target in mapping.values())]
-assert len(idx)==10 and idx==list(range(idx[0],idx[0]+len(idx))) or len(idx)==10,"Unexpected existing application mounts"
+assert len(idx)==10,"Unexpected existing application mounts"
 assert all(sum(line.strip().endswith(":"+target+":ro") for line in lines)==1 for name,target in mapping.items() if name not in ("semantic_identity.py","gigachat_identity.py","publication_identity.py")),"Unexpected existing application mount list"
 first=idx[0]
 lines=[line for i,line in enumerate(lines) if i not in idx]
@@ -71,7 +71,9 @@ rollback(){
   trap - ERR
   if ((changed)); then
     cp -p "$live/previous.override.yml" "$override"
-    "${compose[@]}" up -d --no-build --pull never --no-deps --force-recreate backend || true
+    if ! "${compose[@]}" up -d --no-build --pull never --no-deps --force-recreate backend; then
+      echo "WARNING: rollback restart failed; previous overlay restored; administrator check required" >&2
+    fi
   fi
   if ((created)); then
     rm -f "$helper" "$secret_dir/credentials"

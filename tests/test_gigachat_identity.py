@@ -129,3 +129,17 @@ def test_personal_context_isolated_from_other_tasks(monkeypatch):
         assert await asyncio.gather(private(),public())==[True,False]
         assert not gi.active()
     asyncio.run(run())
+
+
+def test_file_credentials_read_without_environment_secret(tmp_path,monkeypatch):
+    monkeypatch.delenv("GIGACHAT_CREDENTIALS",raising=False)
+    path=tmp_path/"credentials"
+    monkeypatch.setenv("MARKETRADAR_GIGACHAT_KEY_FILE",str(path))
+    assert not gi.key_ready()
+    path.write_text("")
+    assert not gi.key_ready()
+    path.write_text("test-only-value")
+    assert gi.key_ready()
+    assert gi._credential()=="test-only-value"
+    path.write_text("bad\nvalue")
+    assert not gi.key_ready()
