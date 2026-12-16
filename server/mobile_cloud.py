@@ -2227,11 +2227,14 @@ def personal_publication_view(job):
     details=job.get("_detail_cache",{})
     result=[]
     evidence_cards={}
+    diagnostics={}
     cutoff=job.get("policy",{}).get("max_days",3)
     for shop in job.get("shops",SHOP_IDS):
         pool=[]
+        stats=diagnostics[shop]={"observed":0,"missing_price_or_date":0,"changed_detail":0,"eligible":0,"selected":0}
         for key in raw.keys()|observed.keys():
             if key[0]!=shop:continue
+            stats["observed"]+=1
             listing=observed.get(key,{})
             existing=raw.get(key)
             if not existing and not listing:continue
@@ -2239,7 +2242,9 @@ def personal_publication_view(job):
             title=str(source.get("title") or "").strip()
             p=amount(source.get("price"))
             d=source.get("delivery_days")
-            if not title or not p or type(d) is not int or d<0:continue
+            if not title or not p or type(d) is not int or d<0:
+                stats["missing_price_or_date"]+=1
+                continue
             if not existing and not listing.get("identity_status")=="unresolved":continue
             context=str(listing.get("_identity_context") or "") if listing.get("title")==title else ""
             page=details.get(shop,{}).get(key[1],{})
@@ -2249,11 +2254,13 @@ def personal_publication_view(job):
                     if normalize(heading)!=normalize(title):
                         # A changed detail title needs its own price/identity
                         # observation; do not graft it onto a listing price.
+                        stats["changed_detail"]+=1
                         continue
                     detail_p=amount(page.get("primary_price"))
                     detail_days=days(page.get("detail_delivery"))
-                    if detail_p and detail_p!=p:continue
-                    if detail_days is not None and detail_days!=d:continue
+                    if (detail_p and detail_p!=p) or (detail_days is not None and detail_days!=d):
+                        stats["changed_detail"]+=1
+                        continue
                     context=(str(page.get("detail_text") or page.get("text") or "")[:1800] or context)
             if existing:
                 candidate=dict(existing)
@@ -2273,27 +2280,75 @@ def personal_publication_view(job):
             rank=listing.get("_rank",0)
             pool.append((candidate,rank))
         pool.sort(key=lambda pair:(pair[0]["delivery_days"]>cutoff,-pair[1],pair[0]["price"],not pair[0].get("verified_detail"),pair[0]["url"]))
+        stats["eligible"]=len(pool)
+        stats["selected"]=min(len(pool),PERSONAL_CANDIDATES_PER_MARKET)
         result.extend(o for o,_ in pool[:PERSONAL_CANDIDATES_PER_MARKET])
-    return {**job,"offers":result,"_observed_catalog":evidence_cards}
+    return {**job,"offers":result,"_observed_catalog":evidence_cards,"_personal_candidate_diagnostics":diagnostics}
+
+def personal_failure_code(exc):
+    # Provider messages are mapped to fixed diagnostics, never published raw.
+    if isinstance(exc,gigachat_identity.IdentityUnavailable):
+        message=str(exc)
+        for prefix,code in (
+            ("GigaChat HTTP 401","Authorization401"),
+            ("GigaChat HTTP 403","Authorization403"),
+            ("GigaChat HTTP 429","RateLimit429"),
+            ("GigaChat HTTP 5","Provider5xx"),
+            ("Personal-test request budget exhausted","LocalBudgetExhausted"),
+            ("Missing credentials","MissingCredentials"),
+            ("Unexpected response model","UnexpectedModel"),
+            ("Incomplete completion","OutputTruncated"),
+            ("Invalid or incomplete decisions","MalformedDecisions"),
+            ("Invalid or unavailable GigaChat response","TransportOrResponseError"),
+            ("Missing or excessive token usage","TokenUsageInvalid"),
+        ):
+            if message.startswith(prefix):return code
+        return "IdentityUnavailable"
+    return "UnexpectedClassifierError"
 
 async def run_personal_publication(job,discovery_done):
-    job.setdefault("_publication_identity",{})
+    ledger=job.setdefault("_publication_identity",{})
     calls=0
+    waiting_since=None
+    audit=job.setdefault("timings",{}).setdefault("identity_publication",{})
     while not job.get("_publication_identity_error"):
         if not discovery_done.is_set():
-            await asyncio.sleep(.75)
+            await asyncio.sleep(.25)
         view=personal_publication_view(job)
-        if not publication_identity.pending(view):
+        batch=publication_identity.pending(view)
+        if not batch:
+            waiting_since=None
             if discovery_done.is_set():return
+            continue
+        if waiting_since is None:
+            waiting_since=time.monotonic()
+        # Avoid spending a complete provider request on every incoming tile.
+        # Full batches go immediately; partial batches wait at most 2 s.
+        if not discovery_done.is_set() and len(batch)<gigachat_identity.BATCH and time.monotonic()-waiting_since<2:
             continue
         if calls>=PERSONAL_PUBLICATION_BATCHES:
             job["_publication_identity_error"]="PerSearchBatchLimit"
+            audit["stop_reason"]="PerSearchBatchLimit"
             return
         calls+=1
-        await publication_identity.refresh(view)
-        if view.get("_publication_identity_error"):
-            job["_publication_identity_error"]=view["_publication_identity_error"]
+        waiting_since=None
+        audit["batches"]=calls
+        audit["texts_submitted"]=audit.get("texts_submitted",0)+len(batch)
+        started=time.monotonic()
+        try:
+            values=await gigachat_identity._instance().classify(
+                [(q,{"title":t,"context":c}) for q,t,c in batch])
+            if len(values)!=len(batch) or any(v not in ("match","reject","unclear") for v in values):
+                raise gigachat_identity.IdentityUnavailable("Invalid or incomplete decisions")
+            ledger.update(zip(batch,values))
+            audit["texts_decided"]=audit.get("texts_decided",0)+len(values)
+        except Exception as exc:
+            code=personal_failure_code(exc)
+            job["_publication_identity_error"]=code
+            audit["stop_reason"]=code
             return
+        finally:
+            audit["classifier_seconds"]=round(audit.get("classifier_seconds",0)+time.monotonic()-started,3)
 
 async def run_job(job: dict):
     timings=job.setdefault("timings",{})
@@ -2395,7 +2450,7 @@ async def run_job(job: dict):
         job["finished"] = int(time.time())
         if job.get("_personal_identity_gate"):
             view=personal_publication_view(job)
-            job["_personal_publication_final"]={k:view[k] for k in ("offers","_observed_catalog")}
+            job["_personal_publication_final"]={k:view[k] for k in ("offers","_observed_catalog","_personal_candidate_diagnostics")}
         job.pop("_detail_cache",None)
         job.pop("_detail_access_limited",None)
         job.pop("_listing_ledgers",None)
@@ -2426,12 +2481,19 @@ def job_status(job_id: str) -> dict | None:
         cards.sort(key=lambda o:(o["delivery_days"] is None or o["delivery_days"]>max_days,
                                  not o["price_in_detail"],-o["_rank"],o["price"]))
         observations.extend({k:v for k,v in o.items() if not k.startswith("_")} for o in cards[:24])
+    market_states=publication_identity.market_status(view,offers) if personal else job["markets"]
+    if personal:
+        for shop,stats in view.get("_personal_candidate_diagnostics",{}).items():
+            if shop not in market_states:continue
+            market_states[shop]["identity_candidates"]=stats
+            if stats["eligible"]>stats["selected"]:
+                market_states[shop]["coverage_complete"]=False
     return {
         "id":job_id, "state":job["state"], "policy":job.get("policy",{}),
         "identity_mode":"gigachat_personal" if job.get("_personal_identity_gate") else "legacy",
         "original_query":job.get("original_query",job.get("query","")), "search_query":corrected or job.get("query",""), "intent_source":job.get("_query_spelling",{}).get("source") if corrected else job.get("intent_source"),
         "comparison_kind":job.get("comparison_kind",comparison_kind(job.get("query",""))),
-        "markets":publication_identity.market_status(view,offers) if personal else job["markets"], "offers":offers, "observed_candidates":observations,
+        "markets":market_states, "offers":offers, "observed_candidates":observations,
         "errors":job["errors"][:8], "finished":job["finished"], "timings":job.get("timings",{})
     }
 

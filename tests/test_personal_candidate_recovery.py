@@ -84,3 +84,29 @@ def test_legacy_job_is_unchanged(monkeypatch):
     monkeypatch.setitem(mc.JOBS,job["id"],job)
     assert not mc.job_status(job["id"])["offers"]
     assert len(mc.job_status(job["id"])["observed_candidates"])==1
+
+
+def test_publication_reports_specific_budget_or_auth_error(monkeypatch):
+    class Broken:
+        async def classify(self,rows):
+            raise gate.gigachat_identity.IdentityUnavailable("GigaChat HTTP 401")
+    job=make()
+    observed(job,"wb",123456789,"Товар",546)
+    result=check(job,Broken(),monkeypatch)
+    assert not result["offers"]
+    assert result["markets"]["wb"]["identity_publication"]["error"]=="Authorization401"
+    assert result["timings"]["identity_publication"]["stop_reason"]=="Authorization401"
+    assert result["timings"]["identity_publication"]["texts_submitted"]==1
+    assert result["markets"]["wb"]["identity_candidates"]["selected"]==1
+
+def test_missing_delivery_and_candidate_cutoff_are_reported(monkeypatch):
+    job=make()
+    monkeypatch.setattr(mc,"PERSONAL_CANDIDATES_PER_MARKET",1)
+    observed(job,"wb",123456789,"Товар A",546)
+    observed(job,"wb",123456790,"Товар B",575)
+    u=observed(job,"wb",123456791,"Товар C",100)
+    job["_observed_catalog"][("wb",u)]["delivery_days"]=None
+    result=check(job,FakeModel(),monkeypatch)
+    stats=result["markets"]["wb"]["identity_candidates"]
+    assert stats=={"observed":3,"missing_price_or_date":1,"changed_detail":0,"eligible":2,"selected":1}
+    assert not result["markets"]["wb"]["coverage_complete"]
