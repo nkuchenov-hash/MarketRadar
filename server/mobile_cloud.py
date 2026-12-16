@@ -2205,6 +2205,96 @@ async def coordinate_market_searches(job, initial_search, corrected_search=None)
         await asyncio.gather(*tasks,return_exceptions=True)
 
 
+# Personal-test candidate selection is independent of the legacy lexical gate.
+# Bounds apply to scheduling, never to the definition of a relevant product.
+PERSONAL_CANDIDATES_PER_MARKET=24
+PERSONAL_PUBLICATION_BATCHES=12
+
+def personal_publication_view(job):
+    """Construct a current, price-preserving pool from raw storefront evidence.
+
+    A listing that failed a legacy word check remains eligible for semantic
+    assessment. Missing detail isn't proof of a different product. When a
+    newer meaningful detail contradicts the listing or changes its price/date,
+    never resurrect the older listing as a confirmed offer.
+    """
+    from .retail_fast import amount,days
+    frozen=job.get("_personal_publication_final")
+    if frozen is not None:
+        return {**job,**frozen}
+    observed=job.get("_observed_catalog",{})
+    raw={(o.get("market_id"),o.get("url")):o for o in job.get("offers",[])}
+    details=job.get("_detail_cache",{})
+    result=[]
+    evidence_cards={}
+    cutoff=job.get("policy",{}).get("max_days",3)
+    for shop in job.get("shops",SHOP_IDS):
+        pool=[]
+        for key in raw.keys()|observed.keys():
+            if key[0]!=shop:continue
+            listing=observed.get(key,{})
+            existing=raw.get(key)
+            if not existing and not listing:continue
+            source=existing or listing
+            title=str(source.get("title") or "").strip()
+            p=amount(source.get("price"))
+            d=source.get("delivery_days")
+            if not title or not p or type(d) is not int or d<0:continue
+            if not existing and not listing.get("identity_status")=="unresolved":continue
+            context=str(listing.get("_identity_context") or "") if listing.get("title")==title else ""
+            page=details.get(shop,{}).get(key[1],{})
+            if isinstance(page,dict) and page.get("state")=="ok":
+                heading=str(page.get("heading") or "").strip()
+                if meaningful_detail_heading(heading) and not heading.lower().startswith(("интернет-магазин","публичная выдача","похоже, нет соединения")):
+                    if normalize(heading)!=normalize(title):
+                        # A changed detail title needs its own price/identity
+                        # observation; do not graft it onto a listing price.
+                        continue
+                    detail_p=amount(page.get("primary_price"))
+                    detail_days=days(page.get("detail_delivery"))
+                    if detail_p and detail_p!=p:continue
+                    if detail_days is not None and detail_days!=d:continue
+                    context=(str(page.get("detail_text") or page.get("text") or "")[:1800] or context)
+            if existing:
+                candidate=dict(existing)
+            else:
+                candidate={
+                    "market_id":shop,"url":key[1],"title":title,"price":p,
+                    "listing_price":p,"detail_price":None,
+                    "delivery_days":d,"delivery":listing.get("delivery",""),
+                    "delivery_city":None,"delivery_fee":None,"total_price":None,
+                    "image_url":listing.get("image_url",""),"condition":listing.get("condition",""),
+                    "brand":listing.get("brand",""),"model":listing.get("model",""),
+                    "verified_detail":False,"delivery_verified":False,
+                    "note":"Цена и срок из выдачи магазина; регион и цена в корзине не подтверждены",
+                    "identity_evidence":"observed_listing"
+                }
+            evidence_cards[key]={"title":title,"_identity_context":context[:1800]}
+            rank=listing.get("_rank",0)
+            pool.append((candidate,rank))
+        pool.sort(key=lambda pair:(pair[0]["delivery_days"]>cutoff,-pair[1],pair[0]["price"],not pair[0].get("verified_detail"),pair[0]["url"]))
+        result.extend(o for o,_ in pool[:PERSONAL_CANDIDATES_PER_MARKET])
+    return {**job,"offers":result,"_observed_catalog":evidence_cards}
+
+async def run_personal_publication(job,discovery_done):
+    job.setdefault("_publication_identity",{})
+    calls=0
+    while not job.get("_publication_identity_error"):
+        if not discovery_done.is_set():
+            await asyncio.sleep(.75)
+        view=personal_publication_view(job)
+        if not publication_identity.pending(view):
+            if discovery_done.is_set():return
+            continue
+        if calls>=PERSONAL_PUBLICATION_BATCHES:
+            job["_publication_identity_error"]="PerSearchBatchLimit"
+            return
+        calls+=1
+        await publication_identity.refresh(view)
+        if view.get("_publication_identity_error"):
+            job["_publication_identity_error"]=view["_publication_identity_error"]
+            return
+
 async def run_job(job: dict):
     timings=job.setdefault("timings",{})
     started=job.get("created_monotonic",time.monotonic())
@@ -2279,7 +2369,7 @@ async def run_job(job: dict):
             # not by a global wall-clock deadline. Individual network operations
             # retain their own failure timeouts.
             if job.get("_personal_identity_gate"):
-                gate_task=asyncio.create_task(publication_identity.run(job,gate_done))
+                gate_task=asyncio.create_task(run_personal_publication(job,gate_done))
             await coordinate_market_searches(job,safe_market,corrected_search=corrected_market)
             if gate_task is not None:
                 gate_done.set()
@@ -2303,6 +2393,9 @@ async def run_job(job: dict):
             update_resource_audit(timings["resources"],await asyncio.to_thread(resource_snapshot))
         timings["finish_seconds"]=elapsed()
         job["finished"] = int(time.time())
+        if job.get("_personal_identity_gate"):
+            view=personal_publication_view(job)
+            job["_personal_publication_final"]={k:view[k] for k in ("offers","_observed_catalog")}
         job.pop("_detail_cache",None)
         job.pop("_detail_access_limited",None)
         job.pop("_listing_ledgers",None)
@@ -2315,12 +2408,17 @@ def job_status(job_id: str) -> dict | None:
     job = _job(job_id)
     if job is None:
         return None
-    raw_offers = publication_identity.visible(job) if job.get("_personal_identity_gate") else job["offers"]
+    personal=job.get("_personal_identity_gate")
+    view=personal_publication_view(job) if personal else job
+    raw_offers = publication_identity.visible(view) if personal else job["offers"]
     offers = sorted(raw_offers,key=lambda item: (item["price"], item["market_id"]))
-    if selection_search(job):
+    if selection_search(job) and not personal:
         offers=selection_visible_offers({**job,"query":job.get("_query_spelling",{}).get("query",job["query"])},offers)
     corrected=job.get("_query_spelling",{}).get("query")
-    known={(o.get("market_id"),o.get("url")) for o in job["offers"]}
+    known={(o.get("market_id"),o.get("url")) for o in (offers if personal else job["offers"])}
+    if personal:
+        ledger=job.get("_publication_identity",{})
+        known.update((o.get("market_id"),o.get("url")) for o in view["offers"] if ledger.get(publication_identity.evidence(view,o))=="reject")
     max_days=job.get("policy",{}).get("max_days",3)
     observations=[]
     for shop in job.get("shops",SHOP_IDS):
@@ -2333,7 +2431,7 @@ def job_status(job_id: str) -> dict | None:
         "identity_mode":"gigachat_personal" if job.get("_personal_identity_gate") else "legacy",
         "original_query":job.get("original_query",job.get("query","")), "search_query":corrected or job.get("query",""), "intent_source":job.get("_query_spelling",{}).get("source") if corrected else job.get("intent_source"),
         "comparison_kind":job.get("comparison_kind",comparison_kind(job.get("query",""))),
-        "markets":publication_identity.market_status(job,offers) if job.get("_personal_identity_gate") else job["markets"], "offers":offers, "observed_candidates":observations,
+        "markets":publication_identity.market_status(view,offers) if personal else job["markets"], "offers":offers, "observed_candidates":observations,
         "errors":job["errors"][:8], "finished":job["finished"], "timings":job.get("timings",{})
     }
 

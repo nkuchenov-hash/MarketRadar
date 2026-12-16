@@ -72,11 +72,12 @@ def observe_catalog_card(job,shop,card,*,detail=False):
           "delivery_days":n,"delivery":label,
           "image_url":str(card.get("image_url") or card.get("image") or "")[:900],
           "condition":condition,"price_in_detail":bool(detail),
+          "brand":str(card.get("brand") or "")[:120],"model":str(card.get("model") or "")[:120],
           "identity_status":"unresolved","verified_detail":False,"_rank":score}
     # Only the public card snippet is retained for identity verification.
     # Private ledger fields are never returned as observed-candidate output.
     if job.get("_personal_identity_gate"):
-        snippet=str(card.get("context") or "")[:1800]
+        snippet=str(card.get("context") or card.get("identityContext") or "")[:1800]
         if not snippet and old and old.get("title")==item["title"]:
             snippet=old.get("_identity_context","")
         item["_identity_context"]=snippet
@@ -309,6 +310,8 @@ async def run_fast(job,state,shop,exact_product):
             pages=await asyncio.gather(*(check(x) for x in batch))
             denied=denied+len(pages) if all(d.get("state")=="blocked" for d in pages) else 0
             for x,d in zip(batch,pages):
+                if job.get("_personal_identity_gate") and isinstance(d,dict):
+                    job.setdefault("_detail_cache",{}).setdefault(shop,{})[x["url"]]=d
                 state["checked"]+=1
                 if d.get("state")!="ok":continue
                 title=d.get("heading") or d.get("title") or ""
