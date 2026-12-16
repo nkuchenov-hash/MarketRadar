@@ -16,7 +16,7 @@ from urllib.parse import quote, urlparse, parse_qs
 from pydantic import BaseModel, ConfigDict
 from .core import MARKETS, model_match, normalize, canonical, market_of
 from .cloud_browser import CloudBrowser
-from . import semantic_identity
+from . import semantic_identity, gigachat_identity, publication_identity
 
 logger = logging.getLogger(__name__)
 
@@ -595,6 +595,7 @@ def start_job(query: str, shops: list[str], *, max_days: int = 3, allow_late: bo
                         "coverage_complete": False, "message": "", "audit": {}}
                     for s in shops},
         "offers": [], "_observed_catalog": {}, "errors": [], "timings": {},
+        "_personal_identity_gate": gigachat_identity.requested(),
     }
     JOBS[job_id] = job
     TASKS[job_id] = asyncio.create_task(run_job(job))
@@ -2209,6 +2210,8 @@ async def run_job(job: dict):
     started=job.get("created_monotonic",time.monotonic())
     def elapsed():return round(time.monotonic()-started,3)
     sampler=None
+    gate_task=None
+    gate_done=asyncio.Event()
     try:
         async with JOB_LIMIT:
             timings["queue_seconds"]=elapsed()
@@ -2274,7 +2277,12 @@ async def run_job(job: dict):
             # Publish incrementally; finish by exhaustion or explicit cancellation,
             # not by a global wall-clock deadline. Individual network operations
             # retain their own failure timeouts.
+            if job.get("_personal_identity_gate"):
+                gate_task=asyncio.create_task(publication_identity.run(job,gate_done))
             await coordinate_market_searches(job,safe_market,corrected_search=corrected_market)
+            if gate_task is not None:
+                gate_done.set()
+                await gate_task
         if job["state"] == "running":
             job["state"] = "finished"
     except asyncio.CancelledError:
@@ -2285,6 +2293,9 @@ async def run_job(job: dict):
         job["state"] = "error"
         job["errors"].append(type(exc).__name__)
     finally:
+        if gate_task is not None and not gate_task.done():
+            gate_task.cancel()
+            await asyncio.gather(gate_task,return_exceptions=True)
         if sampler is not None:
             sampler.cancel()
             await asyncio.gather(sampler,return_exceptions=True)
@@ -2302,7 +2313,8 @@ def job_status(job_id: str) -> dict | None:
     job = _job(job_id)
     if job is None:
         return None
-    offers = sorted(job["offers"],key=lambda item: (item["price"], item["market_id"]))
+    raw_offers = publication_identity.visible(job) if job.get("_personal_identity_gate") else job["offers"]
+    offers = sorted(raw_offers,key=lambda item: (item["price"], item["market_id"]))
     if selection_search(job):
         offers=selection_visible_offers({**job,"query":job.get("_query_spelling",{}).get("query",job["query"])},offers)
     corrected=job.get("_query_spelling",{}).get("query")
@@ -2318,7 +2330,7 @@ def job_status(job_id: str) -> dict | None:
         "id":job_id, "state":job["state"], "policy":job.get("policy",{}),
         "original_query":job.get("original_query",job.get("query","")), "search_query":corrected or job.get("query",""), "intent_source":job.get("_query_spelling",{}).get("source") if corrected else job.get("intent_source"),
         "comparison_kind":job.get("comparison_kind",comparison_kind(job.get("query",""))),
-        "markets":job["markets"], "offers":offers, "observed_candidates":observations,
+        "markets":publication_identity.market_status(job,offers) if job.get("_personal_identity_gate") else job["markets"], "offers":offers, "observed_candidates":observations,
         "errors":job["errors"][:8], "finished":job["finished"], "timings":job.get("timings",{})
     }
 

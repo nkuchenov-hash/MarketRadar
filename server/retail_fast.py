@@ -73,6 +73,13 @@ def observe_catalog_card(job,shop,card,*,detail=False):
           "image_url":str(card.get("image_url") or card.get("image") or "")[:900],
           "condition":condition,"price_in_detail":bool(detail),
           "identity_status":"unresolved","verified_detail":False,"_rank":score}
+    # Only the public card snippet is retained for identity verification.
+    # Private ledger fields are never returned as observed-candidate output.
+    if job.get("_personal_identity_gate"):
+        snippet=str(card.get("context") or "")[:1800]
+        if not snippet and old and old.get("title")==item["title"]:
+            snippet=old.get("_identity_context","")
+        item["_identity_context"]=snippet
     ledger[key]=item
     same=[k for k in ledger if k[0]==shop]
     if len(same)>160:
