@@ -1,5 +1,5 @@
 from __future__ import annotations
-import asyncio, os, time, secrets, json, hmac, re
+import asyncio, os, time, secrets, json, hmac, re, hashlib
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -25,6 +25,10 @@ RATE=defaultdict(deque)
 GUEST_JOBS={}
 GUEST_COOKIE='mr_guest'
 GUEST_STARTS=deque()
+PERSONAL_COOKIE='mr_personal'
+PERSONAL_LINK_TTL=300
+PERSONAL_SESSION_TTL=7*86400
+PERSONAL_LINK_USED={}
 
 @asynccontextmanager
 async def lifespan(app):
@@ -80,12 +84,66 @@ class MobileBrowserSearch(BaseModel):
     search_mode:Literal['auto','fast','deep']='auto'
     comparison_mode:Literal['auto','model','selection']='auto'
 
+def _personal_key():
+    return os.getenv("MARKETRADAR_MOBILE_ACCESS_KEY","").strip()
+
+def _mint_personal_token(purpose, ttl):
+    key=_personal_key()
+    if not key:
+        raise RuntimeError("Private test not configured")
+    payload=f"{int(time.time())+ttl}.{secrets.token_urlsafe(24)}"
+    mac=hmac.new(key.encode(),f"mr-personal:{purpose}:{payload}".encode(),hashlib.sha256).hexdigest()
+    return f"{payload}.{mac}"
+
+def mint_personal_grant():
+    # VPS administrator generates this short-lived, purpose-specific grant.
+    # The long-lived Android access key never leaves the server.
+    return _mint_personal_token("grant",PERSONAL_LINK_TTL)
+
+def _valid_personal_token(token,purpose,ttl):
+    key=_personal_key()
+    if not key or not re.fullmatch(r"[0-9]{10}\.[A-Za-z0-9_-]{32}\.[a-f0-9]{64}",token or ""):
+        return False
+    expires,nonce,mac=token.split(".")
+    now=int(time.time())
+    if not now<int(expires)<=now+ttl:
+        return False
+    payload=f"{expires}.{nonce}"
+    expected=hmac.new(key.encode(),f"mr-personal:{purpose}:{payload}".encode(),hashlib.sha256).hexdigest()
+    return hmac.compare_digest(mac,expected)
+
+def _personal_session(request):
+    return _valid_personal_token(request.cookies.get(PERSONAL_COOKIE,""),"session",PERSONAL_SESSION_TTL)
+
+def _private_authenticated(request):
+    key=_personal_key()
+    return bool(key and (hmac.compare_digest(request.headers.get("x-marketradar-key",""),key) or _personal_session(request)))
+
+class PersonalGrant(BaseModel):
+    grant:str=Field(min_length=100,max_length=128)
+
+@app.post('/api/mobile/browser/personal-session')
+async def personal_session(request:Request,data:PersonalGrant,response:Response):
+    limit(request,"personal-session",5,60)
+    if not mobile_cloud.gigachat_identity.requested() or not mobile_cloud.gigachat_identity.key_ready():
+        raise HTTPException(503,"Личный тест GigaChat не активирован")
+    now=int(time.time())
+    for token,expires in list(PERSONAL_LINK_USED.items()):
+        if expires<=now:
+            PERSONAL_LINK_USED.pop(token,None)
+    if not _valid_personal_token(data.grant,"grant",PERSONAL_LINK_TTL) or data.grant in PERSONAL_LINK_USED:
+        raise HTTPException(401,"Личная ссылка устарела")
+    if len(PERSONAL_LINK_USED)>=64:
+        raise HTTPException(429,"Слишком много попыток входа")
+    PERSONAL_LINK_USED[data.grant]=int(data.grant.split(".")[0])
+    response.set_cookie(PERSONAL_COOKIE,_mint_personal_token("session",PERSONAL_SESSION_TTL),httponly=True,secure=SECURE,samesite="strict",max_age=PERSONAL_SESSION_TTL,path="/api/mobile/browser/")
+    response.headers["Cache-Control"]="no-store"
+    return {"ok":True}
+
 def mobile_access(request:Request):
-    """VPS deployment enables a private per-install access key."""
-    expected=os.getenv("MARKETRADAR_MOBILE_ACCESS_KEY","").strip()
-    if expected and not hmac.compare_digest(
-            request.headers.get("x-marketradar-key",""),expected):
-        raise HTTPException(401,"Неверный код доступа MarketRadar")
+    """Private Android header or a scoped browser session."""
+    if _personal_key() and not _private_authenticated(request):
+        raise HTTPException(401,"Личная сессия MarketRadar недоступна")
 
 def guest_mode(request:Request):
     # Public browser mode is explicit; the private Android key remains private.
@@ -121,12 +179,11 @@ async def mobile_browser_start(request:Request,data:MobileBrowserSearch,response
     try:
         # The personal free-tier model must never be enabled for public guests,
         # or for an installation without a private access code configured.
-        expected=os.getenv("MARKETRADAR_MOBILE_ACCESS_KEY","").strip()
-        personal=bool(not guest and expected and hmac.compare_digest(request.headers.get("x-marketradar-key",""),expected))
+        personal=bool(not guest and _private_authenticated(request))
         explicit_test=request.headers.get("x-marketradar-personal-test")=="1"
         identity=mobile_cloud.gigachat_identity
         if explicit_test and not personal:
-            raise HTTPException(401,"Нужен приватный код доступа MarketRadar")
+            raise HTTPException(401,"Нужна действующая личная сессия MarketRadar")
         enabled=bool(personal and identity.requested() and identity.key_ready())
         if explicit_test and not enabled:
             raise HTTPException(503,"Личный тест GigaChat ещё не активирован")

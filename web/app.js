@@ -21,19 +21,29 @@ function openSettings(){fillSettings();$('settings').showModal();}
 const states={pending:'Ожидание',searching:'Ищем',checking:'Проверяем',complete:'Завершено',partial:'Поиск завершён',blocked:'Доступ ограничен',error:'Ошибка',empty:'Нет результатов',ok:'Завершено'};
 function msg(text){$('searchError').textContent=text||'';$('searchError').hidden=!text}
 const personalMode=(()=>{try{return new URLSearchParams(location.search).get('personal')==='1'}catch{return false}})();
-let personalCode='';
 const historyKey=personalMode?'mr_personal_history_v1':'mr_local_history_v22';
 if(personalMode)$('headStatus').textContent='Личный тест GigaChat';
 function apiHeaders(){
- if(!personalMode)return {'X-MarketRadar-Guest':'1'};
- if(!personalCode)personalCode=String(prompt('Введите приватный код доступа MarketRadar (не ключ GigaChat):')||'').trim();
- if(!personalCode)throw Error('Для личного теста нужен код доступа MarketRadar');
- return {'X-MarketRadar-Key':personalCode,'X-MarketRadar-Personal-Test':'1'};
+ return personalMode?{'X-MarketRadar-Personal-Test':'1'}:{'X-MarketRadar-Guest':'1'};
 }
+async function initializePersonalSession(){
+ if(!personalMode)return null;
+ try{
+  const u=new URL(location.href), params=new URLSearchParams(u.hash.slice(1));
+  const grant=params.get('grant');
+  if(!grant)return null;
+  params.delete('grant');u.hash=params.toString();history.replaceState(null,'',u.href);
+  const r=await fetch('/api/mobile/browser/personal-session',{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',headers:{'Content-Type':'application/json'},body:JSON.stringify({grant})});
+  if(!r.ok)throw Error('Личная ссылка недействительна или устарела.');
+  return null;
+ }catch(e){return Error('Не удалось открыть личную сессию. Обновите ссылку.')}
+}
+const personalReady=initializePersonalSession();
 async function api(path,method='GET',body){
+ const initError=await personalReady;if(initError)throw initError;
  const r=await fetch(path,{method,credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json',...apiHeaders()},...(body?{body:JSON.stringify(body)}:{})});
  let data={};try{data=await r.json()}catch{}
- if(!r.ok){if(personalMode&&r.status===401)personalCode='';const e=Error(typeof data.detail==='string'?data.detail:'Ошибка HTTP '+r.status);e.status=r.status;throw e}return data;
+ if(!r.ok){const e=Error(personalMode&&r.status===401?'Личная сессия истекла. Откройте новую личную ссылку.':typeof data.detail==='string'?data.detail:'Ошибка HTTP '+r.status);e.status=r.status;throw e}return data;
 }
 const systemTheme=matchMedia('(prefers-color-scheme: dark)');
 function setTheme(v){const value=['system','dark','light'].includes(v)?v:'system';document.documentElement.dataset.theme=value==='system'?(systemTheme.matches?'dark':'light'):value;$('theme').value=value;store('mr_theme',value)}
@@ -192,6 +202,7 @@ async function readSnapshots(response,onSnapshot){
 async function subscribe(g){
  stopStream();const c=new AbortController();streamController=c;
  try{
+  const initError=await personalReady;if(initError)throw initError;
   const response=await fetch('/api/mobile/browser/jobs/'+encodeURIComponent(jobId)+'/events',{credentials:'same-origin',cache:'no-store',headers:apiHeaders(),signal:c.signal});
   await readSnapshots(response,data=>applySnapshot(data,g));
  }catch(e){if(c.signal.aborted||g!==generation)return}
