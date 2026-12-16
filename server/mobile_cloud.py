@@ -566,7 +566,7 @@ async def sample_job_resources(audit, interval=5):
 def _job(job_id):
     return JOBS.get(job_id)
 
-def start_job(query: str, shops: list[str], *, max_days: int = 3, allow_late: bool = False, discount_percent: int = 20, search_mode: str = 'auto', comparison_mode: str = 'auto') -> dict:
+def start_job(query: str, shops: list[str], *, max_days: int = 3, allow_late: bool = False, discount_percent: int = 20, search_mode: str = 'auto', comparison_mode: str = 'auto', personal_identity: bool = False) -> dict:
     if comparison_mode not in ("auto","model","selection"):
         raise ValueError("Неизвестный тип сравнения")
     if search_mode not in ("auto","fast","deep"):
@@ -595,7 +595,7 @@ def start_job(query: str, shops: list[str], *, max_days: int = 3, allow_late: bo
                         "coverage_complete": False, "message": "", "audit": {}}
                     for s in shops},
         "offers": [], "_observed_catalog": {}, "errors": [], "timings": {},
-        "_personal_identity_gate": gigachat_identity.requested(),
+        "_personal_identity_gate": bool(personal_identity and gigachat_identity.requested()),
     }
     JOBS[job_id] = job
     TASKS[job_id] = asyncio.create_task(run_job(job))
@@ -2212,6 +2212,7 @@ async def run_job(job: dict):
     sampler=None
     gate_task=None
     gate_done=asyncio.Event()
+    personal_token=gigachat_identity.PERSONAL_JOB.set(bool(job.get("_personal_identity_gate")))
     try:
         async with JOB_LIMIT:
             timings["queue_seconds"]=elapsed()
@@ -2308,6 +2309,7 @@ async def run_job(job: dict):
         job.pop("_ledger_reconciled",None)
         job.pop("_browser_discovery",None)
         TASKS.pop(job["id"], None)
+        gigachat_identity.PERSONAL_JOB.reset(personal_token)
 
 def job_status(job_id: str) -> dict | None:
     job = _job(job_id)

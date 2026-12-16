@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict, deque
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from functools import lru_cache
 import json
@@ -25,6 +26,7 @@ DAILY_TOKEN_RESERVATION = 150_000
 MINUTE_CALLS = 20
 CACHE_LIMIT = 2048
 CACHE_TTL = 1800
+PERSONAL_JOB = ContextVar("gigachat_personal_job", default=False)
 
 PROMPT = (
     "Judge whether the item actually sold is the product requested. "
@@ -51,6 +53,10 @@ class IdentityUnavailable(RuntimeError):
 
 def requested():
     return os.getenv("MARKETRADAR_GIGACHAT_PERSONAL_TEST","").lower() in ("1","true","yes")
+
+
+def active():
+    return requested() and PERSONAL_JOB.get()
 
 
 def _parse(raw, n):
@@ -197,6 +203,6 @@ def _instance():
 
 
 async def assess(query,cards):
-    if not requested():
-        raise IdentityUnavailable("Personal test not enabled")
+    if not active():
+        raise IdentityUnavailable("Personal test not enabled for this job")
     return await _instance().assess(query,cards)

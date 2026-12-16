@@ -75,7 +75,13 @@ def test_identity_opt_in_dispatches_without_local_model(monkeypatch):
     async def cloud(q,cards):return ["reject","unclear"]
     monkeypatch.setattr(gi,"assess",cloud)
     monkeypatch.setattr(semantic_identity,"_scores",lambda *a:pytest.fail("Local fallback used"))
-    assert asyncio.run(semantic_identity.assess("test",[{},{}]))==["reject","unclear"]
+    async def run():
+        token=gi.PERSONAL_JOB.set(True)
+        try:
+            assert await semantic_identity.assess("test",[{},{}])==["reject","unclear"]
+        finally:
+            gi.PERSONAL_JOB.reset(token)
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("returned,accepted",[
@@ -95,4 +101,31 @@ def test_versioned_model_identity(returned,accepted):
         else:
             with pytest.raises(gi.IdentityUnavailable,match="Unexpected response model"):
                 await model.assess("test",[{"title":"a"}])
+    asyncio.run(run())
+
+
+def test_public_requests_cannot_activate_personal_key(monkeypatch):
+    from server import semantic_identity
+    monkeypatch.setenv("MARKETRADAR_GIGACHAT_PERSONAL_TEST","true")
+    async def cloud(*args):pytest.fail("Personal key used for public request")
+    monkeypatch.setattr(gi,"assess",cloud)
+    monkeypatch.setattr(semantic_identity,"_scores",lambda q,cards:[(0,0,0,0,0,0)]*len(cards))
+    monkeypatch.setattr(semantic_identity,"_decide",lambda *a:"unclear")
+    assert asyncio.run(semantic_identity.assess("test",[{}]))==["unclear"]
+
+def test_personal_context_isolated_from_other_tasks(monkeypatch):
+    monkeypatch.setenv("MARKETRADAR_GIGACHAT_PERSONAL_TEST","true")
+    async def run():
+        async def private():
+            token=gi.PERSONAL_JOB.set(True)
+            try:
+                await asyncio.sleep(0)
+                return gi.active()
+            finally:
+                gi.PERSONAL_JOB.reset(token)
+        async def public():
+            await asyncio.sleep(0)
+            return gi.active()
+        assert await asyncio.gather(private(),public())==[True,False]
+        assert not gi.active()
     asyncio.run(run())

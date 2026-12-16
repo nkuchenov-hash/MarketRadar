@@ -119,7 +119,12 @@ async def mobile_browser_start(request:Request,data:MobileBrowserSearch,response
         for key,record in list(GUEST_JOBS.items()):
             if record[1]<t:GUEST_JOBS.pop(key,None)
     try:
-        result=mobile_cloud.start_job(data.query.strip(),data.shops,max_days=data.max_days,allow_late=data.allow_late,discount_percent=data.discount_percent,search_mode=data.search_mode,comparison_mode=data.comparison_mode)
+        # The personal free-tier model must never be enabled for public guests,
+        # or for an installation without a private access code configured.
+        expected=os.getenv("MARKETRADAR_MOBILE_ACCESS_KEY","").strip()
+        personal=bool(not guest and expected and hmac.compare_digest(request.headers.get("x-marketradar-key",""),expected))
+        extra={"personal_identity":True} if personal and mobile_cloud.gigachat_identity.requested() else {}
+        result=mobile_cloud.start_job(data.query.strip(),data.shops,max_days=data.max_days,allow_late=data.allow_late,discount_percent=data.discount_percent,search_mode=data.search_mode,comparison_mode=data.comparison_mode,**extra)
         if guest:
             cookie=request.cookies.get(GUEST_COOKIE,'')
             if not re.fullmatch(r'[A-Za-z0-9_-]{43}',cookie):cookie=opaque_token(32)
