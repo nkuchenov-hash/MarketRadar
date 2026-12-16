@@ -123,7 +123,14 @@ async def mobile_browser_start(request:Request,data:MobileBrowserSearch,response
         # or for an installation without a private access code configured.
         expected=os.getenv("MARKETRADAR_MOBILE_ACCESS_KEY","").strip()
         personal=bool(not guest and expected and hmac.compare_digest(request.headers.get("x-marketradar-key",""),expected))
-        extra={"personal_identity":True} if personal and mobile_cloud.gigachat_identity.requested() else {}
+        explicit_test=request.headers.get("x-marketradar-personal-test")=="1"
+        identity=mobile_cloud.gigachat_identity
+        if explicit_test and not personal:
+            raise HTTPException(401,"Нужен приватный код доступа MarketRadar")
+        enabled=bool(personal and identity.requested() and identity.key_ready())
+        if explicit_test and not enabled:
+            raise HTTPException(503,"Личный тест GigaChat ещё не активирован")
+        extra={"personal_identity":True} if enabled else {}
         result=mobile_cloud.start_job(data.query.strip(),data.shops,max_days=data.max_days,allow_late=data.allow_late,discount_percent=data.discount_percent,search_mode=data.search_mode,comparison_mode=data.comparison_mode,**extra)
         if guest:
             cookie=request.cookies.get(GUEST_COOKIE,'')

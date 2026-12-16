@@ -1,0 +1,27 @@
+name: Install personal GigaChat key on authorized VPS
+on:
+  push:
+    branches: [feature/gigachat-identity]
+    paths: [deploy/gigachat-key-activation.request]
+permissions:
+  contents: read
+jobs:
+  install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Send key only to restricted VPS configuration command
+        env:
+          SSH_KEY: ${{ secrets.MARKETRADAR_OZON_TEST_SSH_KEY }}
+          GIGACHAT_CREDENTIALS: ${{ secrets.GIGACHAT_CREDENTIALS }}
+        run: |
+          set -euo pipefail
+          test -n "$SSH_KEY" && test -n "$GIGACHAT_CREDENTIALS"
+          umask 077
+          d="$(mktemp -d)"
+          trap 'rm -rf "$d"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$d/key"
+          ssh-keyscan -T 15 -t ed25519 45.147.178.109 > "$d/known_hosts" 2>/dev/null
+          fingerprint="$(ssh-keygen -lf "$d/known_hosts" | awk 'NR==1 {print $2}')"
+          [[ "$fingerprint" == "SHA256:4l/pLS5IaMUdBIGsHSVgnXTrKFu1+5IkqheJiD6Dua4" ]]
+          printf '%s' "$GIGACHAT_CREDENTIALS" | ssh -T -i "$d/key" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$d/known_hosts" -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=2 marketradar-ai-config@45.147.178.109

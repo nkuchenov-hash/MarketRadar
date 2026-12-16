@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from functools import lru_cache
 import json
 import os
+from pathlib import Path
 import re
 import time
 import httpx
@@ -196,9 +197,28 @@ class PersonalIdentity:
         return await self.classify([(query,c) for c in cards])
 
 
+def _credential():
+    key=os.getenv("GIGACHAT_CREDENTIALS","").strip()
+    if not key:
+        path=os.getenv("MARKETRADAR_GIGACHAT_KEY_FILE","").strip()
+        if path:
+            try:
+                import fcntl
+                with Path(path).open("r",encoding="ascii") as f:
+                    fcntl.flock(f,fcntl.LOCK_SH)
+                    key=f.read(4097).strip()
+            except (OSError,UnicodeError):
+                return ""
+    return key if re.fullmatch(r"[!-~]{1,4096}",key) else ""
+
+
+def key_ready():
+    return bool(_credential())
+
+
 @lru_cache(maxsize=1)
 def _instance():
-    return PersonalIdentity(os.getenv("GIGACHAT_CREDENTIALS","").strip(),
+    return PersonalIdentity(_credential(),
           os.getenv("MARKETRADAR_GIGACHAT_MODEL",MODELS[0]).strip())
 
 

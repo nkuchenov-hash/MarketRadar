@@ -2330,6 +2330,7 @@ def job_status(job_id: str) -> dict | None:
         observations.extend({k:v for k,v in o.items() if not k.startswith("_")} for o in cards[:24])
     return {
         "id":job_id, "state":job["state"], "policy":job.get("policy",{}),
+        "identity_mode":"gigachat_personal" if job.get("_personal_identity_gate") else "legacy",
         "original_query":job.get("original_query",job.get("query","")), "search_query":corrected or job.get("query",""), "intent_source":job.get("_query_spelling",{}).get("source") if corrected else job.get("intent_source"),
         "comparison_kind":job.get("comparison_kind",comparison_kind(job.get("query",""))),
         "markets":publication_identity.market_status(job,offers) if job.get("_personal_identity_gate") else job["markets"], "offers":offers, "observed_candidates":observations,
