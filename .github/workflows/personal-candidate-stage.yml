@@ -1,0 +1,94 @@
+name: Personal candidate staging and CI credential diagnosis
+on:
+  push:
+    branches: [feature/gigachat-identity]
+    paths: [.github/workflows/personal-candidate-stage.yml]
+permissions:
+  contents: read
+concurrency:
+  group: marketradar-personal-candidate-rollout
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt pytest
+      - run: python -m pytest -q tests server/test_mobile_api.py
+  credential-diagnosis:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check CI key against official GigaChat model catalog (no completion)
+        env:
+          GIGACHAT_CREDENTIALS: ${{ secrets.GIGACHAT_CREDENTIALS }}
+        run: |
+          python3 - <<'PY'
+          import os,urllib.request,urllib.error
+          key=os.environ.get("GIGACHAT_CREDENTIALS","").strip()
+          if not key:
+              print("CI credential is not configured");raise SystemExit(1)
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs):return None
+          try:
+              with urllib.request.build_opener(NoRedirect()).open(urllib.request.Request("https://api.aistudio.giga.chat/v1/models",headers={"Authorization":"Bearer "+key}),timeout=15) as r:
+                  print("CI GigaChat model catalog HTTP",r.status)
+          except urllib.error.HTTPError as e:
+              print("CI GigaChat model catalog HTTP",e.code)
+              raise SystemExit(1)
+          except Exception as e:
+              print("CI GigaChat connectivity error:",type(e).__name__)
+              raise SystemExit(1)
+          PY
+  rollout:
+    # This is the already-authorized personal test environment, not a
+    # commercial release or merge. Real model/market acceptance remains
+    # open because CI could not authenticate using its separate key.
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Package existing allowlisted application files
+        run: |
+          set -euo pipefail
+          revision="$(git rev-parse HEAD)"
+          [[ "$revision" == "$(git ls-remote origin refs/heads/feature/gigachat-identity | cut -f1)" ]]
+          python3 - "$revision" <<'PY'
+          import json,sys,pathlib
+          names=("mobile_cloud.py","retail_fast.py")
+          files={n:(pathlib.Path("server")/n).read_text(encoding="utf-8") for n in names}
+          assert all(len(s.encode())<=150000 for s in files.values())
+          pathlib.Path("/tmp/market-release.json").write_text(json.dumps({"revision":sys.argv[1],"files":files},ensure_ascii=False),encoding="utf-8")
+          PY
+      - name: Update the staged personal test through the existing managed release helper
+        env:
+          SSH_KEY: ${{ secrets.MARKETRADAR_OZON_TEST_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$(git ls-remote origin refs/heads/feature/gigachat-identity | cut -f1)" ]]
+          test -n "$SSH_KEY"
+          umask 077
+          d="$(mktemp -d)"
+          trap 'rm -rf "$d"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$d/key"
+          ssh-keyscan -T 15 -t ed25519 45.147.178.109 > "$d/known_hosts" 2>/dev/null
+          fingerprint="$(ssh-keygen -lf "$d/known_hosts" | awk 'NR==1 {print $2}')"
+          [[ "$fingerprint" == "SHA256:4l/pLS5IaMUdBIGsHSVgnXTrKFu1+5IkqheJiD6Dua4" ]]
+          ssh -T -i "$d/key" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$d/known_hosts" -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 marketradar-deploy@45.147.178.109 < /tmp/market-release.json
+      - name: Confirm backend health and personal frontend remain available
+        run: |
+          set -euo pipefail
+          base=https://45-147-178-109.sslip.io
+          curl -fsS --max-time 20 "$base/health" | python3 -c 'import json,sys; assert json.load(sys.stdin)["ok"]'
+          curl -fsS --max-time 20 "$base/static/app.js" -o /tmp/live-app.js
+          cmp -s /tmp/live-app.js web/app.js
+          echo "PERSONAL TEST UPDATE HEALTHY; real marketplace acceptance is still required"

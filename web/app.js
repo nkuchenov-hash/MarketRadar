@@ -20,10 +20,30 @@ function openSettings(){fillSettings();$('settings').showModal();}
 
 const states={pending:'Ожидание',searching:'Ищем',checking:'Проверяем',complete:'Завершено',partial:'Поиск завершён',blocked:'Доступ ограничен',error:'Ошибка',empty:'Нет результатов',ok:'Завершено'};
 function msg(text){$('searchError').textContent=text||'';$('searchError').hidden=!text}
+const personalMode=(()=>{try{return new URLSearchParams(location.search).get('personal')==='1'}catch{return false}})();
+const historyKey=personalMode?'mr_personal_history_v1':'mr_local_history_v22';
+if(personalMode)$('headStatus').textContent='Личный тест GigaChat';
+function apiHeaders(){
+ return personalMode?{'X-MarketRadar-Personal-Test':'1'}:{'X-MarketRadar-Guest':'1'};
+}
+async function initializePersonalSession(){
+ if(!personalMode)return null;
+ try{
+  const u=new URL(location.href), params=new URLSearchParams(u.hash.slice(1));
+  const grant=params.get('grant');
+  if(!grant)return null;
+  params.delete('grant');u.hash=params.toString();history.replaceState(null,'',u.href);
+  const r=await fetch('/api/mobile/browser/personal-session',{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',headers:{'Content-Type':'application/json'},body:JSON.stringify({grant})});
+  if(!r.ok)throw Error('Личная ссылка недействительна или устарела.');
+  return null;
+ }catch(e){return Error('Не удалось открыть личную сессию. Обновите ссылку.')}
+}
+const personalReady=initializePersonalSession();
 async function api(path,method='GET',body){
- const r=await fetch(path,{method,credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json','X-MarketRadar-Guest':'1'},...(body?{body:JSON.stringify(body)}:{})});
+ const initError=await personalReady;if(initError)throw initError;
+ const r=await fetch(path,{method,credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json',...apiHeaders()},...(body?{body:JSON.stringify(body)}:{})});
  let data={};try{data=await r.json()}catch{}
- if(!r.ok){const e=Error(typeof data.detail==='string'?data.detail:'Ошибка HTTP '+r.status);e.status=r.status;throw e}return data;
+ if(!r.ok){const e=Error(personalMode&&r.status===401?'Личная сессия истекла. Откройте новую личную ссылку.':typeof data.detail==='string'?data.detail:'Ошибка HTTP '+r.status);e.status=r.status;throw e}return data;
 }
 const systemTheme=matchMedia('(prefers-color-scheme: dark)');
 function setTheme(v){const value=['system','dark','light'].includes(v)?v:'system';document.documentElement.dataset.theme=value==='system'?(systemTheme.matches?'dark':'light'):value;$('theme').value=value;store('mr_theme',value)}
@@ -40,8 +60,8 @@ $('historyTab').onclick=()=>{view('history');loadHistory()};$('shopsTab').onclic
 // attaches to a running job merely because another tab saved it in history.
 function tabJobId(){try{return new URLSearchParams(location.hash.slice(1)).get('search')||null}catch{return null}}
 function rememberTabJob(id){try{const u=new URL(location.href);u.hash=id?'search='+encodeURIComponent(id):'';history.replaceState(null,'',u.href)}catch{}}
-function historyRows(){try{const rows=JSON.parse(stored('mr_local_history_v22','[]'));return Array.isArray(rows)?rows:[]}catch{return []}}
-function saveHistory(){if(!job||!jobId)return;const rows=historyRows().filter(x=>x.id!==jobId);const old=historyRows().find(x=>x.id===jobId);rows.unshift({id:jobId,query:activeQuery,created:old?.created||Date.now(),policy:activePolicy,shops:activeShops,scanDate,retainedOffers,retainedMarkets,result:{...job,offers:(job.offers||[]).slice(0,100)}});store('mr_local_history_v22',JSON.stringify(rows.slice(0,15)))}
+function historyRows(){try{const rows=JSON.parse(stored(historyKey,'[]'));return Array.isArray(rows)?rows:[]}catch{return []}}
+function saveHistory(){if(!job||!jobId)return;const rows=historyRows().filter(x=>x.id!==jobId);const old=historyRows().find(x=>x.id===jobId);rows.unshift({id:jobId,query:activeQuery,created:old?.created||Date.now(),policy:activePolicy,shops:activeShops,scanDate,retainedOffers,retainedMarkets,result:{...job,offers:(job.offers||[]).slice(0,100)}});store(historyKey,JSON.stringify(rows.slice(0,15)))}
 function loadHistory(){const rows=historyRows();$('history').innerHTML=rows.map(j=>'<button class="historyrow" data-id="'+esc(j.id)+'"><strong>'+esc(j.query)+'</strong><span>'+esc(new Date(j.created).toLocaleDateString('ru-RU'))+'</span></button>').join('')||'<div class="empty">История в этом браузере пока пуста.</div>';for(const el of $('history').querySelectorAll('button'))el.onclick=()=>{const row=rows.find(x=>x.id===el.dataset.id);if(!row)return;view('search');$('query').value=row.query;activeQuery=row.query;clearTimeout(timer);stopStream();generation++;jobId=row.id;rememberTabJob(jobId);job=row.result;activePolicy=row.policy||readPolicy();activeShops=row.shops||Object.keys(job.markets||{});scanDate=row.scanDate||new Date(row.created).toISOString();retainedOffers=row.retainedOffers||[];retainedMarkets=row.retainedMarkets||{};running=job.state==='running';expanded=false;updateSearchButton();$('results').hidden=false;if(job.state==='running'){render();subscribe(generation)}else{render();if(job.state==='running')$('jobState').textContent='Последний сохранённый результат'}}}
 $('searchForm').onsubmit=e=>{e.preventDefault();if(running&&!backgroundChecking()&&$('query').value.trim()===activeQuery)stopSearch();else startSearch()};
 $('query').addEventListener('input',updateSearchButton);
@@ -182,7 +202,8 @@ async function readSnapshots(response,onSnapshot){
 async function subscribe(g){
  stopStream();const c=new AbortController();streamController=c;
  try{
-  const response=await fetch('/api/mobile/browser/jobs/'+encodeURIComponent(jobId)+'/events',{credentials:'same-origin',cache:'no-store',headers:{'X-MarketRadar-Guest':'1'},signal:c.signal});
+  const initError=await personalReady;if(initError)throw initError;
+  const response=await fetch('/api/mobile/browser/jobs/'+encodeURIComponent(jobId)+'/events',{credentials:'same-origin',cache:'no-store',headers:apiHeaders(),signal:c.signal});
   await readSnapshots(response,data=>applySnapshot(data,g));
  }catch(e){if(c.signal.aborted||g!==generation)return}
  finally{if(streamController===c)streamController=null}
