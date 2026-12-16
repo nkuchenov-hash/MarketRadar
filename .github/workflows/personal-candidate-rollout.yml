@@ -1,0 +1,71 @@
+name: Personal candidate recovery verification and rollout
+on:
+  push:
+    branches: [feature/gigachat-identity]
+    paths: [.github/workflows/personal-candidate-rollout.yml]
+permissions:
+  contents: read
+concurrency:
+  group: marketradar-personal-candidate-rollout
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt pytest
+      - run: python -m pytest -q tests server/test_mobile_api.py
+      - name: Require actual GigaChat decisions before test rollout
+        env:
+          GIGACHAT_CREDENTIALS: ${{ secrets.GIGACHAT_CREDENTIALS }}
+          MARKETRADAR_GIGACHAT_PERSONAL_TEST: 'true'
+        run: python -m research.personal_candidate_probe
+  rollout:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Package existing allowlisted application files
+        run: |
+          set -euo pipefail
+          revision="$(git rev-parse HEAD)"
+          [[ "$revision" == "$(git ls-remote origin refs/heads/feature/gigachat-identity | cut -f1)" ]]
+          python3 - "$revision" <<'PY'
+          import json,sys,pathlib
+          names=("mobile_cloud.py","retail_fast.py")
+          files={n:(pathlib.Path("server")/n).read_text(encoding="utf-8") for n in names}
+          assert all(len(s.encode())<=150000 for s in files.values())
+          pathlib.Path("/tmp/market-release.json").write_text(json.dumps({"revision":sys.argv[1],"files":files},ensure_ascii=False),encoding="utf-8")
+          PY
+      - name: Update the staged personal test through the existing managed release helper
+        env:
+          SSH_KEY: ${{ secrets.MARKETRADAR_OZON_TEST_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$(git ls-remote origin refs/heads/feature/gigachat-identity | cut -f1)" ]]
+          test -n "$SSH_KEY"
+          umask 077
+          d="$(mktemp -d)"
+          trap 'rm -rf "$d"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$d/key"
+          ssh-keyscan -T 15 -t ed25519 45.147.178.109 > "$d/known_hosts" 2>/dev/null
+          fingerprint="$(ssh-keygen -lf "$d/known_hosts" | awk 'NR==1 {print $2}')"
+          [[ "$fingerprint" == "SHA256:4l/pLS5IaMUdBIGsHSVgnXTrKFu1+5IkqheJiD6Dua4" ]]
+          ssh -T -i "$d/key" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$d/known_hosts" -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 marketradar-deploy@45.147.178.109 < /tmp/market-release.json
+      - name: Confirm backend health and personal frontend remain available
+        run: |
+          set -euo pipefail
+          base=https://45-147-178-109.sslip.io
+          curl -fsS --max-time 20 "$base/health" | python3 -c 'import json,sys; assert json.load(sys.stdin)["ok"]'
+          curl -fsS --max-time 20 "$base/static/app.js" -o /tmp/live-app.js
+          cmp -s /tmp/live-app.js web/app.js
+          echo "PERSONAL TEST UPDATE HEALTHY; real marketplace acceptance is still required"
